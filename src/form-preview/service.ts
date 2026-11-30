@@ -187,7 +187,7 @@ export class FormPreviewService implements vscode.Disposable {
       }
       this.publish(view, false);
       if (render) this.schedule(view, 0);
-    }, this.context.workspaceState.get(storageKey), value => this.context.workspaceState.update(storageKey, value));
+    }, this.context.workspaceState.get(storageKey), value => this.context.workspaceState.update(storageKey, value), () => this.strings());
   }
 
   private async receive(view: View, frame: Frame, value: unknown): Promise<void> {
@@ -196,7 +196,8 @@ export class FormPreviewService implements vscode.Disposable {
       const action = value.action;
       const previewMove = action === "change" && value.merge === undefined && Array.isArray(value.operations)
         && value.operations.length === 1 && isRecord(value.operations[0]) && value.operations[0].kind === "moveElement";
-      if (view.editor && !view.handlerEditing && (action === "discard" && frame.role === "main" ||
+      const renameAllowed = action !== "renameAttribute" || this.connection.state.kind === "ready" && this.connection.state.formAttributeRename === true;
+      if (renameAllowed && view.editor && !view.handlerEditing && (action === "discard" && frame.role === "main" ||
         this.canEdit(view) && (frame.role === "main" || previewMove || action === "undo" || action === "redo" || action === "save")))
         await view.editor.receive(value, reply => { void frame.panel.webview.postMessage(reply); });
       else void frame.panel.webview.postMessage({ type: "formDraftResult", id: value.id, message: "editUnavailable" });
@@ -535,6 +536,7 @@ export class FormPreviewService implements vscode.Disposable {
       propertySearch: view.client?.limits.propertySearch === true,
       ...(updateSchema ? { editSchema: schema ?? null } : {}),
       authoring: !!view.editor?.schema?.writable && this.canEdit(view),
+      formAttributeRename: this.connection.state.kind === "ready" && this.connection.state.formAttributeRename === true,
       formLayout: this.connection.state.kind === "ready" ? this.connection.state.formLayout ?? null : null,
       ...(frame.role === "main" ? { palette: view.palette ?? null } : {}),
       // Status and palette updates can race with selection messages from another frame.

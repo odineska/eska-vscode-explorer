@@ -1,4 +1,6 @@
 const en = {
+  editRenameAttribute: "Rename attribute…", editReviewRename: "Review changes", editRenameHint: "Review the XML changes, including updated DataPath bindings, before applying.",
+  editRenameConfirm: "Rename {0} to {1}? Review the XML diff before applying.", editRenameApply: "Apply rename", editRenameUnsupported: "This attribute cannot be safely renamed. Review its uses in the source.",
   editActions: "Element actions", editAddInside: "Add inside", editDuplicate: "Duplicate",
   editMoveHere: "Move here", editApplyAppearance: "Apply rules", editSearchResults: "Form search results",
   editUnsaved: "Unsaved changes", editClean: "Saved", editDiscard: "Discard form changes",
@@ -53,6 +55,8 @@ const en = {
 };
 
 const ru: Record<keyof typeof en, string> = {
+  editRenameAttribute: "Переименовать реквизит…", editReviewRename: "Проверить изменения", editRenameHint: "Перед записью проверьте XML diff, включая обновлённые привязки DataPath.",
+  editRenameConfirm: "Переименовать {0} в {1}? Проверьте XML diff перед применением.", editRenameApply: "Применить переименование", editRenameUnsupported: "Этот реквизит нельзя безопасно переименовать. Проверьте его использования в исходнике.",
   editActions: "Действия элемента", editAddInside: "Добавить внутрь", editDuplicate: "Дублировать",
   editMoveHere: "Переместить сюда", editApplyAppearance: "Применить правила", editSearchResults: "Результаты поиска по форме",
   editUnsaved: "Несохранённые изменения", editClean: "Без изменений", editDiscard: "Отменить несохранённые правки",

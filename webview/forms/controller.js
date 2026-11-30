@@ -8,7 +8,7 @@ import { defaultInspectorUi, parseInspectorState } from '../../src/form-preview/
 export function controller(api) {
   const saved = api.getState(), navigation = parsePreviewNavigation(saved?.ui) ?? {pages:{},collapsed:{}};
   const [presentation, set] = createStore({ role: 'main', phase: 'loading', sequence: 0, modelSequence: 0, locale: 'en-US', culture: 'en-US', os: 'linux', strings: {}, revision: null, formSessionId: null, detached: false, handlerNavigation: false, handlerAuthoring: false, referenceData: false,
-    notice: '', restore: null, selected: '', copiedType: false, authoring: false, formLayout: null, draftStatus: null, propertySearch: false, propertyMatches: null,
+    notice: '', restore: null, selected: '', copiedType: false, authoring: false, formAttributeRename: false, formLayout: null, draftStatus: null, propertySearch: false, propertyMatches: null,
     ui: { ...defaultInspectorUi(), ...parseInspectorState(saved)?.ui, ...navigation } });
   const [model, setModel] = createSignal(null);
   const [schema, setSchema] = createSignal({ editSchema: null, palette: null });
@@ -277,7 +277,7 @@ export function controller(api) {
       set(draft => {
         if (inspector) Object.assign(draft.ui, inspector.ui);
         if (['vscode', 'light', 'dark'].includes(value.previewTheme)) draft.ui.previewTheme = value.previewTheme;
-        for (const field of ['profile', 'compatibilityMode', 'interfaceCompatibilityMode', 'role', 'phase', 'sequence', 'locale', 'culture', 'os', 'strings', 'detached', 'handlerNavigation', 'handlerAuthoring', 'referenceData', 'authoring', 'formLayout', 'draftStatus', 'propertySearch', 'notice', 'restore', 'title']) {
+        for (const field of ['profile', 'compatibilityMode', 'interfaceCompatibilityMode', 'role', 'phase', 'sequence', 'locale', 'culture', 'os', 'strings', 'detached', 'handlerNavigation', 'handlerAuthoring', 'referenceData', 'authoring', 'formAttributeRename', 'formLayout', 'draftStatus', 'propertySearch', 'notice', 'restore', 'title']) {
           if (value[field] !== undefined) draft[field] = value[field];
         }
         if (model) {

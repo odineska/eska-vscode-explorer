@@ -2,11 +2,12 @@ import * as vscode from "vscode";
 import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ExplorerError, isRecord, isWirePath } from "../protocol.js";
 import { configuredReadOnlyResource } from "../editor-policy.js";
 import { hasDirtySource, existingSource, resolveSourcePath, sourceKey } from "../source.js";
 import type { MetadataTree, TreeEntry } from "../tree.js";
+import { formEditorStrings } from "./editor-strings.js";
 import type { FormSnapshot } from "./protocol.js";
 
 type RecordValue = Record<string, unknown>;
@@ -95,7 +96,8 @@ export class FormEditor {
     private readonly uri: (path: string) => Promise<vscode.Uri>,
     private readonly changed: (render: boolean, selected?: AssignedTarget) => void,
     stored: unknown,
-    private readonly persist: (value: Recovery | undefined) => Thenable<void>) {
+    private readonly persist: (value: Recovery | undefined) => Thenable<void>,
+    private readonly strings: () => Record<string, string> = () => formEditorStrings(vscode.env.language.startsWith("ru"))) {
     this.recovery = recovery(stored);
   }
 
@@ -206,10 +208,12 @@ export class FormEditor {
           this.notice = "";
           this.base = undefined;
           this.changed(true);
-        } else if (action === "save") await this.save();
+        } else if (action === "renameAttribute") await this.renameAttribute(operations(value.operations));
+        else if (action === "save") await this.save();
         else if (action === "undo" || action === "redo") await this.replay(action);
         else if (action === "change" || action === "placeAttribute") {
           const items = operations(value.operations);
+          if (items.some(item => item.kind === "renameAttribute")) throw new ExplorerError("protocolInvalid");
           if (action === "placeAttribute") this.allocateName(items);
           if (items.length) {
             selected = await this.change(items, value.merge);
@@ -224,6 +228,40 @@ export class FormEditor {
         respond({ type: "formDraftResult", id, message: this.message(error), references });
       }
     });
+  }
+
+  private async renameAttribute(items: RecordValue[]): Promise<void> {
+    const base = this.writable(), operation = items[0];
+    const selected = target(operation?.target);
+    if (items.length !== 1 || operation?.kind !== "renameAttribute" || selected?.kind !== "attribute"
+      || typeof operation.name !== "string" || !Array.isArray(base.schema.nodes)
+      || !base.schema.nodes.some(node => isRecord(node) && isRecord(node.target) && node.target.kind === "attribute" && node.target.name === selected.name && node.renameAttribute === true))
+      throw new ExplorerError("protocolInvalid");
+    if (operation.name.trim() === selected.name) return;
+    const steps = [...this.steps.slice(0, this.cursor), { operations: items }];
+    const plan = await this.prepare(base, steps);
+    const before = await this.checkBase(base, plan.inputs);
+    const strings = this.strings();
+    const scheme = "eska-form-rename-" + randomUUID();
+    const left = vscode.Uri.from({ scheme, path: "/before.xml" }), right = vscode.Uri.from({ scheme, path: "/after.xml" });
+    const provider = vscode.workspace.registerTextDocumentContentProvider(scheme, {
+      provideTextDocumentContent: uri => uri.path === left.path ? before.toString("utf8") : plan.text,
+    });
+    try {
+      await vscode.commands.executeCommand("vscode.diff", left, right, `${selected.name} → ${operation.name}`, { preview: true });
+      const apply = strings.editRenameApply!;
+      const answer = await vscode.window.showInformationMessage(strings.editRenameConfirm!.replace("{0}", selected.name).replace("{1}", operation.name), apply, strings.editCancel!);
+      if (answer !== apply) return;
+      await this.checkBase(base, plan.inputs);
+      await this.install(base, steps, steps.length, plan, { kind: "attribute", name: operation.name });
+      await this.save();
+    } finally {
+      const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(tab => tab.input instanceof vscode.TabInputTextDiff
+        && tab.input.original.toString() === left.toString() && tab.input.modified.toString() === right.toString());
+      try { if (tabs.length) await vscode.window.tabGroups.close(tabs, true); }
+      catch { /* A tab close failure does not change the publication result. */ }
+      finally { provider.dispose(); }
+    }
   }
 
   private reset(): void {
@@ -410,6 +448,7 @@ export class FormEditor {
         case "form_references": return "editReferences";
         case "form_invalid_xml": return "editInvalidXml";
         case "form_invalid":
+          if (error.details?.reason === "unsupported_attribute_rename") return "editRenameUnsupported";
           if (error.details?.reason === "used_standard_commands") return "editCommandInUse";
           if (error.details?.field === "form") return "editUnavailable";
           return error.details?.field === "conditionalAppearance" ? "editInvalidRule" : "editInvalid";

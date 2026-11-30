@@ -15,6 +15,7 @@ export function FormStructureEditor(props) {
   const index = new Map(schema.nodes.map(node => [targetKey(node.target), node]));
   const children = new Map(schema.elementKinds.map(kind => [kind.kind, kind.childKinds]));
   const containers = schema.nodes.filter(candidate => ['root', 'element'].includes(candidate.target.kind) && children.get(candidate.kind)?.length);
+  const isRename = intent === 'renameAttribute';
   const isAdd = intent === 'addElement';
   const isCopy = intent === 'copy';
   const proposed = index.get(targetKey(props.placement?.parent));
@@ -28,7 +29,7 @@ export function FormStructureEditor(props) {
   const parents = isAdd ? containers : containers.filter(candidate =>
     children.get(candidate.kind).includes(node?.kind) && (isCopy || !ownSubtree(candidate)));
   const [parent, setParent] = createSignal(parents.includes(defaultParent) ? defaultParent : parents[0]);
-  const [name, setName] = createSignal(isCopy && node?.name ? node.name + 'Copy' : '');
+  const [name, setName] = createSignal(isRename ? node.name : isCopy && node?.name ? node.name + 'Copy' : '');
   const [kind, setKind] = createSignal('');
   const [before, setBefore] = createSignal(props.placement?.before == null ? '' : String(props.placement.before));
   const [confirm, setConfirm] = createSignal(false);
@@ -38,11 +39,21 @@ export function FormStructureEditor(props) {
   const siblings = createMemo(() => schema.nodes.filter(candidate => candidate.layoutChild
     && targetKey(candidate.parent) === targetKey(parent()?.target)
     && (intent !== 'move' || targetKey(candidate.target) !== targetKey(node?.target))));
-  const allowed = intent === 'remove' ? node?.layoutChild || node && ['attribute', 'command', 'parameter'].includes(node.target.kind)
+  const allowed = isRename ? node?.renameAttribute === true : intent === 'remove' ? node?.layoutChild || node && ['attribute', 'command', 'parameter'].includes(node.target.kind)
     : parents.length && (isAdd || node?.layoutChild);
+  function renameValidity(input) {
+    const value = input.value.trim();
+    const collision = schema.nodes.some(candidate => candidate.target.kind === 'attribute' && !candidate.target.name.includes('.')
+      && candidate.target.name.toLowerCase() === value.toLowerCase() && candidate.target.name !== node.target.name);
+    input.setCustomValidity(value && (/^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(value) && !/[\u{10000}-\u{10FFFF}]/u.test(value)) && value.length <= 80 && !collision ? '' : s.editInvalidName);
+  }
   function submit(event) {
     event.preventDefault();
     if (!allowed) return;
+    if (isRename) {
+      if (name().trim() && name().trim() !== node.name) props.submit([{ kind: 'renameAttribute', target: node.target, name: name().trim() }]);
+      return;
+    }
     if (intent === 'remove') {
       if (confirm()) props.submit([{ kind: 'remove', target: node.target, force: false }]);
       return;
@@ -62,7 +73,8 @@ export function FormStructureEditor(props) {
   }
   return <Show when={allowed} fallback={<p>{s.editNoOptions}</p>}>
     <form id="form-edit-draft" class="form-edit-form" onSubmit={submit}>
-      <Show when={intent === 'remove'} fallback={<>
+      <Show when={isRename}><label>{s.editName}<input type="text" required maxLength={80} value={name()} onInput={event => { setName(event.currentTarget.value); renameValidity(event.currentTarget); }}/></label><p>{s.editRenameHint}</p></Show>
+      <Show when={!isRename}><Show when={intent === 'remove'} fallback={<>
         <label>{s.editParent}<select disabled={props.placement?.fixed} value={targetKey(parent()?.target)} onChange={event => {
           setParent(index.get(event.currentTarget.value)); setKind(''); setBefore('');
         }}><For each={parents}>{candidate => <option value={targetKey(candidate.target)} selected={candidate === parent()}>
@@ -85,7 +97,7 @@ export function FormStructureEditor(props) {
         <strong>{node.name}</strong>
         <label class="form-edit-check"><input type="checkbox" required checked={confirm()}
           onChange={event => setConfirm(event.currentTarget.checked)}/>{s.editRemoveCheck}</label>
-      </Show>
+      </Show></Show>
     </form>
   </Show>;
 }
@@ -97,6 +109,12 @@ export function FormDefinitionEditor(props) {
   const section = definitionSections[props.section];
   const canColumn = section === 'attribute' && props.node?.target.kind === 'attribute';
   const [column, setColumn] = createSignal(false);
+  function renameValidity(input) {
+    const value = input.value.trim();
+    const collision = schema.nodes.some(candidate => candidate.target.kind === 'attribute' && !candidate.target.name.includes('.')
+      && candidate.target.name.toLowerCase() === value.toLowerCase() && candidate.target.name !== node.target.name);
+    input.setCustomValidity(value && (/^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(value) && !/[\u{10000}-\u{10FFFF}]/u.test(value)) && value.length <= 80 && !collision ? '' : s.editInvalidName);
+  }
   function submit(event) {
     event.preventDefault();
     if (!name().trim() || !section) return;

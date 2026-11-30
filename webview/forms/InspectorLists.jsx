@@ -3,7 +3,7 @@ import { automaticCommands, text } from './model.mjs';
 import { canExpandData, dataRowExpanded, dataRows, definitionSections, treeRows } from './inspector-model.mjs';
 import { InspectorIcon, InspectorIconButton, dataGlyph, nodeGlyph } from './InspectorIcon.jsx';
 import { Splitter } from './Splitter.jsx';
-import { dataTarget, elementTarget } from './editor-model.mjs';
+import { dataTarget, elementTarget, formEditIndex, targetKey } from './editor-model.mjs';
 import { formAddPlacement, formSiblingMove } from './form-drag.mjs';
 
 const treeHeight = 24, dataHeight = 24;
@@ -273,6 +273,9 @@ export function DataPane(props) {
     if (c.writable()) {
       if (row.section === 'attributes') actions.push({
         id: 'placeAttribute', label: s.editPlaceAttribute, icon: 'add', run: () => c.drag.addAttribute(row),
+      });
+      if (state.formAttributeRename && formEditIndex(state.editSchema).get(targetKey(target))?.renameAttribute === true) actions.push({
+        id: 'renameAttribute', label: s.editRenameAttribute, icon: 'edit', run: () => c.openEditor('renameAttribute', target),
       });
       if (target) actions.push({
         id: 'removeDefinition', label: s.editRemove, icon: 'remove', run: () => c.openEditor('remove', target),

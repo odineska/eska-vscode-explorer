@@ -5,7 +5,7 @@ import { formEditIndex, targetKey } from './editor-model.mjs';
 
 const titles = {
   addElement: 'editAddElement', copy: 'editCopy', move: 'editMove',
-  remove: 'editRemove', addDefinition: 'editAddDefinition', appearance: 'editAppearance',
+  renameAttribute: 'editRenameAttribute', remove: 'editRemove', addDefinition: 'editAddDefinition', appearance: 'editAppearance',
 };
 
 export function FormEditor(props) {
@@ -35,7 +35,7 @@ export function FormEditor(props) {
     setReferences([]);
     setPending(true);
     try {
-      const result = await c.change(operations);
+      const result = await c.change(operations, undefined, intent === 'renameAttribute' ? 'renameAttribute' : 'change');
       if (!result.message) c.closeEditor();
       else { setError(result.message); setReferences(result.references ?? []); }
     } finally {
@@ -78,7 +78,7 @@ export function FormEditor(props) {
       <footer class="form-edit-actions">
         <Show when={canSubmit()}><button type="submit" form="form-edit-draft" disabled={pending()}>{s[{
           addElement: 'editAdd', addDefinition: 'editAdd', copy: 'editDuplicate', move: 'editMoveHere',
-          remove: 'editDelete', appearance: 'editApplyAppearance',
+          renameAttribute: 'editReviewRename', remove: 'editDelete', appearance: 'editApplyAppearance',
         }[intent]]}</button></Show>
         <button type="button" class="form-edit-secondary" onClick={cancel} disabled={pending()}>{s.editCancel}</button>
       </footer>
