@@ -22,7 +22,7 @@ function formLayout(response: unknown): Record<string, string[]> | undefined {
 export interface ConnectionTarget { executable: string; path: string; name: string; locale: "ru-RU" | "en-US"; backend?: BackendKind }
 export type ConnectionState =
   | { kind: "disconnected" | "connecting" | "stopping" }
-  | { kind: "ready"; session: WorkspaceSession; version: string; supportPolicy: boolean; supportFiles: boolean; supportObjects: boolean; sourceNavigation: boolean; analyzerConfiguration: boolean; queryEditing: QueryCapabilities | undefined; metadataCreation?: boolean; metadataObjects?: boolean; sourceLabels?: boolean; standardAttributes?: boolean; formAuthoring?: boolean; formEditor?: boolean; formAttributeRename?: boolean; formLayout?: Record<string, string[]>; multilineStrings?: StringEndpoint; formPreview?: FormLimits; target: ConnectionTarget }
+  | { kind: "ready"; session: WorkspaceSession; version: string; supportPolicy: boolean; supportFiles: boolean; supportObjects: boolean; sourceNavigation: boolean; analyzerConfiguration: boolean; queryEditing: QueryCapabilities | undefined; metadataCreation?: boolean; metadataObjects?: boolean; sourceLabels?: boolean; standardAttributes?: boolean; formAuthoring?: boolean; formEditor?: boolean; formAttributeRename?: boolean; formLayoutEdit?: boolean; formLayout?: Record<string, string[]>; multilineStrings?: StringEndpoint; formPreview?: FormLimits; target: ConnectionTarget }
   | { kind: "error"; error: ExplorerError };
 
 /** Own the lifecycle independently of VS Code so restarts can be tested with real pipes. */
@@ -253,6 +253,9 @@ export class Connection {
             formAttributeRename: backend === "project" && isRecord(response) && isRecord(response.apiVersion) && Number(response.apiVersion.minor) >= 57
               && isRecord(response.capabilities) && isRecord(response.capabilities.formAuthoring)
               && response.capabilities.formAuthoring.renameAttribute === true,
+            formLayoutEdit: backend === "project" && isRecord(response) && isRecord(response.apiVersion) && Number(response.apiVersion.minor) >= 58
+              && isRecord(response.capabilities) && isRecord(response.capabilities.formAuthoring)
+              && response.capabilities.formAuthoring.layout === true,
             target });
         }
       } catch (error) {

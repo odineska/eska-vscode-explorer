@@ -159,7 +159,7 @@ export function InlineFormProperty(props) {
   const label = () => formPropertyLabel(field, props);
   const key = Symbol(field.id);
   let session, ticket = 0, sent = 0, focused = false, element;
-  function send(value, version, group, target, qualifiers) {
+  function send(value, version, group, target, qualifiers, targets) {
     let operation;
     if (field.source === 'event')
       operation = { kind: 'setEvent', target, event: field.name, handler: scalar(value).trim() || null };
@@ -167,7 +167,7 @@ export function InlineFormProperty(props) {
       operation = { kind: 'removeProperty', target, key: { namespace: FORM_NS, name: field.name } };
     else
       operation = { kind: 'setProperty', target, property: property(field.name, value, qualifiers) };
-    void c.change([operation], group).then(result => {
+    void c.change(targets?.length ? targets.map(target=>({...operation,target})) : [operation], group).then(result => {
       if (version !== ticket) return;
       sent = version;
       setError(result.message ?? '');
@@ -185,8 +185,8 @@ export function InlineFormProperty(props) {
     setError('');
     setLocal({ value, qualifiers: annotations });
     const delay = field.editor === 'boolean' || field.editor === 'enum' ? 0 : 150;
-    const target = props.node.target;
-    c.scheduleField(key, () => send(value, version, group, target, annotations), delay);
+    const target = props.node.target, targets = props.targets?.map(target=>({...target}));
+    c.scheduleField(key, () => send(value, version, group, target, annotations, targets), delay);
   }
   function invalid() {
     ticket++;

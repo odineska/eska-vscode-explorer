@@ -209,3 +209,8 @@
 .form-inline-font summary { cursor: pointer; overflow-wrap: anywhere; }
 .form-font-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 6px; padding-block: 6px; }
 .form-font-fields label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+.form-data-field-choice { display:flex; align-items:center; gap:6px; }
+.form-data-field-choice label { flex:1; }
+.form-relationships { padding:6px 10px; }
+.form-relationships ul { max-height:180px; overflow:auto; margin:8px 0; padding-inline-start:16px; }

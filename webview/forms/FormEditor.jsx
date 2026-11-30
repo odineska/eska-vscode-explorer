@@ -1,15 +1,17 @@
 import { For, Match, Show, Switch, createMemo, createSignal, onSettled } from 'solid-js';
+import { DataAuthoring, dataAuthoringStrings } from './DataAuthoring.jsx';
 import { ConditionalAppearanceEditor } from './ConditionalAppearanceEditor.jsx';
 import { FormDefinitionEditor, FormStructureEditor } from './FormEditorStructure.jsx';
 import { formEditIndex, targetKey } from './editor-model.mjs';
 
 const titles = {
+  addDataFields: 'dataFields', tableColumns: 'dataColumns', group: 'editGroupElements',
   addElement: 'editAddElement', copy: 'editCopy', move: 'editMove',
   renameAttribute: 'editRenameAttribute', remove: 'editRemove', addDefinition: 'editAddDefinition', appearance: 'editAppearance',
 };
 
 export function FormEditor(props) {
-  const c = props.controller, s = c.state.strings, { intent, target } = props.draft;
+  const c = props.controller, s = { ...c.state.strings, ...dataAuthoringStrings(c.state.locale) }, { intent, target } = props.draft;
   const [error, setError] = createSignal('');
   const [references, setReferences] = createSignal([]);
   const [pending, setPending] = createSignal(false);
@@ -55,6 +57,9 @@ export function FormEditor(props) {
       <div class="form-edit-content" inert={pending()}>
         <Show when={schema()?.writable} fallback={<p>{s.editLocked}</p>}>
           <Switch>
+            <Match when={['addDataFields', 'tableColumns'].includes(intent)}>
+              <DataAuthoring controller={c} intent={intent} target={target} source={props.draft.section} placement={props.draft.placement} submit={submit}/>
+            </Match>
             <Match when={intent === 'appearance'}>
               <Show when={appearanceAvailable()} fallback={<p>{s.editUnsupported}</p>}>
                 <ConditionalAppearanceEditor schema={schema()} strings={s} locale={locale()} paths={dataPaths()}
@@ -77,7 +82,7 @@ export function FormEditor(props) {
       </div>
       <footer class="form-edit-actions">
         <Show when={canSubmit()}><button type="submit" form="form-edit-draft" disabled={pending()}>{s[{
-          addElement: 'editAdd', addDefinition: 'editAdd', copy: 'editDuplicate', move: 'editMoveHere',
+          addDataFields: 'dataApply', tableColumns: 'dataApply', group: 'editGroupElements', addElement: 'editAdd', addDefinition: 'editAdd', copy: 'editDuplicate', move: 'editMoveHere',
           renameAttribute: 'editReviewRename', remove: 'editDelete', appearance: 'editApplyAppearance',
         }[intent]]}</button></Show>
         <button type="button" class="form-edit-secondary" onClick={cancel} disabled={pending()}>{s.editCancel}</button>

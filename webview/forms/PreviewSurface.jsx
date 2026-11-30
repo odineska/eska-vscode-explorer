@@ -16,7 +16,12 @@ export function PreviewSurface(props) {
     measure();
     return () => observer.disconnect();
   });
-  return <div class="form-preview-surface" ref={surface} tabindex={!detached() && state.authoring ? 0 : undefined}>
+  return <div class="form-preview-surface" ref={surface} onContextMenu={c.structureMenu}
+    onKeyDown={event => {
+      if (event.isComposing || event.target.closest('input, textarea, select, button')) return;
+      if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') c.structureMenu(event);
+    }}
+    tabindex={state.authoring ? 0 : undefined}>
     <Preview controller={c}/>
     <Show when={!detached()}><button type="button" class="form-preview-window" title={state.strings.detach}
       aria-label={state.strings.detach} data-edit-action="detachPreview"

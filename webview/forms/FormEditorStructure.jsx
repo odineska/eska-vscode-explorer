@@ -18,16 +18,20 @@ export function FormStructureEditor(props) {
   const isRename = intent === 'renameAttribute';
   const isAdd = intent === 'addElement';
   const isCopy = intent === 'copy';
+  const targets = props.placement?.targets ?? [node.target];
+  const targetKeys = new Set(targets.map(targetKey));
+  const selected = schema.nodes.filter(candidate => targetKeys.has(targetKey(candidate.target)));
+  const [group, setGroup] = createSignal('Vertical');
   const proposed = index.get(targetKey(props.placement?.parent));
   const defaultParent = proposed ?? (isAdd && children.get(node?.kind)?.length ? node : index.get(targetKey(node?.parent)));
   function ownSubtree(candidate) {
     for (let current = candidate; current; current = index.get(targetKey(current.parent))) {
-      if (targetKey(current.target) === targetKey(node.target)) return true;
+      if (targetKeys.has(targetKey(current.target))) return true;
     }
     return false;
   }
   const parents = isAdd ? containers : containers.filter(candidate =>
-    children.get(candidate.kind).includes(node?.kind) && (isCopy || !ownSubtree(candidate)));
+    selected.every(item => children.get(candidate.kind).includes(item.kind)) && (isCopy || !ownSubtree(candidate)));
   const [parent, setParent] = createSignal(parents.includes(defaultParent) ? defaultParent : parents[0]);
   const [name, setName] = createSignal(isRename ? node.name : isCopy && node?.name ? node.name + 'Copy' : '');
   const [kind, setKind] = createSignal('');
@@ -38,7 +42,7 @@ export function FormStructureEditor(props) {
   const sortedKinds = createMemo(() => [...kinds()].sort((a, b) => kindLabel(a).localeCompare(kindLabel(b), props.locale)));
   const siblings = createMemo(() => schema.nodes.filter(candidate => candidate.layoutChild
     && targetKey(candidate.parent) === targetKey(parent()?.target)
-    && (intent !== 'move' || targetKey(candidate.target) !== targetKey(node?.target))));
+    && (intent !== 'move' || !targetKeys.has(targetKey(candidate.target)))));
   const allowed = isRename ? node?.renameAttribute === true : intent === 'remove' ? node?.layoutChild || node && ['attribute', 'command', 'parameter'].includes(node.target.kind)
     : parents.length && (isAdd || node?.layoutChild);
   function renameValidity(input) {
@@ -58,6 +62,10 @@ export function FormStructureEditor(props) {
       if (confirm()) props.submit([{ kind: 'remove', target: node.target, force: false }]);
       return;
     }
+    if (intent === 'group') {
+      if (name().trim()) props.submit([{kind:'groupElements',targets,name:name().trim(),group:group()}]);
+      return;
+    }
     if (!parent()) return;
     const placement = { parent: parent().target, before: before() ? Number(before()) : null };
     if (isAdd) {
@@ -68,13 +76,14 @@ export function FormStructureEditor(props) {
     } else if (isCopy) {
       if (name().trim()) props.submit([{ kind: 'copyElement', target: node.target, ...placement, name: name().trim() }]);
     } else {
-      props.submit([{ kind: 'moveElement', target: node.target, ...placement }]);
+      props.submit([targets.length > 1 ? {kind:'moveElements',targets,...placement} : { kind: 'moveElement', target: node.target, ...placement }]);
     }
   }
   return <Show when={allowed} fallback={<p>{s.editNoOptions}</p>}>
     <form id="form-edit-draft" class="form-edit-form" onSubmit={submit}>
       <Show when={isRename}><label>{s.editName}<input type="text" required maxLength={80} value={name()} onInput={event => { setName(event.currentTarget.value); renameValidity(event.currentTarget); }}/></label><p>{s.editRenameHint}</p></Show>
-      <Show when={!isRename}><Show when={intent === 'remove'} fallback={<>
+      <Show when={intent === 'group'}><label>{s.editName}<input required maxLength={80} value={name()} onInput={event=>setName(event.currentTarget.value)}/></label><label>{s.editGroupDirection}<select onChange={event=>setGroup(event.currentTarget.value)}><option value="Vertical">{s.editVertical}</option><option value="Horizontal">{s.editHorizontal}</option></select></label></Show>
+      <Show when={!isRename && intent !== 'group'}><Show when={intent === 'remove'} fallback={<>
         <label>{s.editParent}<select disabled={props.placement?.fixed} value={targetKey(parent()?.target)} onChange={event => {
           setParent(index.get(event.currentTarget.value)); setKind(''); setBefore('');
         }}><For each={parents}>{candidate => <option value={targetKey(candidate.target)} selected={candidate === parent()}>

@@ -3,7 +3,7 @@ import { PropertyPalette } from './PropertyPalette.jsx';
 import { PropertyGroups } from './PropertyGroups.jsx';
 import { PropertyValue } from './PropertyValue.jsx';
 import { FormPropertyChoices, InlineFormProperty, canEditFormProperty, declaredFormProperty, editCategories, formPropertyLabel } from './FormEditorFields.jsx';
-import { formCatalogue, formEditIndex, targetKey } from './editor-model.mjs';
+import { elementTarget, formCatalogue, formEditIndex, targetKey } from './editor-model.mjs';
 import { DataTypeLabel } from './InspectorLists.jsx';
 import { InspectorIcon, InspectorIconButton, dataGlyph, nodeGlyph } from './InspectorIcon.jsx';
 import { FORM_NS, key } from './model.mjs';
@@ -151,11 +151,17 @@ export function PropertyInspector(props) {
   const editIndex = createMemo(() => formEditIndex(schema()));
   const editNode = createMemo(() => editIndex().get(targetKey(props.editTarget)));
   const locale = () => state.locale.startsWith('ru') ? 'ru-RU' : 'en-US';
+  const selection = createMemo(() => data() ? [] : c.selectedNodes());
+  const multi = () => selection().length > 1;
+  const selectedEdits = createMemo(() => multi()
+    ? selection().map(node => editIndex().get(targetKey(elementTarget(node, state.model.root)))).filter(Boolean)
+    : [editNode()].filter(Boolean));
+  const [overridden,setOverridden] = createSignal(false);
   const catalog = createMemo(() => formCatalogue(schema(), editNode()));
   const fields = createMemo(() => {
     const edit = editNode();
     return new Map(state.authoring && edit ? catalog()
-      .filter(field => canEditFormProperty(edit, field, declaredFormProperty(edit, field)))
+      .filter(field => canEditFormProperty(edit, field, declaredFormProperty(edit, field)) && (!multi() || field.source === 'property' && field.name !== 'Name' && selectedEdits().length === selection().length && selectedEdits().every(node => formCatalogue(schema(),node).some(item=>item.id===field.id && item.editor===field.editor) && canEditFormProperty(node,field,declaredFormProperty(node,field)))))
       .map(field => [field.id, field]) : []);
   });
   const titleField = createMemo(() => !data() && editNode()?.target.kind === 'element'
@@ -174,8 +180,10 @@ export function PropertyInspector(props) {
   const editableHandler = field => state.handlerAuthoring && handlers().filter(item => item.handler.event === field.name).length <= 1
     && (field.source === 'event'
     || editNode()?.target.kind === 'command' && field.name === 'Action');
+  const mixed = field => multi() && new Set(selectedEdits().map(node=>JSON.stringify(declaredFormProperty(node,field)?.property.value))).size > 1;
   const control = field => <div class="form-property-control">
-    <InlineFormProperty controller={c} field={field} schema={schema()} node={editNode()}
+    <Show when={mixed(field)}><span class="form-mixed-value">{state.strings.editMixed}</span></Show>
+    <InlineFormProperty controller={c} field={field} schema={schema()} node={editNode()} targets={multi() ? selectedEdits().map(node=>node.target) : undefined}
       typeLabel={type()?.label} locale={locale()} model={state.model} strings={state.strings}/>
     <Show when={editableHandler(field)}><InspectorIconButton icon="xml" action="handler"
       label={state.strings.editHandler} disabled={!c.writable()}
@@ -183,7 +191,7 @@ export function PropertyInspector(props) {
   </div>;
   const sidebarForm = () => <Show when={fields().size}>
     <For each={editCategories}>{category => {
-      const items = () => catalog().filter(field => field.category === category && fields().has(field.id));
+      const items = () => catalog().filter(field => field.category === category && fields().has(field.id) && (!overridden() || selectedEdits().some(node=>!!declaredFormProperty(node,field))));
       return <Show when={items().length}><table class="form-properties"><tbody>
         <tr class="form-property-category"><th colspan="2">{state.strings['edit.category.' + category]}</th></tr>
         <For each={items()}>{field => <tr><th>{formPropertyLabel(field, preferences())}</th><td>{control(field)}</td></tr>}</For>
@@ -223,6 +231,7 @@ export function PropertyInspector(props) {
   return <section class="form-pane form-pane--properties" aria-label={state.strings.properties}>
     <header class="form-pane-heading"><h2>{state.strings.properties}</h2></header>
     <div ref={scroll} class="form-table-scroll form-property-scroll">
+      <Show when={state.authoring}><label><input type="checkbox" checked={overridden()} onChange={event=>setOverridden(event.currentTarget.checked)}/>{state.strings.editOverridden}</label></Show>
       <div class="form-property-context">
         <div class="form-context-kind"><InspectorIcon name={data() ? dataGlyph(data(), props.index) : nodeGlyph(node().kind)}/>{kind()}</div>
         <h3 title={data()?.name ?? props.selected?.label}>{data()?.label ?? props.selected?.label ?? state.strings.form}</h3>
@@ -259,10 +268,10 @@ export function PropertyInspector(props) {
       </section></Show>
       <Show when={data()?.id ?? node().key} keyed>{() =>
       <PropertyGroups wide={props.detached}>
-        <Show when={!data() && palette()?.rows} fallback={<>
-          <Show when={data() || palette() || !state.authoring}>{sidebarForm()}</Show>
-          <DeclaredProperties fields={(data() ? contextFields() : node().properties).filter(field => !fields().has(field.key.name))}
-            state={state} locate={data() ? undefined : locate}/>
+        <Show when={!multi() && !overridden() && !data() && palette()?.rows} fallback={<>
+          <Show when={multi() || overridden() || data() || palette() || !state.authoring}>{sidebarForm()}</Show>
+          <Show when={!multi() && !overridden()}><DeclaredProperties fields={(data() ? contextFields() : node().properties).filter(field => !fields().has(field.key.name))}
+            state={state} locate={data() ? undefined : locate}/></Show>
         </>}>
           <PropertyPalette palette={palette()} node={node()} state={state} locate={locate}
             field={editField} control={control} handlers={paletteHandlers()} openHandler={openHandler} editableHandler={editableHandler}/>

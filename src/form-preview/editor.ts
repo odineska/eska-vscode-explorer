@@ -230,6 +230,36 @@ export class FormEditor {
     });
   }
 
+  async clipboardSnapshot(targets?: readonly RecordValue[]): Promise<{ snapshot: string; fragment?: unknown }> {
+    const base = this.writable();
+    if (this.dirty) throw new ExplorerError("sourceChanged");
+    await this.checkBase(base);
+    if (!targets) return { snapshot: base.snapshot };
+    const { tree, entry } = base.context;
+    const fragment = await tree.request(entry.project, "metadata/formClipboard", { form: base.form, snapshot: base.snapshot, targets });
+    await this.checkBase(base);
+    return { snapshot: base.snapshot, fragment };
+  }
+
+  applyClipboard(operation: RecordValue, sourceSnapshot?: string, confirm?: () => Promise<boolean>): Promise<boolean> {
+    let applied = false;
+    return this.enqueue(async () => {
+      const base = this.writable();
+      if (this.dirty || sourceSnapshot && sourceSnapshot !== base.snapshot) throw new ExplorerError("sourceChanged");
+      if (confirm) {
+        const steps = [{ operations: [operation] }];
+        const plan = await this.prepare(base, steps);
+        if (!await confirm()) return;
+        await this.checkBase(base, plan.inputs);
+        await this.install(base, steps, steps.length, plan);
+      } else {
+        await this.change([operation], undefined);
+      }
+      await this.save();
+      applied = true;
+    }).then(() => applied);
+  }
+
   private async renameAttribute(items: RecordValue[]): Promise<void> {
     const base = this.writable(), operation = items[0];
     const selected = target(operation?.target);
@@ -365,7 +395,7 @@ export class FormEditor {
     if (plan.prepared.expectedOutputSnapshot === (this.plan?.prepared.expectedOutputSnapshot ?? base.snapshot)) return;
     const count = items.length;
     // IDs returned by the planner follow the order of the operations which allocate them.
-    const allocates = items.filter(item => item.kind === "addElement" || item.kind === "copyElement" || item.kind === "addDefinition").length;
+    const allocates = items.filter(item => item.kind === "addElement" || item.kind === "copyElement" || item.kind === "addDefinition" || item.kind === "groupElements").length;
     const selected = allocates ? plan.targets.at(-allocates) : count === 1 && items[0]?.kind === "moveElement" ? target(items[0].target) : undefined;
     await this.install(base, steps, steps.length, plan, selected);
     return selected;
