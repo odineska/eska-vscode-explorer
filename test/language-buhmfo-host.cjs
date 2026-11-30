@@ -113,35 +113,45 @@ async function run() {
     document = vscode.workspace.textDocuments.find(doc => doc.uri.fsPath === caller && !doc.isClosed) ?? document;
     return !document.isClosed && !sourceDocument.isClosed && document.getText().includes("ESKABranch") && sourceDocument.getText().includes("ESKABranch");
   }, "clean editors reload the fixture branch", 15000);
+  await until(() => explorer.tooling.states.analyzer.phase === "ready"
+    && Number.isInteger(explorer.language.session?.owner?.child.pid)
+    && explorer.language.session.owner.child.pid !== initial && exited(initial), "branch switch replaces and stops the previous LSP");
+  const afterBranch = explorer.language.session.owner.child.pid; pids.push(afterBranch);
+  assert.equal(explorer.connection.child.pid, metadataPid);
   await until(async () => pointsTo(await definitions(document, "ESKABranch"), common), "definition reflects branch contents");
   await until(() => vscode.languages.getDiagnostics(document.uri).some(value => value.message.includes("ESKABranchSentinel")), "fresh branch diagnostics");
-  assert.equal(explorer.language.session.owner.child.pid, initial);
   await switchBranch(root, true);
   await until(() => {
     sourceDocument = vscode.workspace.textDocuments.find(doc => doc.uri.fsPath === common && !doc.isClosed) ?? sourceDocument;
     document = vscode.workspace.textDocuments.find(doc => doc.uri.fsPath === caller && !doc.isClosed) ?? document;
     return !document.isClosed && !sourceDocument.isClosed && document.getText() === initialCaller && !sourceDocument.getText().includes("ESKABranch");
   }, "original branch buffers restored", 15000);
+  await until(() => explorer.tooling.states.analyzer.phase === "ready"
+    && Number.isInteger(explorer.language.session?.owner?.child.pid)
+    && explorer.language.session.owner.child.pid !== afterBranch && exited(afterBranch), "branch restoration replaces and stops the previous LSP");
+  const afterReturn = explorer.language.session.owner.child.pid; pids.push(afterReturn);
+  assert.notEqual(afterReturn, initial, "returning to the original branch starts a fresh process");
+  assert.equal(explorer.connection.child.pid, metadataPid);
   await until(async () => pointsTo(await definitions(document, "ESKABaseline"), common), "restored branch definition");
   await until(() => {
     const values = vscode.languages.getDiagnostics(document.uri);
     return values.some(value => value.message.includes("ESKALifecycleSentinel")) && !values.some(value => value.message.includes("ESKABranchSentinel"));
   }, "restored branch diagnostics replace previous results");
-  assert.equal(explorer.language.session.owner.child.pid, initial);
 
   await enter("root-fingerprint");
   const fingerprint = explorer.language.session.configuration.fingerprint;
   const changedRoot = Buffer.from(rootBytes.toString("utf8").replace(/<Version>([^<]*)<\/Version>/, "<Version>$1 T89</Version>"));
   assert.notDeepEqual(changedRoot, rootBytes); await fs.writeFile(descriptor, changedRoot);
-  await until(() => explorer.tooling.states.analyzer.phase === "ready" && explorer.language.session?.owner?.child.pid !== initial
+  await until(() => explorer.tooling.states.analyzer.phase === "ready" && explorer.language.session?.owner?.child.pid !== afterReturn
     && explorer.language.session?.configuration.fingerprint !== fingerprint, "root XML prepares a fresh language context");
   const afterRoot = explorer.language.session.owner.child.pid; pids.push(afterRoot);
-  assert.equal(exited(initial), true); assert.equal(explorer.connection.child.pid, metadataPid);
+  assert.equal(exited(afterReturn), true); assert.equal(explorer.connection.child.pid, metadataPid);
   await until(async () => pointsTo(await definitions(document, "ESKABaseline"), common), "definition in refreshed context");
   await fs.writeFile(descriptor, rootBytes);
   await until(() => explorer.tooling.states.analyzer.phase === "ready" && explorer.language.session?.configuration.fingerprint === fingerprint
     && explorer.language.session?.owner?.child.pid !== afterRoot, "root fingerprint restoration");
   pids.push(explorer.language.session.owner.child.pid);
+  assert.equal(exited(afterRoot), true);
 
   await enter("application-roundtrip");
   const extensionDocument = await vscode.workspace.openTextDocument(vscode.Uri.file(extension));
@@ -172,7 +182,8 @@ async function run() {
   assert.equal(await fs.readFile(caller, "utf8"), initialCaller);
   return { passed: true, suite: "buhmfo-lifecycle", vscode: vscode.version, sources: 6, support_policy: false,
     native_file_watcher_readiness_attempts: readyAttempt,
-    xml_global_resolution: true, ordinary_xml_pid_preserved: true, branch_roundtrip: true, branch_diagnostics_fresh: true,
+    xml_global_resolution: true, ordinary_xml_pid_preserved: true, branch_roundtrip: true,
+    branch_restart_pids: [initial, afterBranch, afterReturn], previous_branch_pids_exited: true, branch_diagnostics_fresh: true,
     root_fingerprint_roundtrip: true, metadata_pid_preserved: true, application_sources_roundtrip: [6, 1, 6],
     excluded_extension_diagnostics_cleared: true, diagnostics, shutdownPids: pids };
 }
