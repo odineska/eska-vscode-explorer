@@ -280,13 +280,30 @@ export class GitRepositories implements vscode.Disposable {
     if (command === "git.clone" || command === "git.showOutput") {
       await vscode.commands.executeCommand(command); return;
     }
-    const execute = async () => {
-      // Git commands accept a URI. GigaCode's SCM command takes an object with a rootUri.
-      await vscode.commands.executeCommand(command, command === GIGACODE_GENERATE ? { rootUri: uri } : uri);
+    const execute = async (native: GitRepository) => {
+      if (command !== GIGACODE_GENERATE) {
+        await vscode.commands.executeCommand(command, uri);
+        return;
+      }
+      // A newly opened Git repository may not have finished its initial status yet.
+      await native.status();
+      if (!this.canUseNativeToolbar(repository) || this.visible.get(key) !== repository || this.natives.get(key) !== native) {
+        throw new Error(this.text("scmRepositoryUnavailable"));
+      }
+      if (!native.state.indexChanges.length) throw new Error(this.text("scmGenerationNothingStaged"));
+      const before = native.inputBox.value;
+      // GigaCode matches this exact path and writes to the built-in Git input box before returning.
+      await vscode.commands.executeCommand(command, { rootUri: native.rootUri });
+      if (this.natives.get(key) !== native || this.visible.get(key) !== repository || this.releasing || this.disposed) {
+        throw new Error(this.text("scmRepositoryUnavailable"));
+      }
+      const result = native.inputBox.value;
+      if (!result?.trim()) throw new Error(this.text("scmGenerationEmpty"));
+      if (result === before) void vscode.window.showInformationMessage(this.text("scmGenerationUnchanged"));
     };
     if (this.natives.get(key) === repository) {
       const draft = repository.inputBox.value;
-      try { await execute(); }
+      try { await execute(repository); }
       catch (error) {
         const current = repository.inputBox.value;
         if (command === GIGACODE_GENERATE && this.natives.get(key) === repository && current !== draft) {
@@ -324,7 +341,7 @@ export class GitRepositories implements vscode.Disposable {
         throw new Error(this.text("scmRepositoryUnavailable"));
       }
       native.inputBox.value = draft; inputReady = true;
-      await execute(); completed = true;
+      await execute(native); completed = true;
     } finally {
       try {
         if (native && this.natives.get(key) === native) {

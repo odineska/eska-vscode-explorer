@@ -10,10 +10,12 @@ function setup({ folders = ['/repo'], nativeRoots = ['/repo'], mutations = true,
   }
   class Uri { constructor(fsPath) { this.fsPath = fsPath; this.scheme = 'file'; } static file(path) { return new Uri(path); } static joinPath(uri, path) { return Uri.file(uri.fsPath + '/' + path); } }
   const commands = new Map(), notices = [], picks = []; let pick, generate, warning;
+  let readIndex = () => [{}];
   const open = new Emitter(), close = new Emitter(), calls = [], storage = new Map([["eska.scm.closedRepositories.v1", recovery]]);
   let monitor, discoveries = 0, providerOptions, resolveReader;
   const closedRoots = new Set(recovery.map(value => typeof value === 'string' ? value : value.root));
-  const repo = root => { const changed = new Emitter(); return { rootUri: Uri.file(root), inputBox: { value: '' }, state: { onDidChange: changed.event }, emitState() { changed.fire(); } }; };
+  const repo = root => { const changed = new Emitter(); return { rootUri: Uri.file(root), inputBox: { value: '' }, state: { indexChanges: [], onDidChange: changed.event },
+    async status() { this.state.indexChanges = await readIndex(this); }, emitState() { changed.fire(); } }; };
   const repositories = nativeRoots.map(repo);
   const wrap = repo => repo && wrapNativeRepository ? { ...repo } : repo;
   const native = { getRepository(uri) { return wrap(repositories.find(repo => repo.rootUri.fsPath === uri.fsPath)) ?? null; }, repositories, onDidOpenRepository: open.event, onDidCloseRepository: close.event,
@@ -59,7 +61,7 @@ function setup({ folders = ['/repo'], nativeRoots = ['/repo'], mutations = true,
   const owner = new module.exports.GitRepositories();
   owner.configureScm({ workspaceState: { get: (key, fallback) => storage.get(key) ?? fallback, update: async (key, value) => { storage.set(key, value); } } }, key => key, () => {});
   const settled = async () => { for (let i = 0; i < 25; i++) await new Promise(resolve => setImmediate(resolve)); };
-  return { owner, calls, repositories, setGenerate(value) { generate = value; }, setWarning(value) { warning = value; }, settled, EskaRepository, Uri, commands, notices, picks, vscode, reader: root => resolveReader(root), setPick(value) { pick = value; }, providerOptions: () => providerOptions, discoveryCount: () => discoveries, openNative: root => native.openRepository(Uri.file(root)), duplicateNative: root => open.fire(repo(root)), setOldCli: value => { oldCli = value; }, setFailure: value => { fail = value; }, failMonitor(root) { monitor.snapshots.delete(root); monitor.changed(root); }, contains: module.exports.containsScmRoot };
+  return { owner, calls, repositories, setGenerate(value) { generate = value; }, setReadIndex(value) { readIndex = value; }, setWarning(value) { warning = value; }, settled, EskaRepository, Uri, commands, notices, picks, vscode, reader: root => resolveReader(root), setPick(value) { pick = value; }, providerOptions: () => providerOptions, discoveryCount: () => discoveries, openNative: root => native.openRepository(Uri.file(root)), duplicateNative: root => open.fire(repo(root)), setOldCli: value => { oldCli = value; }, setFailure: value => { fail = value; }, failMonitor(root) { monitor.snapshots.delete(root); monitor.changed(root); }, contains: module.exports.containsScmRoot };
 }
 test('takes ownership only after valid status and restores draft on mode change', async () => {
   const { owner, calls, repositories, settled, EskaRepository } = setup();
@@ -292,6 +294,7 @@ test('GigaCode generates a draft for exactly the borrowed ESKA repository and cl
   h.repositories[0].inputBox.value = 'other';
   h.setGenerate(native => {
     assert.equal(native.inputBox.value, 'draft');
+    assert.equal(native.state.indexChanges.length, 1);
     assert.equal(h.owner.api.getRepository(h.Uri.file('/repo')), target);
     native.inputBox.value = 'GigaCode draft';
   });
@@ -315,6 +318,46 @@ test('a failed generator leaves an ESKA draft intact and releases the temporary 
   assert.equal(target.inputBox.value, 'draft');
   assert.equal(h.repositories.length, 0);
   assert.equal(h.owner.repositories[0], target);
+});
+
+for (const mode of ['both', 'eska']) {
+  test(`GigaCode skips an empty index in ${mode} mode`, async t => {
+    const h = setup();
+    t.after(async () => { await h.owner.releaseScm(); h.owner.dispose(); });
+    h.owner.setScmProjects([{ root: '/repo', projectExecutable: '/project', mode }]); await h.settled();
+    const target = h.owner.repositories[0];
+    target.inputBox.value = 'draft';
+    h.setReadIndex(() => []);
+    await assert.rejects(h.owner.runNativeToolbarCommand(target, 'gigacode.new.generateCommitMessage'), /scmGenerationNothingStaged/);
+    assert.ok(!h.calls.some(([id]) => id === 'gigacode.new.generateCommitMessage'));
+    assert.equal(target.inputBox.value, 'draft');
+    assert.equal(h.repositories.length, mode === 'eska' ? 0 : 1);
+  });
+
+  test(`GigaCode returning without updating the field is visible in ${mode} mode`, async t => {
+    const h = setup();
+    t.after(async () => { await h.owner.releaseScm(); h.owner.dispose(); });
+    h.owner.setScmProjects([{ root: '/repo', projectExecutable: '/project', mode }]); await h.settled();
+    const target = h.owner.repositories[0];
+    h.setGenerate(() => {});
+    await assert.rejects(h.owner.runNativeToolbarCommand(target, 'gigacode.new.generateCommitMessage'), /scmGenerationEmpty/);
+    target.inputBox.value = 'existing draft';
+    await h.owner.runNativeToolbarCommand(target, 'gigacode.new.generateCommitMessage');
+    assert.equal(h.notices.at(-1), 'scmGenerationUnchanged');
+    assert.equal(target.inputBox.value, 'existing draft');
+  });
+}
+
+test('a blank GigaCode response cannot replace an ESKA draft', async t => {
+  const h = setup();
+  t.after(async () => { await h.owner.releaseScm(); h.owner.dispose(); });
+  h.owner.setScmProjects([{ root: '/repo', projectExecutable: '/project', mode: 'eska' }]); await h.settled();
+  const target = h.owner.repositories[0];
+  target.inputBox.value = 'existing draft';
+  h.setGenerate(native => { native.inputBox.value = '  '; });
+  await assert.rejects(h.owner.runNativeToolbarCommand(target, 'gigacode.new.generateCommitMessage'), /scmGenerationEmpty/);
+  assert.equal(target.inputBox.value, 'existing draft');
+  assert.equal(h.repositories.length, 0);
 });
 
 test('an edit during generation wins over the generated draft', async t => {
