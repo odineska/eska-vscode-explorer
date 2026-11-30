@@ -191,7 +191,7 @@ export function PropertyInspector(props) {
   const mixed = field => multi() && mixedFormProperty(selectedEdits(), field);
   const control = field => <div class="form-property-control">
     <Show when={mixed(field)}><span class="form-mixed-value">{state.strings.editMixed}</span></Show>
-    <InlineFormProperty controller={c} field={field} schema={schema()} node={editNode()} hasOverrides={selectedEdits().some(node => !!declaredFormProperty(node, field))} targets={multi() ? selectedEdits().map(node=>node.target) : undefined}
+    <InlineFormProperty controller={c} field={field} schema={schema()} node={editNode()} nodes={selectedEdits()} hasOverrides={selectedEdits().some(node => !!declaredFormProperty(node, field))}
       typeLabel={type()?.label} locale={locale()} model={state.model} strings={state.strings}/>
     <Show when={editableHandler(field)}><InspectorIconButton icon="xml" action="handler"
       label={state.strings.editHandler} disabled={!c.writable()}

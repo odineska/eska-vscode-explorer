@@ -1,14 +1,13 @@
 import { StyleItemChoice } from './StyleItemChoice.jsx';
 import { For } from 'solid-js';
-import { fontAttribute, fontEffects, patchFont } from './editor-font.mjs';
+import { fontAttribute, fontEffects, patchFont, validFontAttribute } from './editor-font.mjs';
 
 export function FormFontEditor(props) {
   const s = props.strings;
   const value = name => fontAttribute(props.qualifiers, name);
   function change(name, text) {
-    const qualifiers = patchFont(props.qualifiers, name, text);
-    if (!qualifiers) props.invalid();
-    else props.change({ Text: '' }, qualifiers);
+    if (!validFontAttribute(name, text)) props.invalid();
+    else props.change({ Text: '' }, qualifiers => patchFont(qualifiers, name, text));
   }
   return <details class="form-inline-font">
     <summary>{value('faceName') || (value('ref') !== '0' && value('ref')) || s.editAutomatic}</summary>

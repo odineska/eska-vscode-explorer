@@ -1,11 +1,11 @@
 import { For, Show, createMemo, createSignal, onCleanup } from 'solid-js';
-import { CORE_NS, XS_NS, addType, defaultLanguage, localized, property, scalar } from './editor-model.mjs';
+import { CORE_NS, XS_NS, addType, defaultLanguage, localized, property, scalar, targetKey } from './editor-model.mjs';
 import { StyleItemChoice } from './StyleItemChoice.jsx';
 import { FormFontEditor } from './FormFontEditor.jsx';
 import { editableFont, fontReferences } from './editor-font.mjs';
 import { FORM_NS } from './model.mjs';
 import { FormTypeEditor, formTypeId } from './FormTypeEditor.jsx';
-import { editableStructured, formatEditValue } from './editor-structured.mjs';
+import { editableStructured, patchLocalizedEntry } from './editor-structured.mjs';
 import { PictureField, UserVisibilityField } from './FormStructuredFields.jsx';
 
 const supported = new Set(['text', 'boolean', 'number', 'localized', 'enum', 'binding', 'reference', 'shortcut', 'color', 'event']);
@@ -39,8 +39,11 @@ export function LocalizedFields(props) {
       <label class="form-edit-localized-row">
         <Show when={values().length > 1}><span>{item().language}</span></Show>
         <input type="text" aria-label={values().length > 1 ? `${props.label} (${item().language})` : props.label}
-          value={item().content} onInput={event => props.change(values().map((value, index) =>
-            index === i ? { ...value, content: event.currentTarget.value } : value))}/>
+          value={item().content} onInput={event => {
+            const entry = { ...item(), content: event.currentTarget.value };
+            if (props.changeEntry) props.changeEntry(entry);
+            else props.change(values().map((value, index) => index === i ? entry : value));
+          }}/>
       </label>
     }</For>
   </div>;
@@ -72,10 +75,13 @@ export function declaredFormProperty(node, field) {
 }
 
 export function mixedFormProperty(nodes, field) {
-  return new Set(nodes.map(node => {
+  function signature(node) {
     const property = declaredFormProperty(node, field)?.property;
     return JSON.stringify(property && [property.value, property.qualifiers]);
-  })).size > 1;
+  }
+  if (nodes.length < 2) return false;
+  const first = signature(nodes[0]);
+  return nodes.some((node, index) => index > 0 && signature(node) !== first);
 }
 
 export function canEditFormProperty(node, field, current) {
@@ -113,7 +119,7 @@ function ValueEditor(props) {
   const fallback = automatic ? 'Auto' : ['boolean', 'number', 'choice'].includes(field.default.kind)
     ? String(field.default.value) : '';
   const text = () => value() ? scalar(value()) : fallback;
-  const changeText = text => props.change(value()?.TypedText ? { TypedText: { ...value().TypedText, text } } : { Text: text });
+  const changeText = text => props.change(current => current?.TypedText ? { TypedText: { ...current.TypedText, text } } : { Text: text });
   const caption = option => props.schema.choiceCaptions[field.id]?.[option]?.[props.locale] ?? (option === 'Auto' ? s.editAutomatic : option);
 
   if (field.name === 'Type' && ['Attribute', 'Column', 'Parameter'].includes(props.node.kind)) {
@@ -139,8 +145,8 @@ function ValueEditor(props) {
         onChange={event => changeText(String(event.currentTarget.checked))}/>;
     case 'localized':
       return <LocalizedFields values={localized(value(), defaultLanguage(props.model))} language={defaultLanguage(props.model)}
-        label={props.label} change={values => props.change(['Format', 'EditFormat'].includes(field.name)
-          ? formatEditValue(value(), values) : { Localized: values })}/>;
+        label={props.label} changeEntry={entry => props.change(current => patchLocalizedEntry(
+          current, defaultLanguage(props.model), entry, ['Format', 'EditFormat'].includes(field.name)))}/>;
     case 'enum':
       return <select aria-label={props.label} value={value() ? text() : ''} onChange={event => {
         const value = event.currentTarget.value;
@@ -163,54 +169,64 @@ function ValueEditor(props) {
   }
 }
 
+/** A partial edit starts from each target's own property, including pending edits. */
+export function fieldDrafts(nodes, field, pending, next, changeQualifiers) {
+  const drafts = new Map();
+  for (const node of nodes) {
+    const key = targetKey(node.target);
+    const previous = pending?.get(key) ?? declaredFormProperty(node, field)?.property;
+    const value = typeof next === 'function' ? next(previous?.value) : next;
+    const qualifiers = previous?.qualifiers ?? [];
+    drafts.set(key, { target: { ...node.target }, value, qualifiers: changeQualifiers ? changeQualifiers(qualifiers) : qualifiers });
+  }
+  return drafts;
+}
+
 /** Keep the input node and its pending value while new model revisions arrive. */
 export function InlineFormProperty(props) {
   const { controller: c, field } = props;
   const s = c.state.strings;
   const [local, publishLocal] = createSignal(null);
-  // Record editors apply changes to the pending draft even before the next render.
-  let draft;
-  function setLocal(next) {
-    draft = next;
-    publishLocal(next);
-  }
+  // Solid may batch notifications for adjacent input events.
+  let pending;
+  function setLocal(drafts) { pending = drafts; publishLocal(drafts); }
   const [error, setError] = createSignal('');
   const current = () => declaredFormProperty(props.node, field);
   const composite = () => field.name === 'Type' && ['Attribute', 'Column', 'Parameter'].includes(props.node.kind);
-  const value = () => local() ? local().value : current()?.property.value;
-  const qualifiers = () => local() ? local().qualifiers : current()?.property.qualifiers ?? [];
+  const displayed = () => local()?.get(targetKey(props.node.target)) ?? current()?.property;
+  const value = () => displayed()?.value;
+  const qualifiers = () => displayed()?.qualifiers ?? [];
   const label = () => formPropertyLabel(field, props);
   const key = Symbol(field.id);
   let session, ticket = 0, sent = 0, focused = false, element;
-  function send(value, version, group, target, qualifiers, targets) {
-    let operation;
+  function operation({ target, value, qualifiers }) {
     if (field.source === 'event')
-      operation = { kind: 'setEvent', target, event: field.name, handler: scalar(value).trim() || null };
-    else if (value === undefined)
-      operation = { kind: 'removeProperty', target, key: { namespace: FORM_NS, name: field.name } };
-    else
-      operation = { kind: 'setProperty', target, property: property(field.name, value, qualifiers) };
-    void c.change(targets?.length ? targets.map(target=>({...operation,target})) : [operation], group).then(result => {
+      return { kind: 'setEvent', target, event: field.name, handler: scalar(value).trim() || null };
+    if (value === undefined)
+      return { kind: 'removeProperty', target, key: { namespace: FORM_NS, name: field.name } };
+    return { kind: 'setProperty', target, property: property(field.name, value, qualifiers) };
+  }
+  function send(drafts, version, group) {
+    void c.change(Array.from(drafts.values(), operation), group).then(result => {
       if (version !== ticket) return;
       sent = version;
       setError(result.message ?? '');
       if (!focused && !result.message) setLocal(null);
     });
   }
-  function update(next, annotations = qualifiers()) {
+  function update(next, changeQualifiers) {
     if (!c.writable()) {
       setError(c.state.draftStatus?.conflict ? 'editConflict' : 'editLocked');
       return;
     }
-    const value = typeof next === 'function' ? next(draft ? draft.value : current()?.property.value) : next;
+    const drafts = fieldDrafts(props.nodes, field, pending, next, changeQualifiers);
     const version = ++ticket;
     session ??= 'field-' + c.nextFieldId();
     const group = session;
     setError('');
-    setLocal({ value, qualifiers: annotations });
+    setLocal(drafts);
     const delay = field.editor === 'boolean' || field.editor === 'enum' ? 0 : 150;
-    const target = props.node.target, targets = props.targets?.map(target=>({...target}));
-    c.scheduleField(key, () => send(value, version, group, target, annotations, targets), delay);
+    c.scheduleField(key, () => send(drafts, version, group), delay);
   }
   function invalid() {
     ticket++;

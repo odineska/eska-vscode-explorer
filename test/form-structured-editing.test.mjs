@@ -7,14 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { transformAsync } from '@babel/core';
 import solid from '@solidjs/babel-plugin';
-import { editableStructured, formatEditValue, patchStructured, READABLE_NS, structuredField } from '../webview/forms/editor-structured.mjs';
+import { editableStructured, formatEditValue, patchLocalizedEntry, patchStructured, READABLE_NS, structuredField } from '../webview/forms/editor-structured.mjs';
+import { FORM_NS } from '../webview/forms/model.mjs';
+import { fontAttribute, patchFont } from '../webview/forms/editor-font.mjs';
 
 const field = (name, value, qualifiers = [], namespace = READABLE_NS) => ({ key: { namespace, name }, qualifiers, value });
 const text = (name, text) => field(name, { Text: text });
 const annotations = [[{ namespace: 'urn:vendor', name: 'version' }, 'keep']];
 
 const editor = build({
-  stdin: { contents: `export { canEditFormProperty } from './webview/forms/FormEditorFields.jsx';
+  stdin: { contents: `export { canEditFormProperty, fieldDrafts } from './webview/forms/FormEditorFields.jsx';
     import { UserVisibilityField, PictureField } from './webview/forms/FormStructuredFields.jsx';
     import { renderToString } from '@solidjs/web';
     export const renderVisibility = props => renderToString(() => UserVisibilityField(props));
@@ -100,4 +102,46 @@ test('legacy scalar formats keep their encoding while empty and localized format
 test('mapping pictures with a distinct XML structure do not enter the reference picture editor', async () => {
   const { canEditFormProperty } = await editor;
   assert.equal(canEditFormProperty({ kind: 'PictureField' }, { source: 'property', editor: 'picture', name: 'ValuesPicture' }), false);
+});
+
+function element(id, name, value, qualifiers = []) {
+  return { target: { kind: 'element', id }, properties: [{ property: field(name, value, qualifiers, FORM_NS) }] };
+}
+
+test('group edits retain each picture and role, including two edits before the next render', async () => {
+  const { fieldDrafts } = await editor;
+  for (const [name, setting, detail] of [['Picture', 'LoadTransparent', 'Ref'], ['UserVisible', 'Common', 'Role']]) {
+    const definition = { source: 'property', name };
+    const nodes = ['First', 'Second'].map((value, index) => element(index + 1, name,
+      { Record: [text(detail, value), text('FutureSetting', value)] }, index ? annotations : []));
+    const changed = fieldDrafts(nodes, definition, null, value => patchStructured(value, setting, 'true'));
+    for (const [index, draft] of [...changed.values()].entries()) {
+      assert.equal(structuredField(draft.value, detail), index ? 'Second' : 'First');
+      assert.equal(structuredField(draft.value, setting), 'true');
+      assert.deepEqual(draft.qualifiers, nodes[index].properties[0].property.qualifiers);
+    }
+    const next = fieldDrafts(nodes.toReversed(), definition, changed, value => patchStructured(value, detail, 'Updated'));
+    for (const draft of next.values()) {
+      assert.equal(structuredField(draft.value, detail), 'Updated');
+      assert.equal(structuredField(draft.value, setting), 'true');
+      assert.equal(structuredField(draft.value, 'FutureSetting'), draft.target.id === 1 ? 'First' : 'Second');
+    }
+  }
+});
+
+test('group edits change only the chosen font attribute or caption language', async () => {
+  const { fieldDrafts } = await editor;
+  const fonts = [10, 12].map(height => element(height, 'Font', { Text: '' }, patchFont([], 'height', String(height))));
+  const bold = fieldDrafts(fonts, { name: 'Font' }, null, { Text: '' }, qualifiers => patchFont(qualifiers, 'bold', 'true'));
+  for (const { target, qualifiers } of bold.values()) {
+    assert.equal(fontAttribute(qualifiers, 'height'), String(target.id));
+    assert.equal(fontAttribute(qualifiers, 'bold'), 'true');
+  }
+  const ru = { language: 'ru', content: 'Новый' };
+  const titles = ['One', 'Two'].map((content, i) => element(i + 1, 'Title', { Localized: [{ language: 'en', content }] }));
+  const edited = fieldDrafts(titles, { name: 'Title' }, null, value => patchLocalizedEntry(value, 'ru', ru, false));
+  assert.deepEqual([...edited.values()].map(draft => draft.value.Localized), [
+    [{ language: 'en', content: 'One' }, ru], [{ language: 'en', content: 'Two' }, ru],
+  ]);
+  assert.deepEqual(patchLocalizedEntry({ Text: 'old' }, 'ru', ru, true), { Text: 'Новый' });
 });

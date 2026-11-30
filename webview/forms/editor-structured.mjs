@@ -1,4 +1,4 @@
-import { property } from './editor-model.mjs';
+import { localized, property } from './editor-model.mjs';
 
 export const READABLE_NS = 'http://v8.1c.ru/8.3/xcf/readable';
 
@@ -45,4 +45,12 @@ export function formatEditValue(current, values) {
   if (current?.Text !== undefined) return { Text: text };
   if (current?.TypedText) return { TypedText: { ...current.TypedText, text } };
   return { Localized: values };
+}
+
+export function patchLocalizedEntry(current, language, entry, format) {
+  const values = localized(current, language);
+  const entries = values.some(value => value.language === entry.language)
+    ? values.map(value => value.language === entry.language ? entry : value)
+    : [...values, entry];
+  return format && entries.length === 1 ? formatEditValue(current, entries) : { Localized: entries };
 }
