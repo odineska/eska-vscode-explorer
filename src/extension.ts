@@ -574,7 +574,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     if ("owner" in entry) {
       const item = new vscode.TreeItem(message(this.treeLanguage, entry.target === "form" ? "formSource" : "formModule"));
       item.id = `${entry.owner.key}:source:${entry.target}`;
-      item.contextValue = "eskaFormSourceFile";
+      item.contextValue = entry.target === "form" ? "eskaFormSourceFile" : "eskaFormModuleFile";
       item.resourceUri = this.decorations.resource(entry);
       item.tooltip = message(this.treeLanguage, entry.target === "form" ? "formSource" : "formModule");
       item.iconPath = this.metadataIcon(entry.owner, entry.target === "form" ? "form" : "module");
@@ -608,9 +608,10 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     const label = node.label.kind === "name" ? node.label.text
       : node.label.translations[this.treeLanguage];
     const commonModule = isCommonModule(entry);
+    const formBranch = isForm(entry);
     const expanded = this.expanded.get(entry.key) ?? (node.parent ? node.expandedByDefault
       : this.tree?.projects.length === 1 && entry.project.info.scope.kind === "standalone");
-    const item = new vscode.TreeItem(label, isModuleLeaf(entry) || (node.parent && node.state === "empty" && !isForm(entry)
+    const item = new vscode.TreeItem(label, isModuleLeaf(entry) || (node.parent && node.state === "empty" && !formBranch
       && !(isXmlQueryOwner(entry) && this.connection.state.kind === "ready" && this.connection.state.queryEditing)) ? vscode.TreeItemCollapsibleState.None
       : expanded ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
     item.id = entry.key;
@@ -622,7 +623,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
         ? this.hideEmptyGroups(entry.project) ? "eskaRootFiltered" : "eskaRootUnfiltered"
         : "eskaRoot"
       : node.id.kind === "collection" ? collectionContexts[node.id.collection.kind]
-        : node.id.kind === "standardAttribute" ? "eskaStandardAttribute" : commonModule ? "eskaCommonModule" : directModuleRole(entry) ? "eskaModuleObject" : isForm(entry) ? "eskaForm" : "eskaMetadata";
+        : node.id.kind === "standardAttribute" ? "eskaStandardAttribute" : commonModule ? "eskaCommonModule" : directModuleRole(entry) ? "eskaModuleObject" : formBranch ? "eskaForm" : "eskaMetadata";
     if (!node.parent && this.sorting.order(entry.project) === "alphabetical") item.contextValue += "Sorted";
     if (node.creationKinds?.length && this.connection.state.kind === "ready" && this.connection.state.metadataCreation) item.contextValue += "Creatable";
     else if (node.parent && node.objectCreation && this.connection.state.kind === "ready" && this.connection.state.metadataObjects) item.contextValue += "Parent";
@@ -631,8 +632,9 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     item.iconPath = node.state === "error" ? new vscode.ThemeIcon("warning") : this.metadataIcon(entry);
     if (!node.parent) item.description = entry.project.info.scope.kind === "member"
       ? `${entry.project.info.scope.name} · ${this.text(entry.project.info.type)}` : this.text(entry.project.info.type);
+    // A command on the form branch would limit native expansion to the chevron.
     if (node.id.kind === "standardAttribute") item.command = { command: "eska.explorer.properties", title: this.text("properties"), arguments: [entry] };
-    else if (node.id.kind !== "collection") item.command = { command: "eska.explorer.openSource", title: this.text("openSource"), arguments: [entry] };
+    else if (node.id.kind !== "collection" && !formBranch) item.command = { command: "eska.explorer.openSource", title: this.text("openSource"), arguments: [entry] };
     return item;
   }
 

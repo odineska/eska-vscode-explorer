@@ -115,6 +115,12 @@ try {
     const projectFile = join(fixture.root, "eska.toml");
     await appendFile(projectFile, '\n[build]\nplatform_version="8.5.4"\n');
   }
+  if (basename(suite) === "form-tree-host.cjs") {
+    fixture.form = await (await import("./form-fixture.mjs")).createFormSource(fixture);
+    fixture.form.module = join(fixture.source, "CommonForms", "Preview", "Ext", "Form", "Module.bsl");
+    await mkdir(resolve(fixture.form.module, ".."), { recursive: true });
+    await writeFile(fixture.form.module, "// Form module\n");
+  }
   if (basename(suite) === "form-inspectors-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createFormInspectorSource(fixture);
   if (basename(suite) === "form-header-layout-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createHeaderLayoutSource(fixture);
   if (basename(suite) === "form-inspector-navigation-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createInspectorNavigationSource(fixture);
