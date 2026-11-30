@@ -31,6 +31,26 @@ export function formCatalogue(schema, node) {
   return kinds.find(item => item.kind === node.kind)?.catalog ?? [];
 }
 
+export function formCatalogueKey(field) {
+  return JSON.stringify([field.id, field.editor]);
+}
+
+/** Catalogue compatibility depends on kind, while editability remains per node. */
+export function commonFormCatalogue(schema, nodes) {
+  const kinds = new Map();
+  for (const node of nodes) {
+    const definition = ['attribute', 'parameter', 'command'].includes(node.target.kind);
+    kinds.set(JSON.stringify([definition, node.kind]), node);
+  }
+  const catalogues = new Set([...kinds.values()].map(node => formCatalogue(schema, node)));
+  let common;
+  for (const catalogue of catalogues) {
+    const keys = new Set(catalogue.map(formCatalogueKey));
+    common = common === undefined ? keys : new Set([...common].filter(key => keys.has(key)));
+  }
+  return common ?? new Set();
+}
+
 export function property(name, value, qualifiers = [], namespace = FORM_NS) {
   return { key: { name, namespace }, qualifiers, value };
 }

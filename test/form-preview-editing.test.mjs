@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
 import { build } from 'esbuild';
+import { commonFormCatalogue } from '../webview/forms/editor-model.mjs';
 import { formPaletteInsertion } from '../webview/forms/form-drag.mjs';
 
 const require = createRequire(import.meta.url);
@@ -165,4 +166,21 @@ test('detached preview moves use the shared editor and retain its access restric
     await service.receive(view, preview, { type: 'formDraft', action, id: 2 });
     assert.equal(requests.at(-1).action, action);
   }
+});
+
+
+test('group catalogue intersects property identifiers and editors once per kind', () => {
+  const catalog = [{ id: 'Title', editor: 'localized' }, { id: 'Visible', editor: 'boolean' }];
+  let reads = 0;
+  const schema = { elementKinds: [
+    { kind: 'InputField', get catalog() { reads++; return catalog; } },
+    { kind: 'Button', catalog: [{ id: 'Title', editor: 'text' }, { id: 'Visible', editor: 'boolean' }] },
+  ], definitionKinds: [{ kind: 'InputField', catalog: [{ id: 'Visible', editor: 'text' }] }] };
+  const node = (kind, target = 'element') => ({ kind, target: { kind: target } });
+  const fields = commonFormCatalogue(schema, [...Array.from({ length: 1000 }, () => node('InputField')), node('Button')]);
+  assert.deepEqual([...fields], [JSON.stringify(['Visible', 'boolean'])]);
+  assert.equal(reads, 1, 'many selected elements of one kind share a catalogue lookup');
+  assert.equal(commonFormCatalogue(schema, [node('InputField'), node('InputField', 'attribute')]).size, 0);
+  assert.equal(commonFormCatalogue(schema, [node('InputField'), node('Unknown')]).size, 0);
+  assert.equal(commonFormCatalogue(schema, []).size, 0);
 });

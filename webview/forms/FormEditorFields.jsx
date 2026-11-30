@@ -67,6 +67,13 @@ export function declaredFormProperty(node, field) {
   return candidates.length > 1 ? { writable: false, property: candidates[0].property } : candidates[0];
 }
 
+export function mixedFormProperty(nodes, field) {
+  return new Set(nodes.map(node => {
+    const property = declaredFormProperty(node, field)?.property;
+    return JSON.stringify(property && [property.value, property.qualifiers]);
+  })).size > 1;
+}
+
 export function canEditFormProperty(node, field, current) {
   if (!['event', 'property', 'qualifier'].includes(field.source) || current?.writable === false) return false;
   if (field.name === 'ConditionalAppearance') return false;
@@ -211,7 +218,7 @@ export function InlineFormProperty(props) {
         <ValueEditor {...props} field={field} label={label()} value={value()} qualifiers={qualifiers()} change={update} invalid={invalid}/>
       </details>
     </Show>
-    <Show when={current() && !composite()}><button type="button" class="form-icon-button form-inline-reset"
+    <Show when={(props.hasOverrides ?? !!current()) && !composite()}><button type="button" class="form-icon-button form-inline-reset"
       title={s.editReset} aria-label={s.editReset} onClick={() => update(undefined)}>↺</button></Show>
     <Show when={error()}><small role="alert" class="form-inline-error">{s[error()]}</small></Show>
   </div>;

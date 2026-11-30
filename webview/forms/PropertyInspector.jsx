@@ -2,8 +2,8 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'so
 import { PropertyPalette } from './PropertyPalette.jsx';
 import { PropertyGroups } from './PropertyGroups.jsx';
 import { PropertyValue } from './PropertyValue.jsx';
-import { FormPropertyChoices, InlineFormProperty, canEditFormProperty, declaredFormProperty, editCategories, formPropertyLabel } from './FormEditorFields.jsx';
-import { elementTarget, formCatalogue, formEditIndex, targetKey } from './editor-model.mjs';
+import { FormPropertyChoices, InlineFormProperty, canEditFormProperty, declaredFormProperty, mixedFormProperty, editCategories, formPropertyLabel } from './FormEditorFields.jsx';
+import { elementTarget, formCatalogue, formCatalogueKey, commonFormCatalogue, formEditIndex, targetKey } from './editor-model.mjs';
 import { DataTypeLabel } from './InspectorLists.jsx';
 import { InspectorIcon, InspectorIconButton, dataGlyph, nodeGlyph } from './InspectorIcon.jsx';
 import { FORM_NS, key } from './model.mjs';
@@ -156,13 +156,21 @@ export function PropertyInspector(props) {
   const selectedEdits = createMemo(() => multi()
     ? selection().map(node => editIndex().get(targetKey(elementTarget(node, state.model.root)))).filter(Boolean)
     : [editNode()].filter(Boolean));
+  const commonFields = createMemo(() => multi() ? commonFormCatalogue(schema(), selectedEdits()) : undefined);
   const [overridden,setOverridden] = createSignal(false);
   const catalog = createMemo(() => formCatalogue(schema(), editNode()));
-  const fields = createMemo(() => {
+  function availableForSelection(field) {
     const edit = editNode();
-    return new Map(state.authoring && edit ? catalog()
-      .filter(field => canEditFormProperty(edit, field, declaredFormProperty(edit, field)) && (!multi() || field.source === 'property' && field.name !== 'Name' && selectedEdits().length === selection().length && selectedEdits().every(node => formCatalogue(schema(),node).some(item=>item.id===field.id && item.editor===field.editor) && canEditFormProperty(node,field,declaredFormProperty(node,field)))))
-      .map(field => [field.id, field]) : []);
+    if (!edit || !canEditFormProperty(edit, field, declaredFormProperty(edit, field))) return false;
+    if (!multi()) return true;
+    if (field.source !== 'property' || field.name === 'Name') return false;
+    const nodes = selectedEdits();
+    if (nodes.length !== selection().length || !commonFields().has(formCatalogueKey(field))) return false;
+    return nodes.every(node => canEditFormProperty(node, field, declaredFormProperty(node, field)));
+  }
+  const fields = createMemo(() => {
+    if (!state.authoring || !editNode()) return new Map();
+    return new Map(catalog().filter(availableForSelection).map(field => [field.id, field]));
   });
   const titleField = createMemo(() => !data() && editNode()?.target.kind === 'element'
     ? [...fields().values()].find(field => field.source === 'property' && field.name === 'Title'
@@ -180,10 +188,10 @@ export function PropertyInspector(props) {
   const editableHandler = field => state.handlerAuthoring && handlers().filter(item => item.handler.event === field.name).length <= 1
     && (field.source === 'event'
     || editNode()?.target.kind === 'command' && field.name === 'Action');
-  const mixed = field => multi() && new Set(selectedEdits().map(node=>JSON.stringify(declaredFormProperty(node,field)?.property.value))).size > 1;
+  const mixed = field => multi() && mixedFormProperty(selectedEdits(), field);
   const control = field => <div class="form-property-control">
     <Show when={mixed(field)}><span class="form-mixed-value">{state.strings.editMixed}</span></Show>
-    <InlineFormProperty controller={c} field={field} schema={schema()} node={editNode()} targets={multi() ? selectedEdits().map(node=>node.target) : undefined}
+    <InlineFormProperty controller={c} field={field} schema={schema()} node={editNode()} hasOverrides={selectedEdits().some(node => !!declaredFormProperty(node, field))} targets={multi() ? selectedEdits().map(node=>node.target) : undefined}
       typeLabel={type()?.label} locale={locale()} model={state.model} strings={state.strings}/>
     <Show when={editableHandler(field)}><InspectorIconButton icon="xml" action="handler"
       label={state.strings.editHandler} disabled={!c.writable()}
