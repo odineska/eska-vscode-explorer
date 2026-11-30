@@ -304,7 +304,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.properties", (entry: TreeEntry) => this.showProperties(entry)));
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.openFormSource", (entry: FormSource) =>
       entry.target === "form" ? this.openForm(entry.owner) : this.open(entry.owner, entry.target)));
-    this.disposables.push(vscode.commands.registerCommand("eska.explorer.previewForm", (entry?: TreeEntry | FormSource) => this.openForm(entry)));
+    this.disposables.push(vscode.commands.registerCommand("eska.explorer.previewForm", (entry?: TreeEntry | FormSource | vscode.Uri) => this.openForm(entry)));
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.openFormXml", (entry: TreeEntry | FormSource) => this.open("owner" in entry ? entry.owner : entry, "form")));
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.openQuery", async (entry: QueryEntry) => {
       if (!this.tree || entry?.queryKind !== "query") return;
@@ -1006,11 +1006,12 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     }
   }
 
-  private async openForm(value?: TreeEntry | FormSource): Promise<void> {
+  private async openForm(value?: TreeEntry | FormSource | vscode.Uri): Promise<void> {
     if (!this.tree) await this.connect(false);
     const tree = this.tree; if (!tree) return;
     try {
-      const source = value ?? (vscode.window.activeTextEditor?.document.uri.scheme === "file" ? await revealFile(tree, vscode.window.activeTextEditor.document.uri.fsPath) : undefined);
+      const source = value instanceof vscode.Uri ? (value.scheme === "file" ? await revealFile(tree, value.fsPath) : undefined)
+        : value ?? (vscode.window.activeTextEditor?.document.uri.scheme === "file" ? await revealFile(tree, vscode.window.activeTextEditor.document.uri.fsPath) : undefined);
       const entry = source && "owner" in source ? source.owner : source;
       if (entry && isForm(entry)) await this.formPreview.show(entry);
     } catch (error) { this.showError(error instanceof ExplorerError ? error : new ExplorerError("requestFailed")); }
