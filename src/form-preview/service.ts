@@ -50,6 +50,7 @@ async function formEntry(tree: MetadataTree, path: string): Promise<TreeEntry> {
 }
 function inputKey(input: InputPath): string { return JSON.stringify([input.root, input.path]); }
 function isXml(path: string): boolean { return extname(path).toLowerCase() === ".xml"; }
+function isResourceCandidate(path: string): boolean { return /[\\/](?:StyleItems|Styles|CommonPictures)[\\/]/.test(path); }
 async function checkedInputPath(input: InputPath): Promise<string> {
   return sourceKey(await realpath(await existingSource(input.root, input.path)));
 }
@@ -335,7 +336,7 @@ export class FormPreviewService implements vscode.Disposable {
     const file = await realpath(document.uri.fsPath).catch(() => document.uri.fsPath);
     const path = sourceKey(file);
     for (const view of this.views.values()) if (view.inputs.has(path) || sourceKey(view.path) === path
-      || document.isDirty && isXml(path) && inputInRoots(view.inputRoots, file) !== undefined) this.schedule(view);
+      || document.isDirty && isXml(path) && isResourceCandidate(file) && inputInRoots(view.inputRoots, file) !== undefined) this.schedule(view);
   }
   private schedule(view: View, delay = 120): void {
     if (view.closed || view.suspended || this.disposed) return;
@@ -500,7 +501,7 @@ export class FormPreviewService implements vscode.Disposable {
     for (const root of roots.values()) {
       this.watchFiles(view, new vscode.RelativePattern(root, "**/*"), uri => {
         const path = sourceKey(uri.fsPath);
-        if (watched.has(path) || isXml(path) || /[\\/](?:StyleItems|Styles|CommonPictures)[\\/]/.test(uri.fsPath)) this.schedule(view);
+        if (watched.has(path) || isResourceCandidate(uri.fsPath)) this.schedule(view);
       });
     }
   }
@@ -667,7 +668,10 @@ export class FormPreviewService implements vscode.Disposable {
         view.phase = "disconnected";
         view.notice = this.strings().disconnected!;
         this.publish(view, false);
-      } else {
+      } else if (view.suspended || view.tree !== tree
+        || view.activityKey !== JSON.stringify(tree.projects.map(project => [project.key, projectEnabled(project.info)]))) {
+        // Metadata repaint notifications also cover unrelated modules. Known
+        // form inputs have their own watchers; only context changes reopen them.
         view.suspended = false;
         this.schedule(view);
       }
