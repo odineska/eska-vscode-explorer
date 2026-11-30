@@ -3,6 +3,7 @@ import { previewClientRect } from './preview-coordinates.mjs';
 
 const elementMime = 'application/x-eska-form-element';
 const attributeMime = 'application/x-eska-form-attribute';
+const paletteMime = 'application/x-eska-form-palette-kind';
 const treeTarget = '[data-form-tree-node]';
 const previewTarget = '[data-element], [data-form-drop-root]';
 
@@ -121,6 +122,18 @@ export function formAttributeAddition(rows, root, catalogue, attribute, row, pos
   } };
 }
 
+export function formPaletteInsertion(rows, root, catalogue, kind, row, position) {
+  if (!row) return;
+  const place = destination(rows, root, row, position);
+  if (!place || !catalogue?.[place.parent.node.kind]?.includes(kind)) return;
+  return {
+    label: place.parent.label,
+    operation: { kind: 'addElement', parent: place.owner, before: place.before, element: {
+      kind, name: kind, properties: [], children: [], auxiliary: [],
+    } },
+  };
+}
+
 export function createFormDrag(controller, index) {
   const { state } = controller;
   let dragged, marker, scroll, frame;
@@ -132,6 +145,9 @@ export function createFormDrag(controller, index) {
   };
   const key = element => element.dataset.formTreeNode ?? element.dataset.element ?? element.dataset.formDropRoot;
   const addAt = (attribute, row, position) => formAttributeAddition(rows(), state.model.root, state.formLayout, attribute, row, position);
+  const paletteAt = (kind, row, position) => formPaletteInsertion(rows(), state.model.root, state.formLayout, kind, row, position);
+  const canInsert = () => controller.writable() && !controller.edit() && !!state.formLayout;
+  const insert = operation => controller.change([operation], undefined, 'insertElement');
   function clearMarker() {
     marker?.removeAttribute('data-form-drop');
     marker = undefined;
@@ -152,10 +168,12 @@ export function createFormDrag(controller, index) {
   }
   function start(event) {
     clear();
-    if (!event.dataTransfer || !controller.writable() || controller.edit()) return;
+    if (!event.dataTransfer || !canInsert()) return;
+    const paletteItem = event.target.closest?.('[data-form-palette-kind]');
     const attribute = event.target.closest?.('[data-form-attribute]');
     const element = targetElement(event.target);
-    if (attribute?.draggable) dragged = { key: attribute.dataset.formAttribute, type: attributeMime };
+    if (paletteItem?.draggable) dragged = { key: paletteItem.dataset.formPaletteKind, type: paletteMime };
+    else if (attribute?.draggable) dragged = { key: attribute.dataset.formAttribute, type: attributeMime };
     else if (element?.draggable && movable(key(element))) dragged = { key: key(element), type: elementMime };
     if (!dragged) return;
     dragged.revision = state.revision;
@@ -165,15 +183,16 @@ export function createFormDrag(controller, index) {
   }
   function currentDrag() {
     return dragged && dragged.revision === state.revision && dragged.session === state.formSessionId
-      && controller.writable() && !controller.edit()
-      && (dragged.type === elementMime ? movable(dragged.key) : !!index().byData.get(dragged.key));
+      && canInsert()
+      && (dragged.type !== elementMime || movable(dragged.key))
+      && (dragged.type !== attributeMime || !!index().byData.get(dragged.key));
   }
   function placement(hit, point) {
     const element = targetElement(hit);
     if (!element) return;
     const attribute = dragged.type === attributeMime ? index().byData.get(dragged.key) : undefined;
     if (attribute && !element.dataset.formTreeNode) return;
-    const source = !attribute && rows().get(dragged.key);
+    const source = dragged.type === elementMime ? rows().get(dragged.key) : undefined;
     function geometry(target) {
       const horizontal = target.parentElement?.classList.contains('taxi-items--horizontal');
       const rect = previewClientRect(target);
@@ -184,7 +203,9 @@ export function createFormDrag(controller, index) {
     function tryPosition(target, row, position, horizontal) {
       if (!row) return;
       const move = source && formMovePlacement(rows(), state.model.root, state.formLayout, source, row, position);
-      const operation = move ? { kind: 'moveElement', ...move } : attribute && addAt(attribute, row, position);
+      const operation = move ? { kind: 'moveElement', ...move }
+        : attribute ? addAt(attribute, row, position)
+        : dragged.type === paletteMime ? paletteAt(dragged.key, row, position)?.operation : undefined;
       return operation && { element: target, operation, position, horizontal };
     }
     const row = rows().get(key(element));
@@ -244,7 +265,7 @@ export function createFormDrag(controller, index) {
     if (!currentDrag() || !event.dataTransfer?.types.includes(dragged.type)) { stopScroll(); clearMarker(); return; }
     const target = placement(dragHit(event), event);
     mark(target);
-    const viewport = dragged.type === elementMime && event.target.closest?.('.preview-scroll');
+    const viewport = dragged.type !== attributeMime && event.target.closest?.('.preview-scroll');
     const point = { clientX: event.clientX, clientY: event.clientY };
     const body = viewport && viewport.querySelector('.taxi-form-scrollport[data-scrollable]');
     const step = viewport && scrollStep(viewport, body, point);
@@ -269,14 +290,24 @@ export function createFormDrag(controller, index) {
     clear();
     if (!target) return;
     event.preventDefault();
-    void controller.change([target.operation], undefined, target.operation.kind === 'addElement' ? 'placeAttribute' : 'change');
+    if (target.operation.kind === 'addElement') void insert(target.operation);
+    else void controller.change([target.operation]);
   }
   function addAttribute(attribute) {
     const root = rows().values().next().value;
     const row = rows().get(state.selected) ?? root;
     if (!row) return;
     const operation = addAt(attribute, row, 'inside') ?? addAt(attribute, row, 'after') ?? addAt(attribute, root, 'inside');
-    if (operation) void controller.change([operation], undefined, 'placeAttribute');
+    if (operation) void insert(operation);
   }
-  return { start, over, leave, drop, clear, movable, addAttribute };
+  function selectedInsertion(kind) {
+    if (!canInsert()) return;
+    const row = rows().get(state.selected) ?? rows().values().next().value;
+    return paletteAt(kind, row, 'inside') ?? paletteAt(kind, row, 'after');
+  }
+  function addKind(kind) {
+    const placement = selectedInsertion(kind);
+    if (placement) void insert(placement.operation);
+  }
+  return { start, over, leave, drop, clear, movable, addAttribute, selectedInsertion, addKind };
 }

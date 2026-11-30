@@ -5,8 +5,32 @@ import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
 import { build } from 'esbuild';
+import { formPaletteInsertion } from '../webview/forms/form-drag.mjs';
 
 const require = createRequire(import.meta.url);
+
+test('palette insertion uses the actual sibling anchor and respects the form layout and source', () => {
+  const element = (id, kind, children = [], source = 'form') => ({
+    key: String(id), kind, children, identity: { source, key: id === 'root' ? { kind: 'root' } : { kind: 'xml', value: String(id) } },
+  });
+  const group = element(3, 'Pages'), field = element(2, 'InputField');
+  const foreign = element(4, 'UsualGroup', [], 'extension');
+  const root = element('root', 'Form', [field, group, foreign]);
+  const rows = new Map([
+    ['root', { key: 'root', node: root, label: 'Form' }],
+    ...root.children.map(node => [node.key, { key: node.key, parent: 'root', node, label: node.kind }]),
+  ]);
+  const catalogue = { Form: ['InputField', 'Pages'], Pages: ['Page'], UsualGroup: ['InputField'] };
+  const place = (kind, key, position) => formPaletteInsertion(rows, root, catalogue, kind, rows.get(key), position);
+  assert.deepEqual(place('InputField', '2', 'after'), { label: 'Form', operation: {
+    kind: 'addElement', parent: { kind: 'root' }, before: 3,
+    element: { kind: 'InputField', name: 'InputField', properties: [], children: [], auxiliary: [] },
+  } });
+  assert.deepEqual(place('Page', '3', 'inside')?.operation.parent, { kind: 'element', id: 3 });
+  assert.equal(place('InputField', '3', 'inside'), undefined, 'a page container only accepts pages');
+  assert.equal(place('InputField', '4', 'inside'), undefined, 'an element of another source is not writable');
+  assert.equal(place('Pages', '3', 'after'), undefined, 'a foreign sibling cannot be a local insert anchor');
+});
 const bundle = build({ entryPoints: [fileURLToPath(new URL('../src/form-preview/service.ts', import.meta.url))],
   bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] });
 
@@ -127,7 +151,7 @@ test('detached preview moves use the shared editor and retain its access restric
   };
   for (const patch of [{ operations: [] }, { operations: [null] }, { operations: [move, move] },
     { operations: [{ kind: 'removeElement', target: move.target }] }, { merge: 'property-key' },
-    { action: 'placeAttribute' }, { action: 'discard' }]) await rejects({ ...request, ...patch });
+    { action: 'insertElement' }, { action: 'discard' }]) await rejects({ ...request, ...patch });
   view.handlerEditing = true;
   await rejects(request);
   view.handlerEditing = false;

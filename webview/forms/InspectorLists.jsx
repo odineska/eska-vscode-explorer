@@ -5,6 +5,7 @@ import { InspectorIcon, InspectorIconButton, dataGlyph, nodeGlyph } from './Insp
 import { Splitter } from './Splitter.jsx';
 import { dataTarget, elementTarget, formEditIndex, targetKey } from './editor-model.mjs';
 import { formAddPlacement, formSiblingMove } from './form-drag.mjs';
+import { ElementPalette } from './ElementPalette.jsx';
 
 const treeHeight = 24, dataHeight = 24;
 const noRows = [];
@@ -68,6 +69,8 @@ export function InspectorTabs(props) {
 export function StructurePane(props) {
   const c = props.controller, state = c.state;
   const tree = () => state.ui.treeTab === 'elements';
+  const [paletteOpen, setPaletteOpen] = createSignal(false);
+  let paletteToggle;
   const rows = createMemo(() => tree() ? treeRows(props.index, state.ui.folded, props.terms) : noRows);
   const virtual = virtualRows(rows, treeHeight, 180);
   const selected = createMemo(() => props.index.nodes.get(state.selected));
@@ -160,12 +163,20 @@ export function StructurePane(props) {
   return <section class="form-pane form-pane--structure" hidden={props.hidden} aria-label={state.strings.structure}>
     <header class="form-pane-heading"><h2>{state.strings.structure}</h2><div class="form-pane-tools">
       <Show when={tree()}>
+        <Show when={state.authoring && state.formLayout}>
+          <button type="button" class="form-palette-toggle" ref={paletteToggle} data-edit-action="elementPalette"
+            aria-expanded={String(paletteOpen())} aria-controls={paletteOpen() ? 'form-element-palette' : undefined}
+            onClick={() => setPaletteOpen(value => !value)}>{state.strings.elementPalette}</button>
+        </Show>
         <InspectorIconButton icon="expand" label={state.strings.expandAll} disabled={!!props.terms.length} onClick={() => all(false)}/>
         <InspectorIconButton icon="collapse" label={state.strings.collapseAll} disabled={!!props.terms.length} onClick={() => all(true)}/>
       </Show>
     </div></header>
     <InspectorTabs tabs={['elements', 'commandInterface']} active={state.ui.treeTab} change={name => c.ui('treeTab', name)}
       strings={state.strings} label={state.strings.structure}/>
+    <Show when={tree() && state.authoring && state.formLayout && paletteOpen()}>
+      <ElementPalette controller={c} close={() => { setPaletteOpen(false); paletteToggle?.focus(); }}/>
+    </Show>
     <div ref={virtual.mount} hidden={!tree()} role="tree" tabindex="0" class="form-tree" aria-label={state.strings.elements}
       aria-activedescendant={virtual.visible().some(isSelected) ? `form-row-${state.selected}` : undefined}
       onScroll={virtual.scroll} onKeyDown={keyboard}>

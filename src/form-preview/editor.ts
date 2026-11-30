@@ -211,10 +211,10 @@ export class FormEditor {
         } else if (action === "renameAttribute") await this.renameAttribute(operations(value.operations));
         else if (action === "save") await this.save();
         else if (action === "undo" || action === "redo") await this.replay(action);
-        else if (action === "change" || action === "placeAttribute") {
+        else if (action === "change" || action === "insertElement") {
           const items = operations(value.operations);
           if (items.some(item => item.kind === "renameAttribute")) throw new ExplorerError("protocolInvalid");
-          if (action === "placeAttribute") this.allocateName(items);
+          if (action === "insertElement") this.allocateName(items);
           if (items.length) {
             selected = await this.change(items, value.merge);
             await this.save();
