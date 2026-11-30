@@ -230,7 +230,8 @@ export class FormPreviewService implements vscode.Disposable {
       return;
     }
     if (path === clipboard.path && (await editor.clipboardSnapshot()).snapshot === clipboard.snapshot) {
-      await editor.applyClipboard({ kind: "copyElements", targets: clipboard.targets, ...placement }, clipboard.snapshot);
+      const applied = await editor.applyClipboard({ kind: "copyElements", targets: clipboard.targets, ...placement }, clipboard.snapshot);
+      if (applied && this.clipboard === clipboard) this.clipboard = { ...clipboard, snapshot: applied };
       return;
     }
     if (!clipboard.fragment || !view.snapshot) throw new ExplorerError("requestFailed", "form_clipboard_other_form");

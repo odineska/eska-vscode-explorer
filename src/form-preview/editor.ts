@@ -241,8 +241,8 @@ export class FormEditor {
     return { snapshot: base.snapshot, fragment };
   }
 
-  applyClipboard(operation: RecordValue, sourceSnapshot?: string, confirm?: () => Promise<boolean>): Promise<boolean> {
-    let applied = false;
+  applyClipboard(operation: RecordValue, sourceSnapshot?: string, confirm?: () => Promise<boolean>): Promise<string | undefined> {
+    let applied: string | undefined;
     return this.enqueue(async () => {
       const base = this.writable();
       if (this.dirty || sourceSnapshot && sourceSnapshot !== base.snapshot) throw new ExplorerError("sourceChanged");
@@ -256,7 +256,7 @@ export class FormEditor {
         await this.change([operation], undefined);
       }
       await this.save();
-      applied = true;
+      applied = this.base?.snapshot;
     }).then(() => applied);
   }
 
