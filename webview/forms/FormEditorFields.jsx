@@ -167,7 +167,13 @@ function ValueEditor(props) {
 export function InlineFormProperty(props) {
   const { controller: c, field } = props;
   const s = c.state.strings;
-  const [local, setLocal] = createSignal(null);
+  const [local, publishLocal] = createSignal(null);
+  // Record editors apply changes to the pending draft even before the next render.
+  let draft;
+  function setLocal(next) {
+    draft = next;
+    publishLocal(next);
+  }
   const [error, setError] = createSignal('');
   const current = () => declaredFormProperty(props.node, field);
   const composite = () => field.name === 'Type' && ['Attribute', 'Column', 'Parameter'].includes(props.node.kind);
@@ -191,11 +197,12 @@ export function InlineFormProperty(props) {
       if (!focused && !result.message) setLocal(null);
     });
   }
-  function update(value, annotations = qualifiers()) {
+  function update(next, annotations = qualifiers()) {
     if (!c.writable()) {
       setError(c.state.draftStatus?.conflict ? 'editConflict' : 'editLocked');
       return;
     }
+    const value = typeof next === 'function' ? next(draft ? draft.value : current()?.property.value) : next;
     const version = ++ticket;
     session ??= 'field-' + c.nextFieldId();
     const group = session;

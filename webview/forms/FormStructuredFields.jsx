@@ -7,7 +7,10 @@ function OptionalBoolean(props) {
     return text === '1' ? 'true' : text === '0' ? 'false' : text;
   };
   return <label>{props.label}<select aria-label={props.label} value={value()} data-structured-field={props.name}
-    onChange={event => props.change(patchStructured(props.value, props.name, event.currentTarget.value))}>
+    onChange={event => {
+      const next = event.currentTarget.value;
+      props.change(value => patchStructured(value, props.name, next));
+    }}>
     <option value="">{props.strings.editAutomatic}</option>
     <option value="true">{props.strings.editTrue}</option><option value="false">{props.strings.editFalse}</option>
   </select></label>;
@@ -31,7 +34,10 @@ export function PictureField(props) {
   return <div class="form-structured-fields">
     <label>{props.strings.editPictureReference}<input type="text" aria-label={props.strings.editPictureReference}
       data-structured-field="Ref" placeholder="StdPicture.Change" value={structuredField(props.value, 'Ref')}
-      onInput={event => props.change(patchStructured(props.value, 'Ref', event.currentTarget.value.trim()))}/></label>
+      onInput={event => {
+        const reference = event.currentTarget.value.trim();
+        props.change(value => patchStructured(value, 'Ref', reference));
+      }}/></label>
     <OptionalBoolean {...props} name="LoadTransparent" label={props.strings.editPictureTransparent}/>
     <PreservedFields {...props} edited={['Ref', 'LoadTransparent']}/>
   </div>;
