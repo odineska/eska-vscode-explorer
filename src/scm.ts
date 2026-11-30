@@ -62,6 +62,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   private timer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private busy = false;
+  private generating: GitRepository | undefined;
   private ready = false;
   private notice: string | undefined;
 
@@ -405,10 +406,13 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     await this.runAction(async () => {
       this.validRepository(root);
       if (!vscode.workspace.isTrusted) throw new Error(this.text("scmUntrusted"));
-      void this.publish();
-      if (command.id === "git.checkout" && repository.scmProvider === "eska") {
-        await vscode.commands.executeCommand(SCM_CHECKOUT, repository.rootUri.fsPath);
-      } else await this.git.runNativeToolbarCommand(repository, command.id);
+      if (command.id === GIGACODE_GENERATE) this.generating = repository;
+      try {
+        await this.publish();
+        if (command.id === "git.checkout" && repository.scmProvider === "eska") {
+          await vscode.commands.executeCommand(SCM_CHECKOUT, repository.rootUri.fsPath);
+        } else await this.git.runNativeToolbarCommand(repository, command.id);
+      } finally { this.generating = undefined; }
     });
   }
 
@@ -441,7 +445,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         icon: id === GIGACODE_GENERATE ? "sparkle" : id === "git.sync" ? "sync" : icon }));
       return { key: root.key, label: basename(repository.rootUri.fsPath), description: repository.rootUri.fsPath,
         repositoryToken: this.token(repository), branch: root.branch, message: this.deferredDrafts.get(repository)?.value ?? repository.inputBox.value, acknowledgedEditId: this.draftAcks.get(repository) ?? 0,
-        acknowledgedCommitId: this.commitAcks.get(repository) ?? 0, busy: this.busy || !vscode.workspace.isTrusted,
+        acknowledgedCommitId: this.commitAcks.get(repository) ?? 0, generating: this.generating === repository, busy: this.busy || !vscode.workspace.isTrusted,
         actions, hasMenu: toolbar.overflow.length > 0,
         canCheckout: !!toolbar.checkout,
         context, groups: root.groups.map(group => {
@@ -452,7 +456,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         }) };
     });
     await this.view.webview.postMessage({ type: "snapshot", revision, busy: this.busy, notice: this.notice, repositories,
-      labels: { commit: this.text("scmCommit"), message: this.text("scmMessage"), repository: this.text("scmRepository"),
+      labels: { generating: this.text("scmGeneratingCommitMessage"), commit: this.text("scmCommit"), message: this.text("scmMessage"), repository: this.text("scmRepository"),
         commitHint: this.text("scmSaveHint"), noChanges: this.text("scmNoChanges"), changes: this.text("scmWorking"),
         collapse: this.text("scmCollapse"), expand: this.text("scmExpand"),
         repositoryActions: text("scmRepositoryActions"), checkout: text("scmCheckout") } });
