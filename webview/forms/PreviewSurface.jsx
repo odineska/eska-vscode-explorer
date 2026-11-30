@@ -16,7 +16,7 @@ export function PreviewSurface(props) {
     measure();
     return () => observer.disconnect();
   });
-  return <div class="form-preview-surface" ref={surface}>
+  return <div class="form-preview-surface" ref={surface} tabindex={!detached() && state.authoring ? 0 : undefined}>
     <Preview controller={c}/>
     <Show when={!detached()}><button type="button" class="form-preview-window" title={state.strings.detach}
       aria-label={state.strings.detach} data-edit-action="detachPreview"

@@ -107,7 +107,20 @@ export function controller(api) {
     try { await draftAction(action); }
     finally { setReplaying(false); }
   }
+  let titleEditor;
+  function registerTitleEditor(action) {
+    titleEditor = action;
+    return () => { if (titleEditor === action) titleEditor = undefined; };
+  }
   function historyKey(event) {
+    if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing
+      && !event.target?.closest?.('input:not([readonly]), textarea:not([readonly]), select, [contenteditable="true"], dialog')
+      && event.target?.closest?.('.form-tree, .form-preview-surface')
+      && writable() && !edit() && titleEditor?.()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing) return;
     if (event.code === 'KeyS' && dirty()) {
       event.preventDefault();
@@ -344,7 +357,7 @@ export function controller(api) {
   };
   post({ type: 'ready', ...(Object.keys(navigation.pages).length||Object.keys(navigation.collapsed).length?{previewNavigation:navigation}:{}) });
   return { state, selection, select, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
-    history, replaying, replayForm, historyKey, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
+    history, replaying, replayForm, historyKey, registerTitleEditor, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
     fieldPending, scheduleField, flushField, discardField, nextFieldId: () => fieldPrefix + ++fieldId,
     dispose: () => {
       window.removeEventListener('message', receive);

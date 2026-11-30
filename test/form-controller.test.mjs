@@ -275,3 +275,26 @@ test('handler creation waits for automatic form writes and only binds after succ
   }
   c.dispose();
 });
+
+test('F2 edits the selected title only from the structure or preview without stealing input keys', async () => {
+  const bundle = await build({ entryPoints: [fileURLToPath(new URL('../webview/forms/controller.js', import.meta.url))],
+    bundle: true, write: false, platform: 'browser', format: 'cjs', conditions: ['browser', 'production'], define: { 'process.env.NODE_ENV': '"production"' } });
+  const listeners = new Map(), module = { exports: {} };
+  const context = createContext({ module, exports: module.exports, console, queueMicrotask,
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    window: { addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: name => listeners.delete(name) } });
+  runInContext(bundle.outputFiles[0].text, context);
+  const c = module.exports.controller({ getState: () => undefined, setState: () => {}, postMessage: () => {} });
+  listeners.get('message')({ data: runInContext('({type:"state",sequence:1,authoring:true})', context) });
+  let calls = 0, prevented = 0;
+  const unregister = c.registerTitleEditor(() => { calls++; return true; });
+  const key = (scope, input = false, extra = {}) => ({ key: 'F2', target: { closest: selector => selector.startsWith('input:') ? input : scope },
+    preventDefault: () => prevented++, stopPropagation: () => {}, ...extra });
+  c.historyKey(key(true));
+  assert.equal(calls, 1); assert.equal(prevented, 1);
+  c.historyKey(key(false)); c.historyKey(key(true, true)); c.historyKey(key(true, false, { ctrlKey: true }));
+  assert.equal(calls, 1);
+  unregister(); c.historyKey(key(true)); assert.equal(prevented, 1);
+  c.registerTitleEditor(() => false); c.historyKey(key(true)); assert.equal(prevented, 1);
+  c.dispose();
+});

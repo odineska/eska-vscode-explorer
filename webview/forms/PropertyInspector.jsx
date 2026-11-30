@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import { PropertyPalette } from './PropertyPalette.jsx';
 import { PropertyGroups } from './PropertyGroups.jsx';
 import { PropertyValue } from './PropertyValue.jsx';
@@ -158,6 +158,16 @@ export function PropertyInspector(props) {
       .filter(field => canEditFormProperty(edit, field, declaredFormProperty(edit, field)))
       .map(field => [field.id, field]) : []);
   });
+  const titleField = createMemo(() => !data() && editNode()?.target.kind === 'element'
+    ? [...fields().values()].find(field => field.source === 'property' && field.name === 'Title'
+      && ['localized', 'text'].includes(field.editor)) : undefined);
+  const editTitle = () => {
+    const field = titleField();
+    if (!field || !c.writable() || c.edit()) return false;
+    c.revealProperty(field.id);
+    return true;
+  };
+  onCleanup(c.registerTitleEditor(editTitle));
   const dataPaths = createMemo(() => [...props.index.byData.values()].filter(row => row.section === 'attributes').map(row => row.path));
   const editField = id => fields().get(id.replace(/^platform:/, ''));
   const preferences = () => ({ node: editNode(), schema: schema(), locale: locale(), strings: state.strings });
@@ -218,6 +228,8 @@ export function PropertyInspector(props) {
         <h3 title={data()?.name ?? props.selected?.label}>{data()?.label ?? props.selected?.label ?? state.strings.form}</h3>
         <Show when={path()}><div class="form-context-path" title={path()}>{data()?.displayPath ?? path()}</div></Show>
         <div class="form-property-actions">
+          <Show when={titleField()}><button type="button" data-edit-action="editTitle" disabled={!c.writable()} aria-keyshortcuts="F2"
+            title={`${state.strings.editTitle} (F2)`} onClick={editTitle}><InspectorIcon name="edit"/>{state.strings.editTitle} <kbd>F2</kbd></button></Show>
           <Show when={canShow()}><button type="button" onClick={() => props.showOnForm(node())}><InspectorIcon name="preview"/>{state.strings.showOnForm}</button></Show>
           <Show when={canLocate()}><button type="button" onClick={() => data() ? props.locateData(data()) : locate({ kind: 'element' })}><InspectorIcon name="xml"/>{state.strings.source}</button></Show>
           <Show when={!data() && !related() && node().presentation.binding}><button type="button" onClick={() => locate({ kind: 'binding' })}>{state.strings.binding}</button></Show>
