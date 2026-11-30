@@ -873,12 +873,12 @@
         },
         {
           "command": "eska.explorer.previewForm",
-          "when": "view == eska.explorer.projects && (viewItem =~ /^eskaForm(Parent)?$/ || viewItem =~ /^eskaFormSource(File)?$/)",
+          "when": "view == eska.explorer.projects && viewItem == eskaFormSourceFile",
           "group": "navigation@0"
         },
         {
           "command": "eska.explorer.openFormXml",
-          "when": "view == eska.explorer.projects && (viewItem =~ /^eskaForm(Parent)?$/ || viewItem =~ /^eskaFormSource(File)?$/)",
+          "when": "view == eska.explorer.projects && (viewItem =~ /^eskaForm(Parent)?$/ || viewItem == eskaFormSourceFile)",
           "group": "navigation@3"
         },
         {
@@ -903,7 +903,7 @@
         },
         {
           "command": "eska.explorer.openInNewTab",
-          "when": "view == eska.explorer.projects && viewItem =~ /^(eskaFiles|eskaFormSource|eskaMetadata|eskaCommonModule|eskaModuleObject)(Creatable|Parent)?File$/",
+          "when": "view == eska.explorer.projects && viewItem =~ /^(eskaFiles|eskaFormSource|eskaFormModule|eskaMetadata|eskaCommonModule|eskaModuleObject)(Creatable|Parent)?File$/",
           "group": "navigation@3"
         }
       ],
