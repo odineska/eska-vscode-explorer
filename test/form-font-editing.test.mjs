@@ -14,9 +14,14 @@ const font = (attributes, value = { Text: '' }) => ({ value, qualifiers: qualifi
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const editor = build({
   stdin: { contents: `export { canEditFormProperty, mixedFormProperty } from './webview/forms/FormEditorFields.jsx';
-    import { InlineFormProperty } from './webview/forms/FormEditorFields.jsx';
+    import { InlineFormProperty, ColorField } from './webview/forms/FormEditorFields.jsx';
+    import { FormFontEditor } from './webview/forms/FormFontEditor.jsx';
+    import { StyleItemChoice } from './webview/forms/StyleItemChoice.jsx';
     import { renderToString } from '@solidjs/web';
-    export const renderInline = props => renderToString(() => InlineFormProperty(props));`, resolveDir: repository },
+    export const renderInline = props => renderToString(() => InlineFormProperty(props));
+    export const renderChoice = props => renderToString(() => StyleItemChoice(props));
+    export const renderColor = props => renderToString(() => ColorField(props));
+    export const renderFont = props => renderToString(() => FormFontEditor(props));`, resolveDir: repository },
   bundle: true, write: false, platform: 'node', format: 'cjs', conditions: ['node'],
   plugins: [{ name: 'solid-ssr', setup(builder) {
     builder.onLoad({ filter: /\.jsx$/ }, async args => ({ contents: (await transformAsync(await readFile(args.path, 'utf8'), {
@@ -103,4 +108,41 @@ test('mixed font values include qualifiers and inherited state', async () => {
   assert.equal(mixedFormProperty([regular, node({ bold: 'false' })], field), false);
   assert.equal(mixedFormProperty([regular, bold], field), true);
   assert.equal(mixedFormProperty([inherited, regular], field), true);
+});
+
+
+test('configuration style choices are type-specific, retain current references and support older schemas', async () => {
+  const { renderChoice, renderColor, renderFont } = await editor;
+  const items = [{ name: 'ProbeColor', kind: 'color' }, { name: 'ProbeFont', kind: 'font' }];
+  for (const strings of [
+    { editStyleColor: 'Configuration color', editStyleFont: 'Configuration font', editChoose: 'Select…' },
+    { editStyleColor: 'Цвет конфигурации', editStyleFont: 'Шрифт конфигурации', editChoose: 'Выберите…' },
+  ]) {
+    for (const kind of ['color', 'font']) {
+      const name = kind === 'color' ? 'ProbeColor' : 'ProbeFont';
+      const html = renderChoice({ items, kind, strings, value: 'style:' + name });
+      assert.ok(html.includes(strings[kind === 'color' ? 'editStyleColor' : 'editStyleFont']));
+      assert.match(html, new RegExp('value="style:' + name + '" selected'));
+      assert.ok(!html.includes(kind === 'color' ? 'ProbeFont' : 'ProbeColor'));
+      assert.equal(renderChoice({ kind, strings }), '');
+      assert.equal(renderChoice({ kind, strings, items: [] }), '');
+    }
+    const color = renderColor({ strings, label: 'TextColor', styleItems: items, value: '#123456' });
+    assert.match(color, /form-style-item-choice/);
+    assert.match(color, /type="color"/);
+    assert.match(color, /value="#123456"/);
+    const font = renderFont({ strings, styleItems: items, qualifiers: qualifiers({ ref: 'style:ProbeFont', kind: 'StyleItem', height: '12', bold: 'false' }) });
+    assert.match(font, /form-style-item-choice/);
+    assert.match(font, /value="style:ProbeFont" selected/);
+    assert.match(font, /value="12"/);
+  }
+});
+
+test('choosing a configuration font uses the native style reference and preserves custom qualifiers', () => {
+  const original = qualifiers({ ref: 'sys:DefaultGUIFont', kind: 'WindowsFont', height: '12', bold: 'false', italic: '1', scale: '125' });
+  const selected = patchFont(original, 'ref', 'style:ProbeFont');
+  assert.equal(fontAttribute(selected, 'ref'), 'style:ProbeFont');
+  assert.equal(fontAttribute(selected, 'kind'), 'StyleItem');
+  assert.deepEqual(selected.filter(([key]) => !['ref', 'kind'].includes(key.name)), original.filter(([key]) => !['ref', 'kind'].includes(key.name)));
+  assert.equal(fontAttribute(original, 'ref'), 'sys:DefaultGUIFont');
 });

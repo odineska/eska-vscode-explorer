@@ -1,3 +1,4 @@
+import { StyleItemChoice } from './StyleItemChoice.jsx';
 import { For } from 'solid-js';
 import { fontAttribute, fontEffects, patchFont } from './editor-font.mjs';
 
@@ -12,6 +13,7 @@ export function FormFontEditor(props) {
   return <details class="form-inline-font">
     <summary>{value('faceName') || (value('ref') !== '0' && value('ref')) || s.editAutomatic}</summary>
     <div class="form-font-fields">
+      <StyleItemChoice kind="font" items={props.styleItems} strings={s} value={value('ref')} change={reference => change('ref', reference)}/>
       <label>{s.editFontBase}<input type="text" aria-label={s.editFontBase} list="form-edit-font-references"
         value={value('ref') || '0'} onInput={event => change('ref', event.currentTarget.value.trim())}/></label>
       <label>{s.editFontFamily}<input type="text" aria-label={s.editFontFamily} value={value('faceName')}

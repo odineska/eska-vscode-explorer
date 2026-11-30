@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal, createStore, snapshot } from 'solid-js';
+import { StyleItemChoice } from './StyleItemChoice.jsx';
 import { ColorField, LocalizedFields } from './FormEditorFields.jsx';
 import { defaultLanguage } from './editor-model.mjs';
 import { AppearanceOperandEditor, emptyOperand } from './AppearanceOperandEditor.jsx';
@@ -71,6 +72,7 @@ function FontFields(props) {
   const s = props.strings;
   const change = (key, value) => props.change({ ...props.value, [key]: value });
   return <fieldset class="form-edit-font"><legend>{s['edit.format.font']}</legend>
+    <StyleItemChoice kind="font" items={props.styleItems} strings={s} value={props.value.reference} change={reference => change('reference', reference)}/>
     <label>{s.editReference}<input type="text" value={props.value.reference} required onInput={event => change('reference', event.currentTarget.value)}/></label>
     <label>{s.editScale}<input type="number" min="1" max="65535" value={props.value.scale ?? ''}
       onInput={event => change('scale', event.currentTarget.valueAsNumber || null)}/></label>
@@ -88,11 +90,11 @@ function SettingValue(props) {
     case 'boolean':
       return <input type="checkbox" aria-label={props.label} checked={value()} onChange={event => change(event.currentTarget.checked)}/>;
     case 'color':
-      return <ColorField value={value()} change={change} label={props.label} strings={props.strings}/>;
+      return <ColorField styleItems={props.styleItems} value={value()} change={change} label={props.label} strings={props.strings}/>;
     case 'localized':
       return <LocalizedFields values={value()} change={change} label={props.label} language={props.language}/>;
     case 'font':
-      return <FontFields value={value()} change={change} strings={props.strings}/>;
+      return <FontFields styleItems={props.styleItems} value={value()} change={change} strings={props.strings}/>;
   }
 }
 
@@ -119,7 +121,7 @@ function FormatSettings(props) {
             onChange={event => patch(index(), { enabled: event.currentTarget.checked })}/>{caption(parameter)}</label>
           <button class="form-edit-secondary" type="button" onClick={() => props.change(props.items.filter(other => other.parameter !== parameter))}>{s.editDelete}</button>
         </div>
-        <SettingValue value={item().value} change={value => patch(index(), { value })} strings={s} label={caption(parameter)} language={props.language}/>
+        <SettingValue styleItems={props.styleItems} value={item().value} change={value => patch(index(), { value })} strings={s} label={caption(parameter)} language={props.language}/>
       </div></Show>;
     }}</For>
     <Show when={available().length}><div class="form-edit-actions">
@@ -266,7 +268,7 @@ export function ConditionalAppearanceEditor(props) {
             change={values => changeRule('conditions', values)}/>
         </Show>
         <Show when={tab() === 'format'}>
-          <FormatSettings items={rule().format} parameters={scope().appearance.parameters} strings={s} language={language}
+          <FormatSettings styleItems={props.schema.styleItems} items={rule().format} parameters={scope().appearance.parameters} strings={s} language={language}
             change={values => changeRule('format', values)}/>
         </Show>
         <Show when={tab() === 'fields'}>

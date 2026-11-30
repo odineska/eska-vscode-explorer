@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup } from 'solid-js';
 import { CORE_NS, XS_NS, addType, defaultLanguage, localized, property, scalar } from './editor-model.mjs';
+import { StyleItemChoice } from './StyleItemChoice.jsx';
 import { FormFontEditor } from './FormFontEditor.jsx';
 import { editableFont, fontReferences } from './editor-font.mjs';
 import { FORM_NS } from './model.mjs';
@@ -46,6 +47,7 @@ export function LocalizedFields(props) {
 export function ColorField(props) {
   const value = () => props.value ?? '';
   return <div class="form-edit-color">
+    <StyleItemChoice kind="color" items={props.styleItems} strings={props.strings} value={value()} change={props.change}/>
     <input type="color" aria-label={props.strings.editColor} value={/^#[a-f\d]{6}$/i.test(value()) ? value() : '#000000'}
       onInput={event => props.change(event.currentTarget.value.toUpperCase())}/>
     <input type="text" aria-label={props.label} value={value()} placeholder={props.strings.editAutomatic}
@@ -124,7 +126,7 @@ function ValueEditor(props) {
   }
   switch (field.editor) {
     case 'font':
-      return <FormFontEditor strings={s} qualifiers={props.qualifiers} change={props.change} invalid={props.invalid}/>;
+      return <FormFontEditor strings={s} styleItems={props.schema.styleItems} qualifiers={props.qualifiers} change={props.change} invalid={props.invalid}/>;
     case 'boolean':
       return <input type="checkbox" aria-label={props.label} checked={['true', '1'].includes(text())}
         onChange={event => changeText(String(event.currentTarget.checked))}/>;
@@ -142,7 +144,7 @@ function ValueEditor(props) {
         <For each={field.values}>{option => <option value={option} selected={!!value() && text() === option}>{caption(option)}</option>}</For>
       </select>;
     case 'color':
-      return <ColorField label={props.label} strings={s} value={text()} change={changeText}/>;
+      return <ColorField label={props.label} strings={s} styleItems={props.schema.styleItems} value={text()} change={changeText}/>;
     default:
       return <input type={field.editor === 'number' ? 'number' : 'text'} step="any" aria-label={props.label} value={text()}
         list={field.editor === 'binding' ? 'form-edit-data-paths' : field.name === 'CommandName' ? 'form-edit-commands' : undefined}

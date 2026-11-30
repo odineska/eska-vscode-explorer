@@ -134,6 +134,7 @@ try {
   if (basename(suite) === "form-palette-host.cjs") fixture.formGallery = await (await import("./form-fixture.mjs")).createPaletteGallery(fixture);
   if (basename(suite) === "form-style-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createStyleFormSource(fixture);
   if (basename(suite) === "form-style-palette-host.cjs") fixture.formPalette = await (await import("./form-fixture.mjs")).createStylePaletteGallery(fixture);
+  if (basename(suite) === "form-style-items-host.cjs") fixture.form = await (await import(suite)).prepare(fixture);
   if (basename(suite) === "form-style-color-roles-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createStyleColorRolesSource(fixture);
   if (basename(suite) === "form-tab-borders-host.cjs") fixture.tabBorders = await (await import("./form-fixture.mjs")).createTabBordersGallery(fixture);
   if (basename(suite) === "form-input-borders-host.cjs") fixture.inputBorders = await (await import("./form-fixture.mjs")).createInputBordersGallery(fixture);

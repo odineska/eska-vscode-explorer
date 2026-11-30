@@ -15,7 +15,7 @@ type AssignedTarget = { kind: "element"; id: number } | { kind: "attribute" | "c
 type Context = { tree: MetadataTree; entry: TreeEntry; path: string; snapshot: FormSnapshot; origin: string };
 type Request = { form: string; snapshot: string; operations: RecordValue[] };
 type Step = { operations: RecordValue[]; merge?: string };
-type Base = { context: Context; form: string; snapshot: string; schema: RecordValue };
+type Base = { context: Context; form: string; snapshot: string; schema: RecordValue; styleItemsRevision: number };
 type Plan = { prepared: RecordValue; inputs: string[]; text: string; schema: RecordValue; targets: (AssignedTarget | undefined)[] };
 type Recovery = { snapshot: string; steps: Step[] };
 
@@ -71,9 +71,15 @@ function patchedText(bytes: Buffer, changes: unknown, expected: string): string 
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output);
 }
 
+function styleItems(value: unknown): boolean {
+  return value === undefined || Array.isArray(value) && value.every(item => isRecord(item)
+    && (item.kind === "font" || item.kind === "color")
+    && typeof item.name === "string" && /^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(item.name));
+}
+
 function schemaValues(value: unknown): value is RecordValue {
   return isRecord(value) && Array.isArray(value.nodes) && Array.isArray(value.dynamicListAppearance)
-    && (value.conditionalAppearance === null || isRecord(value.conditionalAppearance));
+    && (value.conditionalAppearance === null || isRecord(value.conditionalAppearance)) && styleItems(value.styleItems);
 }
 
 /** One checked draft per form. Every panel receives an overlay of these exact bytes. */
@@ -90,6 +96,7 @@ export class FormEditor {
   private notice = "";
   private lastUnavailable = "";
   private revision = 0;
+  private styleItemsRevision = 0;
   private pending = Promise.resolve();
 
   constructor(private readonly current: () => Context | undefined,
@@ -121,6 +128,14 @@ export class FormEditor {
     return next;
   }
 
+  invalidateStyleItems(): void { this.styleItemsRevision++; }
+
+  private catalogCurrent(base: Base, context: Context): boolean {
+    return base.styleItemsRevision === this.styleItemsRevision && base.context.tree === context.tree
+      && base.context.entry.project === context.entry.project
+      && base.context.snapshot.contextFingerprint === context.snapshot.contextFingerprint;
+  }
+
   synchronize(): Promise<void> {
     return this.enqueue(async () => {
       const context = this.current();
@@ -143,8 +158,7 @@ export class FormEditor {
         }
         return;
       }
-      if (this.base && this.base.snapshot === snapshot && this.base.context.tree === context.tree
-        && this.base.context.entry.project === context.entry.project) return;
+      if (this.base && this.base.snapshot === snapshot && this.catalogCurrent(this.base, context)) return;
       if (this.steps.length) this.reset();
       try {
         const base = await this.loadBase(context);
@@ -174,8 +188,19 @@ export class FormEditor {
     const snapshot = digest(await readFile(context.path));
     this.checkContext(context);
     const form = context.entry.node.id.objectId;
+    const cached = this.base && this.catalogCurrent(this.base, context) ? this.base.schema : undefined;
+    const styleItemsRevision = this.styleItemsRevision;
+    const application = context.snapshot.application;
+    const schemaParams = { form, includeTypes: true };
+    const requestSchema = () => context.tree.request(context.entry.project, "metadata/formEditSchema", schemaParams);
     const [value, history] = await Promise.all([
-      context.tree.request(context.entry.project, "metadata/formEditSchema", { form, includeTypes: true }),
+      cached ? requestSchema() : context.tree.request(context.entry.project, "metadata/formEditSchema", {
+        ...schemaParams, includeStyleItems: true, ...(application ? { application } : {}),
+      }).catch(error => {
+        // The style catalog is optional even if its application inputs are unavailable.
+        if (error instanceof ExplorerError && error.domain === "form_preview_failed") return requestSchema();
+        throw error;
+      }),
       context.tree.request(context.entry.project, "metadata/formEditHistory", { form, snapshot }),
     ]);
     this.checkContext(context);
@@ -186,8 +211,9 @@ export class FormEditor {
     const source = await existingSource(context.entry.project.info.sourcePath, value.path);
     if (sourceKey(context.path) !== sourceKey(source)) throw new ExplorerError("protocolInvalid");
     const { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions, conditionalAppearance, dynamicListAppearance, typeOptions, writable } = value;
-    const schema = { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions, conditionalAppearance, dynamicListAppearance, typeOptions, writable };
-    const base = { context, form, snapshot, schema };
+    const schema = { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions,
+      conditionalAppearance, dynamicListAppearance, typeOptions, writable, styleItems: cached ? cached.styleItems : value.styleItems };
+    const base = { context, form, snapshot, schema, styleItemsRevision };
     await this.checkBase(base);
     this.base = base;
     this.conflict = false;
