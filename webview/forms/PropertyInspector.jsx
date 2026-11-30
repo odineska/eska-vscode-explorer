@@ -197,9 +197,14 @@ export function PropertyInspector(props) {
       label={state.strings.editHandler} disabled={!c.writable()}
       onClick={() => c.editHandler(editNode().target, field.name)}/></Show>
   </div>;
-  const sidebarForm = () => <Show when={fields().size}>
+  const paletteFields = createMemo(() => new Set((palette()?.rows ?? [])
+    .filter(row => row.available !== false)
+    .map(row => row.id.replace(/^platform:/, ''))));
+  const additionalField = field => !paletteFields().has(field.id);
+  const hasAdditionalFields = () => [...fields().values()].some(additionalField);
+  const sidebarForm = (visible = () => true) => <Show when={fields().size}>
     <For each={editCategories}>{category => {
-      const items = () => catalog().filter(field => field.category === category && fields().has(field.id) && (!overridden() || selectedEdits().some(node=>!!declaredFormProperty(node,field))));
+      const items = () => catalog().filter(field => field.category === category && fields().has(field.id) && visible(field) && (!overridden() || selectedEdits().some(node=>!!declaredFormProperty(node,field))));
       return <Show when={items().length}><table class="form-properties"><tbody>
         <tr class="form-property-category"><th colspan="2">{state.strings['edit.category.' + category]}</th></tr>
         <For each={items()}>{field => <tr><th>{formPropertyLabel(field, preferences())}</th><td>{control(field)}</td></tr>}</For>
@@ -222,6 +227,8 @@ export function PropertyInspector(props) {
       const row = scroll.querySelector('[data-edit-field="' + escaped + '"], [data-palette-id="platform:' + escaped
         + '"], [data-property-name="' + escaped + '"]');
       if (!row) return;
+      const additional = row.closest('details.form-extra-properties');
+      if (additional) additional.open = true;
       const edit = row.matches('[data-edit-field]') ? row : row.querySelector('[data-edit-field]');
       const field = edit?.querySelector('input, select, summary') ?? row;
       field.scrollIntoView({ block: 'nearest' });
@@ -283,6 +290,10 @@ export function PropertyInspector(props) {
         </>}>
           <PropertyPalette palette={palette()} node={node()} state={state} locate={locate}
             field={editField} control={control} handlers={paletteHandlers()} openHandler={openHandler} editableHandler={editableHandler}/>
+          <Show when={hasAdditionalFields()}><details class="form-property-record form-extra-properties">
+            <summary>{state.strings.editAdditionalSettings}</summary>
+            {sidebarForm(additionalField)}
+          </details></Show>
         </Show>
         <Show when={extraHandlers().length}><table class="form-properties"><tbody>
           <tr class="form-declared-category"><th colspan="2">{state.strings.events}</th></tr>

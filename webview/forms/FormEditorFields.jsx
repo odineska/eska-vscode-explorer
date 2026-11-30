@@ -5,6 +5,8 @@ import { FormFontEditor } from './FormFontEditor.jsx';
 import { editableFont, fontReferences } from './editor-font.mjs';
 import { FORM_NS } from './model.mjs';
 import { FormTypeEditor, formTypeId } from './FormTypeEditor.jsx';
+import { editableStructured, formatEditValue } from './editor-structured.mjs';
+import { PictureField, UserVisibilityField } from './FormStructuredFields.jsx';
 
 const supported = new Set(['text', 'boolean', 'number', 'localized', 'enum', 'binding', 'reference', 'shortcut', 'color', 'event']);
 const typeOptions = [
@@ -80,6 +82,8 @@ export function canEditFormProperty(node, field, current) {
   if (!['event', 'property', 'qualifier'].includes(field.source) || current?.writable === false) return false;
   if (field.name === 'ConditionalAppearance') return false;
   if (field.editor === 'font') return editableFont(current?.property);
+  if (field.name === 'UserVisible') return editableStructured(current?.property.value, ['Common']);
+  if (field.editor === 'picture' && field.name === 'Picture') return editableStructured(current?.property.value, ['Ref', 'LoadTransparent']);
   const type = field.name === 'Type' && ['Attribute', 'Column', 'Parameter'].includes(node.kind);
   if (type) return true;
   if (!supported.has(field.editor) || field.editor === 'enum' && !field.values.length) return false;
@@ -124,7 +128,10 @@ function ValueEditor(props) {
       <FormTypeEditor strings={s} locale={props.locale} options={options()} value={value()} change={props.change}/>
     }</Show>;
   }
+  if (field.name === 'UserVisible') return <UserVisibilityField value={value()} strings={s} change={props.change}/>;
   switch (field.editor) {
+    case 'picture':
+      return <PictureField value={value()} strings={s} change={props.change}/>;
     case 'font':
       return <FormFontEditor strings={s} styleItems={props.schema.styleItems} qualifiers={props.qualifiers} change={props.change} invalid={props.invalid}/>;
     case 'boolean':
@@ -132,7 +139,8 @@ function ValueEditor(props) {
         onChange={event => changeText(String(event.currentTarget.checked))}/>;
     case 'localized':
       return <LocalizedFields values={localized(value(), defaultLanguage(props.model))} language={defaultLanguage(props.model)}
-        label={props.label} change={values => props.change({ Localized: values })}/>;
+        label={props.label} change={values => props.change(['Format', 'EditFormat'].includes(field.name)
+          ? formatEditValue(value(), values) : { Localized: values })}/>;
     case 'enum':
       return <select aria-label={props.label} value={value() ? text() : ''} onChange={event => {
         const value = event.currentTarget.value;
