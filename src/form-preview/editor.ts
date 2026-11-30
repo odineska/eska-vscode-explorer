@@ -210,9 +210,9 @@ export class FormEditor {
       throw new ExplorerError("protocolInvalid");
     const source = await existingSource(context.entry.project.info.sourcePath, value.path);
     if (sourceKey(context.path) !== sourceKey(source)) throw new ExplorerError("protocolInvalid");
-    const { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions, conditionalAppearance, dynamicListAppearance, typeOptions, writable } = value;
+    const { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions, conditionalAppearance, dynamicListAppearance, typeOptions, additionalColumns, writable } = value;
     const schema = { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions,
-      conditionalAppearance, dynamicListAppearance, typeOptions, writable, styleItems: cached ? cached.styleItems : value.styleItems };
+      conditionalAppearance, dynamicListAppearance, typeOptions, additionalColumns, writable, styleItems: cached ? cached.styleItems : value.styleItems };
     const base = { context, form, snapshot, schema, styleItemsRevision };
     await this.checkBase(base);
     this.base = base;

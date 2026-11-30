@@ -43,7 +43,7 @@ export function FormStructureEditor(props) {
   const siblings = createMemo(() => schema.nodes.filter(candidate => candidate.layoutChild
     && targetKey(candidate.parent) === targetKey(parent()?.target)
     && (intent !== 'move' || !targetKeys.has(targetKey(candidate.target)))));
-  const allowed = isRename ? node?.renameAttribute === true : intent === 'remove' ? node?.layoutChild || node && ['attribute', 'command', 'parameter'].includes(node.target.kind)
+  const allowed = isRename ? node?.renameAttribute === true : intent === 'remove' ? node?.layoutChild || node?.tablePart || node && ['attribute', 'command', 'parameter'].includes(node.target.kind)
     : parents.length && (isAdd || node?.layoutChild);
   function renameValidity(input) {
     const value = input.value.trim();
@@ -111,13 +111,35 @@ export function FormStructureEditor(props) {
   </Show>;
 }
 
+export function TablePartEditor(props) {
+  const [part, setPart] = createSignal('');
+  const [name, setName] = createSignal('');
+  const available = () => props.node.tableParts ?? [];
+  const s = props.strings;
+  function submit(event) {
+    event.preventDefault();
+    if (available().includes(part()) && name().trim()) {
+      props.submit([{ kind: 'addTablePart', table: props.node.target, part: part(), name: name().trim() }]);
+    }
+  }
+  return <Show when={available().length} fallback={<p>{s.editNoOptions}</p>}>
+    <form id="form-edit-draft" class="form-edit-form" onSubmit={submit}>
+      <label>{s.editKind}<select required value={part()} onChange={event => setPart(event.currentTarget.value)}>
+        <option value="">{s.editChoose}</option>
+        <For each={available()}>{kind => <option value={kind}>{s['elementKind.' + kind]}</option>}</For>
+      </select></label>
+      <label>{s.editName}<input type="text" required maxLength={80} value={name()} onInput={event => setName(event.currentTarget.value)}/></label>
+    </form>
+  </Show>;
+}
+
 export function FormDefinitionEditor(props) {
   const s = props.strings;
   const [name, setName] = createSignal('');
   const [type, setType] = createSignal(undefined);
   const section = definitionSections[props.section];
   const canColumn = section === 'attribute' && props.node?.target.kind === 'attribute';
-  const [column, setColumn] = createSignal(false);
+  const [column, setColumn] = createSignal(!!props.table);
   function renameValidity(input) {
     const value = input.value.trim();
     const collision = schema.nodes.some(candidate => candidate.target.kind === 'attribute' && !candidate.target.name.includes('.')
@@ -127,13 +149,13 @@ export function FormDefinitionEditor(props) {
   function submit(event) {
     event.preventDefault();
     if (!name().trim() || !section) return;
-    props.submit([{ kind: 'addDefinition', section, parent: column() ? props.node.target : null,
+    props.submit([{ kind: 'addDefinition', section, parent: column() ? props.node.target : null, ...(column() && props.table ? { table: props.table } : {}),
       name: name().trim(), properties: type() ? [property('Type', type())] : [] }]);
   }
   return <form id="form-edit-draft" class="form-edit-form" onSubmit={submit}>
     <Show when={canColumn} fallback={<strong>{s[section === 'attribute' ? 'editAttribute' : section === 'command' ? 'editCommand' : 'editParameter']}</strong>}>
-      <label>{s.editKind}<select onChange={event => setColumn(event.currentTarget.value === 'column')}>
-        <option value="attribute">{s.editAttribute}</option><option value="column">{s.editColumn} · {props.node.name}</option>
+      <label>{s.editKind}<select value={column() ? 'column' : 'attribute'} onChange={event => setColumn(event.currentTarget.value === 'column')}>
+        <option value="attribute">{s.editAttribute}</option><option value="column">{s.editColumn} · {props.table ?? props.node.name}</option>
       </select></label>
     </Show>
     <label>{s.editName}<input type="text" required value={name()} onInput={event => setName(event.currentTarget.value)}/></label>

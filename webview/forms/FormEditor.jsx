@@ -1,12 +1,12 @@
 import { For, Match, Show, Switch, createMemo, createSignal, onSettled } from 'solid-js';
 import { DataAuthoring, dataAuthoringStrings } from './DataAuthoring.jsx';
 import { ConditionalAppearanceEditor } from './ConditionalAppearanceEditor.jsx';
-import { FormDefinitionEditor, FormStructureEditor } from './FormEditorStructure.jsx';
+import { FormDefinitionEditor, FormStructureEditor, TablePartEditor } from './FormEditorStructure.jsx';
 import { formEditIndex, targetKey } from './editor-model.mjs';
 
 const titles = {
   addDataFields: 'dataFields', tableColumns: 'dataColumns', group: 'editGroupElements',
-  addElement: 'editAddElement', copy: 'editCopy', move: 'editMove',
+  addElement: 'editAddElement', addTablePart: 'editAddTablePart', copy: 'editCopy', move: 'editMove',
   renameAttribute: 'editRenameAttribute', remove: 'editRemove', addDefinition: 'editAddDefinition', appearance: 'editAppearance',
 };
 
@@ -67,7 +67,10 @@ export function FormEditor(props) {
               </Show>
             </Match>
             <Match when={intent === 'addDefinition'}>
-              <FormDefinitionEditor strings={s} locale={locale()} options={schema().typeOptions} node={selection()} section={props.draft.section} submit={submit}/>
+              <FormDefinitionEditor strings={s} locale={locale()} options={schema().typeOptions} node={selection()} section={props.draft.section} table={props.draft.placement?.table} submit={submit}/>
+            </Match>
+            <Match when={intent === 'addTablePart' && selection()}>
+              <TablePartEditor node={selection()} strings={s} submit={submit}/>
             </Match>
             <Match when={selection()}>
               <FormStructureEditor intent={intent} placement={props.draft.placement} strings={s} node={selection()} schema={schema()}
@@ -82,7 +85,7 @@ export function FormEditor(props) {
       </div>
       <footer class="form-edit-actions">
         <Show when={canSubmit()}><button type="submit" form="form-edit-draft" disabled={pending()}>{s[{
-          addDataFields: 'dataApply', tableColumns: 'dataApply', group: 'editGroupElements', addElement: 'editAdd', addDefinition: 'editAdd', copy: 'editDuplicate', move: 'editMoveHere',
+          addDataFields: 'dataApply', tableColumns: 'dataApply', group: 'editGroupElements', addElement: 'editAdd', addTablePart: 'editAdd', addDefinition: 'editAdd', copy: 'editDuplicate', move: 'editMoveHere',
           renameAttribute: 'editReviewRename', remove: 'editDelete', appearance: 'editApplyAppearance',
         }[intent]]}</button></Show>
         <button type="button" class="form-edit-secondary" onClick={cancel} disabled={pending()}>{s.editCancel}</button>

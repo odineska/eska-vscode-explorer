@@ -136,7 +136,8 @@ export function pageSelections(root, selected) {
   return pages;
 }
 export function treeChildren(node) {
-  return [...node.auxiliary, ...node.children].filter(child => !['ContextMenu', 'ExtendedTooltip'].includes(child.kind) && (child.kind !== 'AutoCommandBar' || child.children.length || node.kind === 'Table'));
+  return [...node.auxiliary, ...node.children].filter(child => child.kind !== 'ExtendedTooltip'
+    && (child.kind !== 'ContextMenu' || node.kind === 'Table'));
 }
 export function flatten(root, folded = {}) { const rows = []; const visit = (node, depth) => { rows.push({ node, depth }); if (!folded[node.key]) for (const child of treeChildren(node)) visit(child, depth + 1); }; if (root) visit(root, 0); return rows; }
 export function fontPixels(value) { return Math.round((value?.points ?? 10) * 4 / 3); }

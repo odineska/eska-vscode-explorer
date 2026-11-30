@@ -373,7 +373,8 @@ export function controller(api) {
         if (layoutOnly) return;
       }
       for (const child of node.children ?? []) visit(child, true);
-      if (!layoutOnly) for (const auxiliary of node.auxiliary ?? []) visit(auxiliary, false);
+      // Auxiliary containers own layout children even though the containers themselves cannot move.
+      for (const auxiliary of node.auxiliary ?? []) visit(auxiliary, false);
     }
     visit(state.model?.root, false);
     return result;

@@ -324,3 +324,58 @@ test('form selection toggles with Ctrl and selects ranges with Shift across the 
   assert.equal(messages.at(-1).identities, undefined);
   c.dispose();
 });
+
+test('command bar and table context menu expose movable children while retaining their fixed containers', async () => {
+  const repository = fileURLToPath(new URL('../', import.meta.url));
+  const bundle = await build({
+    stdin: {
+      contents: `export { controller } from './webview/forms/controller.js';
+        export { formAddPlacement, formMoveSelection } from './webview/forms/form-drag.mjs';
+        export { indexInspector } from './webview/forms/inspector-model.mjs';`,
+      resolveDir: repository,
+    },
+    bundle: true, write: false, platform: 'browser', format: 'cjs', conditions: ['browser', 'production'],
+  });
+  const listeners = new Map(), module = { exports: {} };
+  const context = createContext({
+    module, exports: module.exports, console, queueMicrotask,
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    window: { addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: name => listeners.delete(name) },
+  });
+  runInContext(bundle.outputFiles[0].text, context);
+  const { controller, formAddPlacement, formMoveSelection, indexInspector } = module.exports;
+  const c = controller({ getState: () => undefined, setState: () => {}, postMessage: () => {} });
+  const node = (kind, id, children = [], auxiliary = []) => ({
+    kind, name: kind + id, properties: [], children, auxiliary,
+    identity: { source: 'own', part: 'current', key: id === 0 ? { kind: 'root' } : { kind: 'xml', value: String(id) } },
+  });
+  const receive = root => listeners.get('message')({ data: runInContext(`(${JSON.stringify({ type: 'state', sequence: 1, model: { root } })})`, context) });
+  const catalog = { Form: ['Table'], Table: ['Button'], AutoCommandBar: ['Button'], ContextMenu: ['Button'] };
+  receive(node('Form', 0, [], [node('AutoCommandBar', -1)]));
+  let root = c.state.model.root, index = indexInspector(c.state.model, 'en-US', { form: 'Form' });
+  const emptyBar = root.auxiliary[0];
+  assert.ok(index.nodes.has(emptyBar.key), 'an empty command bar is reachable before its first button');
+  assert.deepEqual(structuredClone(formAddPlacement(index.nodes, root, catalog, index.nodes.get(emptyBar.key))), {
+    inside: true, parent: { kind: 'element', id: -1 }, before: null, fixed: true,
+  });
+
+  const bar = node('AutoCommandBar', -1, [node('Button', 1), node('Button', 2)]);
+  const menu = node('ContextMenu', 4, [node('Button', 5), node('Button', 6)]);
+  receive(node('Form', 0, [node('Table', 3, [], [menu])], [bar]));
+  root = c.state.model.root;
+  index = indexInspector(c.state.model, 'en-US', { form: 'Form' });
+  for (const container of [root.auxiliary[0], root.children[0].auxiliary[0]]) {
+    const [first, second] = container.children;
+    c.select(first);
+    assert.deepEqual(Array.from(c.selectedNodes(true), value => value.key), [first.key]);
+    const moved = formMoveSelection(index.nodes, root, catalog, c.selectedNodes(true).map(value => index.nodes.get(value.key)), index.nodes.get(second.key), 'after');
+    assert.deepEqual(structuredClone(moved), {
+      kind: 'moveElements', targets: [{ kind: 'element', id: Number(first.identity.key.value) }],
+      parent: { kind: 'element', id: Number(container.identity.key.value) }, before: null,
+    });
+    c.select(container);
+    assert.equal(c.selectedNodes(true).length, 0, 'the auxiliary container itself cannot be moved');
+    assert.equal(formMoveSelection(index.nodes, root, catalog, [index.nodes.get(container.key)], index.nodes.get(first.key), 'after'), undefined);
+  }
+  c.dispose();
+});

@@ -252,7 +252,7 @@ export class FormPreviewService implements vscode.Disposable {
       const layoutEditing = this.connection.state.kind === "ready" && this.connection.state.formLayoutEdit;
       const previewStructure = action === "change" && value.merge === undefined && Array.isArray(operations)
         && (layoutEditing ? operations.length > 0 && operations.every(item => isRecord(item)
-          && ["moveElement", "moveElements", "groupElements", "ungroupElements", "addElement", "copyElement", "remove"].includes(String(item.kind)))
+          && ["moveElement", "moveElements", "groupElements", "ungroupElements", "addElement", "addTablePart", "copyElement", "remove"].includes(String(item.kind)))
           : operations.length === 1 && isRecord(operations[0]) && operations[0].kind === "moveElement");
       const renameAllowed = action !== "renameAttribute" || this.connection.state.kind === "ready" && this.connection.state.formAttributeRename === true;
       if (renameAllowed && view.editor && !view.handlerEditing && (action === "discard" && frame.role === "main" ||

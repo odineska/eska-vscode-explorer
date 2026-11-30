@@ -1,5 +1,5 @@
 import { dataAuthoringStrings } from './DataAuthoring.jsx';
-import { elementTarget } from './editor-model.mjs';
+import { elementTarget, targetKey } from './editor-model.mjs';
 import { formAddPlacement } from './form-drag.mjs';
 
 /** Shared structural actions for the tree and either preview window. */
@@ -13,6 +13,13 @@ export function openStructuralMenu(c, index, row, anchor, point) {
   const actions = [];
   const structuralEditing = c.writable() && (state.role === 'main' || state.formLayoutEdit);
   if (structuralEditing && place) actions.push({id:'addElement',label:s.editAdd,icon:'add',run:()=>c.openEditor('addElement',target,undefined,place)});
+  const part = structuralEditing && target && state.editSchema?.nodes.find(node => targetKey(node.target) === targetKey(target));
+  if (part?.tableParts?.length) actions.push({
+    id: 'addTablePart', label: s.editAddTablePart, icon: 'add', run: () => c.openEditor('addTablePart', target),
+  });
+  if (part?.tablePart) actions.push({
+    id: 'remove', label: s.editRemove, icon: 'remove', run: () => c.openEditor('remove', target),
+  });
   if (structuralEditing && targets.length) {
     actions.push({id:'move',label:s.editMove,icon:'move',run:()=>c.openEditor('move',target,undefined,{targets})});
     if (targets.length === 1) actions.push({id:'copy',label:s.editCopy,icon:'copy',run:()=>c.openEditor('copy',target)}, {id:'remove',label:s.editRemove,icon:'remove',run:()=>c.openEditor('remove',target)});

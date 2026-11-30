@@ -328,10 +328,17 @@ export function DataPane(props) {
   });
   const width = () => bound(state.ui.dataWidth, 26, 74);
   const range = { minimum: 26, maximum: 74 };
+  function addDefinition() {
+    const selected = props.activeData;
+    const table = state.editSchema?.additionalColumns === true && selected?.section === 'attributes'
+      && selected.valueType?.kind === 'table' && !selected.definition && !selected.formColumn ? selected.path : undefined;
+    const root = table && state.editSchema.nodes.find(node => node.target.kind === 'attribute' && node.target.name === table.split('.')[0]);
+    c.openEditor('addDefinition', root?.target ?? props.editTarget, state.ui.tab, table && root ? { table } : undefined);
+  }
   return <section class="form-pane form-pane--data" hidden={props.hidden} aria-label={state.strings.data}>
     <header class="form-pane-heading"><h2>{state.strings.data}</h2>
       <Show when={c.writable()}><InspectorIconButton icon="add" label={state.strings.editAddDefinition} action="addDefinition"
-        onClick={() => c.openEditor('addDefinition', props.editTarget, state.ui.tab)}/></Show>
+        onClick={addDefinition}/></Show>
     </header>
     <Relationships controller={c} index={props.index} select={row => { c.ui('tab', row.section); props.select(row); }}/>
     <InspectorTabs tabs={definitionSections} active={state.ui.tab} change={name => c.ui('tab', name)}

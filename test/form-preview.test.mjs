@@ -329,12 +329,12 @@ test('native tree hides helper nodes while preserving full identity lookup and u
   const field=node('InputField','field');field.presentation.displayed=false;
   field.auxiliary.push(node('ContextMenu','menu'),node('ExtendedTooltip','tooltip'));
   root.children.push(field);root.auxiliary.push(node('AutoCommandBar','bar'));
-  assert.deepEqual(flatten(root).map(row=>row.node.key),[root.key,'field']);
+  assert.deepEqual(flatten(root).map(row=>row.node.key),[root.key,'bar','field']);
   assert.equal(find(root,'tooltip').kind,'ExtendedTooltip');
   root.auxiliary[0].children.push(node('Button','command'));
   assert.deepEqual(treeChildren(root).map(node=>node.key),['bar','field']);
-  const table=node('Table','table');table.auxiliary.push(node('AutoCommandBar','tableBar'));
-  assert.deepEqual(treeChildren(table).map(node=>node.key),['tableBar']);
+  const table=node('Table','table');table.auxiliary.push(node('AutoCommandBar','tableBar'),node('ContextMenu','tableMenu'));
+  assert.deepEqual(treeChildren(table).map(node=>node.key),['tableBar','tableMenu']);
 });
 
 test('form image assets require checked source ownership, bounded image MIME and resolved references', () => {
