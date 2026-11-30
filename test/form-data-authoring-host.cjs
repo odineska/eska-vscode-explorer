@@ -1,0 +1,83 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const vscode = require('vscode');
+const { frame, until } = require('./webview-host.cjs');
+const dom = (ui, fn, ...args) => ui.evaluate('(' + fn.toString() + ')(...' + JSON.stringify(args) + ')');
+exports.run = async () => {
+ const fixture = JSON.parse(process.env.ESKA_HOST_FIXTURE), root = process.env.ESKA_PERF_PROJECT;
+ assert.ok(root && path.basename(root)==='project', 'ESKA_PERF_PROJECT must point to an isolated real-form project copy');
+ const file=path.join(root,'Documents/ВыдачаЗайма/Forms/ФормаДокумента/Ext/Form.xml');
+ const original=await fs.readFile(file,'utf8');
+ const extension=vscode.extensions.all.find(item=>item.packageJSON.name==='eska-explorer');
+ const explorer=await extension.activate();
+ await vscode.commands.executeCommand('eska.explorer.connect');
+ await vscode.commands.executeCommand('workbench.action.closeSidebar');
+ await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(file)),{preview:false});
+ await vscode.commands.executeCommand('eska.explorer.previewForm');
+ let view,ui;
+ const results=[];
+ try {
+  await until(()=>{view=[...explorer.formPreview.views.values()].find(item=>item.path===file);return !!view?.editor?.schema?.writable;},'editable real form');
+  const main=view.frames.get('main'); ui=await frame({state:{title:main.panel.title}});
+  const ready=async()=>{await until(()=>view.phase==='ready'&&explorer.formPreview.canEdit(view),'edit ready'); await until(()=>dom(ui,()=>!window.__eskaNativeState?.editing?.busy),'render not busy');};
+  const click=selector=>dom(ui,selector=>{const node=document.querySelector(selector);if(!node||node.disabled)return false;node.click();return true;},selector);
+  await ready();
+  await until(()=>dom(ui,()=>!!document.querySelector('[data-form-attribute]')),'data attributes rendered');
+  const attribute = await dom(ui,()=>document.querySelector('[data-form-attribute]').dataset.formAttribute);
+  const marker = await dom(ui,attribute=>{
+    const source=document.querySelector('[data-form-attribute="'+attribute+'"]'), target=document.querySelector('[data-form-drop-root]');
+    const dataTransfer=new DataTransfer(),box=target.getBoundingClientRect();
+    source.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer}));
+    const options={bubbles:true,cancelable:true,dataTransfer,clientX:box.x+20,clientY:box.y+20};
+    target.dispatchEvent(new DragEvent('dragover',options));
+    const marker=target.getAttribute('data-form-drop');target.dispatchEvent(new DragEvent('drop',options));return marker;
+  },attribute);
+  assert.ok(marker,'attribute drop marker on preview');
+  await until(()=>dom(ui,()=>!!document.querySelector('dialog[open] .form-data-field-choice')),'field batch preview');
+  await ui.screenshot('data-field-preview.png');
+  const before=view.editor.schema.nodes.length;
+  assert.ok(await click('dialog[open] button[type=submit]'));
+  await until(()=>view.editor.schema.nodes.length>before,'field batch persisted');await view.editor.pending;await ready();
+  results.push({scenario:'attribute-preview-drop-review-batch-save',passed:true});
+  assert.ok(await click('.form-relationships summary'));
+  await until(()=>dom(ui,()=>document.querySelector('.form-relationships[open] li')!==null),'relationships overview');
+  const links=await dom(ui,()=>document.querySelectorAll('.form-relationships li').length);assert.ok(links>0);
+  await ui.screenshot('relationships.png');
+  results.push({scenario:'relationships-overview',links,passed:true});
+  const tablePresent=await dom(ui,()=>{const table=document.querySelector('[data-kind=Table]');if(!table)return false;table.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));return true;});
+  if(tablePresent){
+    await until(()=>click('[data-edit-action=tableColumns]'),'open table column editor');
+    await until(()=>dom(ui,()=>!!document.querySelector('dialog[open] #form-edit-draft')),'table column draft');
+    const choices=await dom(ui,()=>document.querySelectorAll('dialog[open] .form-data-field-choice').length);
+    assert.ok(choices>0,'table loaded column candidates');
+    await ui.screenshot('table-columns.png');
+    const beforeColumns=await fs.readFile(file,'utf8');
+    await dom(ui,()=>{const rows=document.querySelectorAll('dialog[open] .form-data-field-choice');if(rows.length>1)rows[0].querySelectorAll('button')[1].click();});
+    assert.ok(await click('dialog[open] button[type=submit]'));
+    await until(()=>dom(ui,()=>!document.querySelector('dialog[open]')),'table columns applied');await view.editor.pending;await ready();
+    assert.notEqual(await fs.readFile(file,'utf8'),beforeColumns,'column batch changed XML');
+    results.push({scenario:'table-columns-preview',choices,passed:true});
+  }
+  assert.ok(await click('[data-edit-action=compareInterfaces]'));
+  await until(()=>dom(ui,()=>document.querySelectorAll('.form-comparison .taxi-preview').length===2),'two comparison profiles');
+  const comparison=await dom(ui,()=>[...document.querySelectorAll('.form-comparison .taxi-preview')].map(node=>({profile:node.dataset.profile,theme:node.dataset.previewTheme,width:node.closest('.form-comparison-frame').clientWidth})));
+  assert.deepEqual(comparison.map(item=>item.profile),['taxi-8.3.27','version-8.5']);
+  assert.equal(comparison[0].width,comparison[1].width);assert.equal(comparison[1].theme,'light');
+  await dom(ui,()=>{const select=document.querySelector('[data-comparison-theme]');select.value='dark';select.dispatchEvent(new Event('change',{bubbles:true}));});
+  await until(()=>dom(ui,()=>document.querySelector('.form-comparison [data-profile="version-8.5"]').dataset.previewTheme==='dark'),'1C dark comparison theme');
+  await ui.screenshot('comparison-dark.png');
+  await dom(ui,()=>{const select=document.querySelector('[data-comparison-theme]');select.value='light';select.dispatchEvent(new Event('change',{bubbles:true}));});
+  await until(()=>dom(ui,()=>document.querySelector('.form-comparison [data-profile="version-8.5"]').dataset.previewTheme==='light'),'1C light comparison theme');
+  await ui.screenshot('comparison.png');
+  assert.ok(await click('.form-comparison > header button'));
+  await until(()=>dom(ui,()=>!document.querySelector('.form-comparison')),'return from comparison');
+  results.push({scenario:'compare-profiles-equal-width-1c-theme-return',comparison,passed:true});
+  assert.deepEqual(ui.scriptErrors(),[]);
+  await ui.screenshot('palette-completed.png');
+  await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:true,locale:vscode.env.language,results,limitation:'DOM DragEvent in native VS Code; physical OS drag not exercised'}));
+ } catch(error) {
+  if(ui)await ui.screenshot('palette-failure.png');
+  await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:false,error:String(error.stack),status:view?.editor?.status,nodes:view?.editor?.schema?.nodes.map(n=>[n.kind,n.name,n.layoutChild]),results}));throw error;
+ } finally {ui?.close();view?.frames.get('main')?.panel.dispose();await fs.writeFile(file,original);}
+};

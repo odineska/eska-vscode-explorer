@@ -1199,5 +1199,8 @@ export function Element(props) {
       <Match when={node().kind?.endsWith('Field')}><Field {...props}/></Match>
       <Match when={addition()}><StandaloneAddition node={node()} controller={props.controller}/></Match>
     </Switch>
+    <Show when={props.controller.focusIndices?.().get(node().key)}>{number =>
+      <span class="form-focus-number" aria-hidden="true">{number()}</span>}
+    </Show>
   </div></Show>;
 }
