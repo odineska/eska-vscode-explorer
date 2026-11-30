@@ -222,7 +222,10 @@ function Repository(props) {
         label={state.labels.repositoryActions} disabled={disabled()} run={toolbar} />
     </header>
     <div class="scm-editor">
-      <textarea ref={input} rows="2" aria-label={state.labels.message} placeholder={state.labels.message}
+      <Show when={repo().generating}>
+        <div class="scm-generation-progress" role="progressbar" aria-label={state.labels.generating}><span /></div>
+      </Show>
+      <textarea ref={input} rows="2" aria-busy={repo().generating ? "true" : "false"} aria-label={state.labels.message} placeholder={state.labels.message}
         disabled={disabled()} onInput={event => editMessage(repo().key, event.currentTarget.value)}
         onKeyDown={event => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {

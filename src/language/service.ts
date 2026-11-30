@@ -20,6 +20,7 @@ import { LanguageEdits } from "./edits.js";
 import { nativePath } from "../source.js";
 import { watchSourceFiles } from "../watch.js";
 import { LanguageDocuments } from "./documents.js";
+import { watchBranchHeads } from "./branch-heads.js";
 import { languageUri } from "./uri.js";
 import { InlayAlignment } from "./inlays.js";
 import type { QueryLanguage } from "../query/language.js";
@@ -50,6 +51,7 @@ export class LanguageService implements vscode.Disposable {
   private target: Ready | undefined;
   private session: Session | undefined;
   private libraryObservation: LibraryObservation | undefined;
+  private branchWatcher: vscode.Disposable | undefined;
   private queue = Promise.resolve();
   private revision = 0;
   private scope: AbortController | undefined;
@@ -161,6 +163,27 @@ export class LanguageService implements vscode.Disposable {
     this.libraryObservation = undefined;
   }
 
+  private clearContextObservers(): void {
+    this.clearLibraryObservation();
+    this.branchWatcher?.dispose();
+    this.branchWatcher = undefined;
+  }
+
+  /** Observe the selected worktrees independently of SCM visibility and of the analyzer process. */
+  private async observeBranches(context: AnalysisContext, state: Ready, revision: number, signal: AbortSignal): Promise<void> {
+    const roots = [context.root, ...context.sources.flatMap(source => [source.root, source.source])];
+    let watcher: vscode.Disposable | undefined;
+    watcher = await watchBranchHeads(roots, () => {
+      if (watcher && this.branchWatcher === watcher && this.target === state) {
+        this.log(JSON.stringify({ event: "language_branch_changed" }));
+        void this.restart(false);
+      }
+    });
+    if (!this.current(revision, signal)) { watcher.dispose(); return; }
+    this.branchWatcher?.dispose();
+    this.branchWatcher = watcher;
+  }
+
   /** Discovery will replace the metadata session after its debounce; invalidate language results immediately. */
   manifestChanged(): void { this.invalidateModel(); this.holdConfiguration(); }
 
@@ -260,7 +283,8 @@ export class LanguageService implements vscode.Disposable {
       }
     } catch (error) {
       if (this.session !== session || !this.current(revision, signal)) return;
-      const stopping = this.stop(undefined, libraryFailure(error) !== undefined), stoppingRevision = this.revision;
+      if (!libraryFailure(error)) this.clearLibraryObservation();
+      const stopping = this.stopClient(), stoppingRevision = this.revision;
       await stopping;
       if (!this.disposed && this.revision === stoppingRevision && this.target === session.state) this.failure(error);
     }
@@ -327,6 +351,8 @@ export class LanguageService implements vscode.Disposable {
         if (!configuration.lease) throw new ExplorerError("protocolInvalid");
         session.configuration = configuration; session.lease = configuration.lease;
         if (!this.current(revision, signal) || this.session !== session) return;
+        await this.observeBranches(next, session.state, revision, signal);
+        if (!this.current(revision, signal) || this.session !== session) return;
         Object.assign(session.context, next);
         await session.client?.sendNotification("workspace/didChangeWatchedFiles", { changes: [{ uri: vscode.Uri.file(configuration.path).toString(), type: 2 }] });
         this.observeSources(session, () => { this.invalidateModel(); this.holdConfiguration(); this.scheduleConfigurationCheck(); }, revision, signal);
@@ -364,7 +390,7 @@ export class LanguageService implements vscode.Disposable {
   connectionChanged(state: ConnectionState): void {
     const target = state.kind === "ready" ? state : undefined;
     if (target !== this.target) {
-      this.clearLibraryObservation();
+      this.clearContextObservers();
       this.wanted = this.manualWanted || vscode.workspace.textDocuments.some(document => document.languageId === "bsl" && this.projectAllows(document.uri, target));
     }
     this.activitySignature = this.activityKey(target);
@@ -376,7 +402,7 @@ export class LanguageService implements vscode.Disposable {
   /** A manual restart can start analysis before a BSL document opens; ordinary tree activation stays lazy. */
   restart(manual = true, application?: string, switchContext = false): Promise<void> {
     if (this.disposed) return this.queue;
-    this.clearLibraryObservation();
+    this.clearContextObservers();
     if (manual) { this.wanted = true; this.manualWanted = true; }
     this.refreshConflict(false);
     const revision = ++this.revision;
@@ -414,8 +440,12 @@ export class LanguageService implements vscode.Disposable {
   }
 
   /** Stop the child before releasing its config lease; replacing the metadata connection must await this method. */
-  stop(detail?: string, retainLibraryObservation = false): Promise<void> {
-    if (!retainLibraryObservation) this.clearLibraryObservation();
+  stop(detail?: string): Promise<void> {
+    this.clearContextObservers();
+    return this.stopClient(detail);
+  }
+
+  private stopClient(detail?: string): Promise<void> {
     ++this.revision; this.scope?.abort(); this.scope = undefined;
     this.clearSessionFeedback();
     this.invalidateModel(); this.releaseConfiguration(); this.delayedDiagnostics.clear();
@@ -469,6 +499,8 @@ export class LanguageService implements vscode.Disposable {
     }
     if (!this.current(revision, signal)) return;
     const context = analysisContext(resolved);
+    await this.observeBranches(context, state, revision, signal);
+    if (!this.current(revision, signal)) return;
     const observation = this.observeLibrary(context.sources.find(source => source.library)?.library, state, application);
     // These read-only checks share no mutable state. Await both even on failure so
     // an interrupted startup cannot abandon its binary probe or pending RPC.
@@ -521,7 +553,10 @@ export class LanguageService implements vscode.Disposable {
         if (!this.current(revision, signal)) throw new ExplorerError("obsolete");
         session.owner = new LanguageProcess(info.path, context.root, this.log, () => {
           if (!this.current(revision, signal)) return;
-          this.failure(new ToolFailure("probe", "language-process-exit")); void this.stop();
+          // Keep watching HEAD if the process exits before a checkout is observed.
+          this.failure(new ToolFailure("probe", "language-process-exit"));
+          this.clearLibraryObservation();
+          void this.stopClient();
         }, signal);
         return { reader: session.owner.child.stdout, writer: session.owner.child.stdin };
       }, {
@@ -782,5 +817,5 @@ export class LanguageService implements vscode.Disposable {
   async shutdown(): Promise<void> { this.dispose(); await this.stop(); }
 
   /** The synchronous hook invalidates late work immediately; shutdown owns the awaited teardown. */
-  dispose(): void { if (!this.disposed) { this.disposed = true; this.clearLibraryObservation(); ++this.revision; this.scope?.abort(); for (const value of this.subscriptions) value.dispose(); } }
+  dispose(): void { if (!this.disposed) { this.disposed = true; this.clearContextObservers(); ++this.revision; this.scope?.abort(); for (const value of this.subscriptions) value.dispose(); } }
 }

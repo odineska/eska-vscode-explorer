@@ -88,12 +88,21 @@ async function run() {
   stage = "branch-switch";
   await git(fixture.root, "switch", "fixture-b");
   await until(() => document.getText().includes("ВеткаПроверка") && sourceDocument.getText().includes("ВеткаПроверка"), "editor reloads clean BSL after branch switch");
+  await until(() => explorer.tooling.states.analyzer.phase === "ready"
+    && Number.isInteger(explorer.language.session?.owner?.child.pid)
+    && explorer.language.session.owner.child.pid !== initial && exited(initial), "branch switch replaces and stops the previous LSP");
+  const afterBranch = explorer.language.session.owner.child.pid;
+  assert.equal(explorer.connection.child.pid, metadataPid);
   await until(async () => (await definition(document, "ВеткаПроверка")).some(value => (value.targetUri ?? value.uri).fsPath === module), "definition after branch switch");
-  assert.equal(explorer.language.session.owner.child.pid, initial);
   await git(fixture.root, "switch", "fixture-a");
   await until(() => document.getText() === qualified("Проверка") && sourceDocument.getText() === originalModule, "source restoration after branch switch");
+  await until(() => explorer.tooling.states.analyzer.phase === "ready"
+    && Number.isInteger(explorer.language.session?.owner?.child.pid)
+    && explorer.language.session.owner.child.pid !== afterBranch && exited(afterBranch), "branch restoration replaces and stops the previous LSP");
+  const afterReturn = explorer.language.session.owner.child.pid;
+  assert.notEqual(afterReturn, initial, "returning to the original branch starts a fresh process");
+  assert.equal(explorer.connection.child.pid, metadataPid);
   await until(async () => (await definition(document, "Проверка")).length > 0, "restored branch definition");
-  assert.equal(explorer.language.session.owner.child.pid, initial);
   stage = "rapid-diagnostics";
   const clean = document.getText(), broken = clean + "Функция Сломано(\n";
   const errors = () => vscode.languages.getDiagnostics(document.uri).filter(value => (typeof value.code === "object" ? value.code.value : value.code) === "ParseError");
@@ -105,10 +114,10 @@ async function run() {
   const rootXml = path.join(fixture.source, "Configuration.xml"), rootBytes = await fs.readFile(rootXml, "utf8");
   const fingerprint = explorer.language.session.configuration.fingerprint;
   await fs.writeFile(rootXml, rootBytes.replace("😀 Кириллица", "😀 Обновлённый контекст"));
-  await until(() => explorer.tooling.states.analyzer.phase === "ready" && explorer.language.session?.owner?.child.pid !== initial
+  await until(() => explorer.tooling.states.analyzer.phase === "ready" && explorer.language.session?.owner?.child.pid !== afterReturn
     && explorer.language.session?.configuration.fingerprint !== fingerprint, "root descriptor prepares a new fingerprint and LSP");
   const afterRoot = explorer.language.session.owner.child.pid;
-  assert.equal(exited(initial), true); assert.equal(explorer.connection.child.pid, metadataPid);
+  assert.equal(exited(afterReturn), true); assert.equal(explorer.connection.child.pid, metadataPid);
   await until(async () => (await definition(document, "Проверка")).length > 0, "new client reads the existing document");
   stage = "same-config-bytes";
   const config = path.join(fixture.root, "bsl-analyzer.toml"), configBytes = await fs.readFile(config);
@@ -134,10 +143,11 @@ async function run() {
   await until(() => explorer.tooling.states.analyzer.phase === "error" && !explorer.language.session && exited(afterManifest), "manual managed-config change stops own LSP");
   assert.deepEqual(await fs.readFile(config), manual); assert.equal(explorer.connection.child.pid, lastMetadata);
   await fs.writeFile(path.join(fixture.root, "host-result.json"), JSON.stringify({ passed: true, suite: "language-refresh", vscode: vscode.version,
-    xml_global_resolution: true, incremental_xml_pid_preserved: true, branch_roundtrip: true, rapid_buffer_edits: 30,
+    xml_global_resolution: true, incremental_xml_pid_preserved: true, branch_roundtrip: true,
+    branch_restart_pids: [initial, afterBranch, afterReturn], previous_branch_pids_exited: true, rapid_buffer_edits: 30,
     repaired_diagnostics: errors().length, root_fingerprint_reprepared: true, root_metadata_pid_preserved: true,
     same_config_bytes_no_restart: true, same_config_diagnostics_preserved: true, manifest_reconnect: true, managed_conflict_preserved: true,
-    shutdownPids: [initial, metadataPid, afterRoot, afterManifest, lastMetadata] }));
+    shutdownPids: [initial, afterBranch, afterReturn, metadataPid, afterRoot, afterManifest, lastMetadata] }));
 }
 
 /** Preserve the exact failed transition before the runner removes its disposable project. */

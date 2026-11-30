@@ -115,6 +115,12 @@ try {
     const projectFile = join(fixture.root, "eska.toml");
     await appendFile(projectFile, '\n[build]\nplatform_version="8.5.4"\n');
   }
+  if (basename(suite) === "form-tree-host.cjs") {
+    fixture.form = await (await import("./form-fixture.mjs")).createFormSource(fixture);
+    fixture.form.module = join(fixture.source, "CommonForms", "Preview", "Ext", "Form", "Module.bsl");
+    await mkdir(resolve(fixture.form.module, ".."), { recursive: true });
+    await writeFile(fixture.form.module, "// Form module\n");
+  }
   if (basename(suite) === "form-inspectors-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createFormInspectorSource(fixture);
   if (basename(suite) === "form-header-layout-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createHeaderLayoutSource(fixture);
   if (basename(suite) === "form-inspector-navigation-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createInspectorNavigationSource(fixture);
@@ -128,6 +134,7 @@ try {
   if (basename(suite) === "form-palette-host.cjs") fixture.formGallery = await (await import("./form-fixture.mjs")).createPaletteGallery(fixture);
   if (basename(suite) === "form-style-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createStyleFormSource(fixture);
   if (basename(suite) === "form-style-palette-host.cjs") fixture.formPalette = await (await import("./form-fixture.mjs")).createStylePaletteGallery(fixture);
+  if (basename(suite) === "form-style-items-host.cjs") fixture.form = await (await import(suite)).prepare(fixture);
   if (basename(suite) === "form-style-color-roles-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createStyleColorRolesSource(fixture);
   if (basename(suite) === "form-tab-borders-host.cjs") fixture.tabBorders = await (await import("./form-fixture.mjs")).createTabBordersGallery(fixture);
   if (basename(suite) === "form-input-borders-host.cjs") fixture.inputBorders = await (await import("./form-fixture.mjs")).createInputBordersGallery(fixture);
@@ -216,7 +223,7 @@ try {
 
   }
   // These scenarios exercise language lifecycle, not concurrent mutation of XML during workspace/open.
-  if (["language-host.cjs", "language-cancellation-host.cjs", "language-restart-host.cjs", "bundle-update-host.cjs", "inlay-alignment-host.cjs"].includes(basename(suite))) {
+  if (["language-host.cjs", "language-branch-host.cjs", "language-cancellation-host.cjs", "language-restart-host.cjs", "bundle-update-host.cjs", "inlay-alignment-host.cjs"].includes(basename(suite))) {
     const source = await import("./language-fixture.mjs");
     fixture.languageSource = basename(suite) === "inlay-alignment-host.cjs" ? await source.createInlaySource(fixture) : await source.createLanguageSource(fixture);
   }

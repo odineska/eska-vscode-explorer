@@ -817,3 +817,35 @@ test('a native command selected from a submenu is rechecked if Git becomes unava
   await h.send({ type: 'toolbar', repository: row.key, repositoryToken: row.repositoryToken, action: 'menu' });
   assert.equal(h.invoked.length, 0);
 });
+
+for (const outcome of ['success', 'empty', 'error']) {
+  test(`GigaCode progress targets its repository and clears after ${outcome}`, async t => {
+    const generator = 'gigacode.new.generateCommitMessage';
+    const first = repository(), second = repository(root + '-second', []);
+    const manifests = new Map([['gigacode.gigacode-vscode', { contributes: {
+      commands: [{ command: generator, title: 'Generate' }],
+      menus: { 'scm/title': [{ command: generator, group: 'navigation', when: 'scmProvider == git' }] },
+    } }]]);
+    const h = setup([first, second], [context(root), context(second.rootUri.fsPath)], manifests);
+    t.after(() => h.provider.dispose());
+    let finish;
+    h.git.runNativeToolbarCommand = async () => {
+      await new Promise(resolve => { finish = resolve; });
+      if (outcome === 'error') throw new Error('generation failed');
+      if (outcome === 'success') second.inputBox.value = 'Generated';
+    };
+    await h.ready();
+    assert.ok(h.snapshot().repositories.every(row => row.generating === false));
+    const target = h.snapshot().repositories[1];
+    await h.send({ type: 'toolbar', repository: target.key, repositoryToken: target.repositoryToken, action: generator });
+    assert.ok(finish, 'generation is pending');
+    assert.deepEqual(Array.from(h.snapshot().repositories, row => row.generating), [false, true]);
+    assert.equal(h.snapshot().labels.generating, message('ru-RU', 'scmGeneratingCommitMessage'));
+    finish();
+    await flush();
+    await flush();
+    assert.ok(h.snapshot().repositories.every(row => row.generating === false));
+    assert.equal(h.snapshot().busy, false);
+    assert.equal(h.errors.length, outcome === 'error' ? 1 : 0);
+  });
+}

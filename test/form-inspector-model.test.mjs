@@ -162,3 +162,20 @@ test('reference branches load on demand while main attributes and scalar rows st
   assert.equal(canExpandData({...row,valueType:{types:[{namespace:schema,name:'string'}]}}),false);
   assert.equal(canExpandData({...row,path:Array(64).fill('Parent').join('.')}),false);
 });
+
+
+test('additional columns retain the metadata table path and editable definition identity', () => {
+  const model = fixture();
+  model.attributes.find(item => item.name === 'Object').properties.push(field('Columns', [
+    field('AdditionalColumns', [field('Column', [type('v8:TypeDescription')], FORM_NS,
+      [{ key: qname('name', null), value: 'ParameterType' }])], FORM_NS,
+      [{ key: qname('table', null), value: 'Object.Lines' }]),
+  ]));
+  const index = indexInspector(model, 'ru-RU', strings);
+  const additional = attributeFor(index, 'Object.Lines.ParameterType');
+  assert.ok(additional?.formColumn);
+  assert.equal(additional.parent, 'attributes:Object.Lines');
+  assert.equal(additional.name, 'ParameterType');
+  assert.equal(index.children.get('attributes:Object.Lines').filter(row => row.name === 'ParameterType').length, 1);
+  assert.equal(attributeFor(index, 'Object.AdditionalColumns'), undefined);
+});

@@ -26,6 +26,11 @@ function formColumns(definition, path, append) {
   if (columns?.value.kind !== 'record') return;
   for (const column of columns.value.fields) {
     if (column.key.namespace !== FORM_NS) continue;
+    if (column.key.name === 'AdditionalColumns') {
+      const table = column.qualifiers?.find(item => item.key.namespace === null && item.key.name === 'table')?.value;
+      if (table?.startsWith(path + '.')) formColumns({ properties: [{ key: { namespace: FORM_NS, name: 'Columns' }, value: column.value }] }, table, append);
+      continue;
+    }
     const name = column.qualifiers?.find(item => item.key.namespace === null && item.key.name === 'name')?.value;
     if (!name || column.value.kind !== 'record') continue;
     const next = `${path}.${name}`;
