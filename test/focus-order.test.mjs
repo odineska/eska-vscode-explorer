@@ -12,12 +12,12 @@ function node(key, kind, children = [], properties = {}, displayed = true) {
   };
 }
 
-test('static focus uses Designer order, respects the active page and skips hidden groups and inputs', () => {
+test('Tab includes SkipOnInput fields, hyperlinks and body buttons in Designer order', () => {
   const root = node('form', 'Form', [
     node('some-label', 'LabelField'),
     node('g1', 'UsualGroup', [
       node('first', 'InputField'),
-      node('skipped', 'InputField', [], { SkipOnInput: 'true' }),
+      node('enter-skips', 'InputField', [], { SkipOnInput: 'true' }),
       node('disabled', 'InputField', [], { Enabled: 'false' }),
       node('invisible', 'InputField', [], {}, false),
     ]),
@@ -26,9 +26,15 @@ test('static focus uses Designer order, respects the active page and skips hidde
       node('page2', 'Page', [node('on-page-2', 'InputField')]),
     ]),
     node('collapsed', 'UsualGroup', [node('behind-collapsed', 'InputField')], { Behavior: 'Collapsible' }),
-    node('last', 'RadioButtonField'),
+    node('last-input', 'RadioButtonField'),
+    node('decoration', 'LabelDecoration'),
+    node('link', 'LabelDecoration', [], { Hyperlink: 'true' }),
+    node('table', 'Table', [node('column', 'InputField')]),
+    node('form-button', 'Button'),
+    node('command-bar', 'CommandBar', [node('toolbar-button', 'Button')]),
   ]);
   assert.deepEqual(focusOrder(root, { pages: { pages: 'page2' }, collapsed: { collapsed: true } }).map(item => item.key),
-    ['first', 'on-page-2', 'last']);
-  assert.deepEqual(focusOrder(root).map(item => item.key), ['first', 'on-page-1', 'behind-collapsed', 'last']);
+    ['first', 'enter-skips', 'on-page-2', 'last-input', 'link', 'table', 'form-button']);
+  assert.deepEqual(focusOrder(root).map(item => item.key),
+    ['first', 'enter-skips', 'on-page-1', 'behind-collapsed', 'last-input', 'link', 'table', 'form-button']);
 });
