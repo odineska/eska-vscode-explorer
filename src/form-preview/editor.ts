@@ -446,18 +446,24 @@ export class FormEditor {
     if (!this.history[action]) return;
     const { tree, entry, path } = base.context;
     await this.checkBase(base, [join(dirname(path), "Form", "Module.bsl")]);
-    const result = await tree.request(entry.project, "metadata/replayFormEdit", { form: base.form, snapshot: base.snapshot, undo: action === "undo" });
-    if (result.schemaVersion !== 1 || result.form !== base.form || result.changed !== true || !hash(result.snapshot))
-      throw new ExplorerError("protocolInvalid");
-    this.base = { ...base, snapshot: result.snapshot };
-    this.history = { undo: false, redo: false };
-    try { await this.loadBase(base.context); }
-    catch {
-      this.conflict = true;
-      throw new ExplorerError("requestFailed", "form_committed_refresh_required");
+    this.saving = true;
+    this.changed(false);
+    try {
+      const result = await tree.request(entry.project, "metadata/replayFormEdit", { form: base.form, snapshot: base.snapshot, undo: action === "undo" });
+      if (result.schemaVersion !== 1 || result.form !== base.form || result.changed !== true || !hash(result.snapshot))
+        throw new ExplorerError("protocolInvalid");
+      this.base = { ...base, snapshot: result.snapshot };
+      this.history = { undo: false, redo: false };
+      try { await this.loadBase(base.context); }
+      catch {
+        this.conflict = true;
+        throw new ExplorerError("requestFailed", "form_committed_refresh_required");
+      }
+      this.notice = action === "undo" ? "editUndone" : "editRedone";
+    } finally {
+      this.saving = false;
+      this.changed(true);
     }
-    this.notice = action === "undo" ? "editUndone" : "editRedone";
-    this.changed(true);
   }
 
   private fail(error: unknown, checkOnly: boolean): void {

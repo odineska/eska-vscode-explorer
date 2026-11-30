@@ -89,6 +89,7 @@ async function harness(t, options = {}) {
       return { schemaVersion: 1, form: 'form-id', changed: true, snapshot: sha(output) };
     }
     if (method === 'metadata/replayFormEdit') {
+      await options.replaying?.();
       assert.equal(args.snapshot, sha(input));
       const output = args.undo ? history[--cursor].before : history[cursor++].after;
       await writeFile(path, output);
@@ -252,4 +253,23 @@ test('unchanged attribute name does not open a preview or publish a plan', async
   assert.equal(h.calls.includes('metadata/previewFormEdit'), false);
   assert.equal(h.applied, 0);
   assert.equal(h.responses.at(-1).message, undefined);
+});
+
+test('history replay keeps the committing state through the backend write and clears it after failure', async t => {
+  let h;
+  const options = { replaying: async () => {
+    assert.equal(h.editor.status.saving, true);
+    assert.equal(h.editor.status.undo, false);
+    assert.equal(h.editor.status.redo, false);
+  } };
+  h = await harness(t, options);
+  await h.change('Title', 'Changed');
+  await h.send('undo');
+  assert.equal(h.editor.status.saving, false);
+  assert.equal(h.editor.status.redo, true);
+  options.replaying = async () => { throw new Error('Backend failure'); };
+  await h.send('redo');
+  assert.equal(h.editor.status.saving, false);
+  assert.equal(await readFile(h.path, 'utf8'), initial);
+  assert.equal(h.editor.status.redo, true);
 });

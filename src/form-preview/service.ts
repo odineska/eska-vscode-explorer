@@ -487,7 +487,15 @@ export class FormPreviewService implements vscode.Disposable {
               .catch(error => this.log("form_edit_schema " + String(error)));
           }
         }
-      } catch (error) { if (wanted === view.wanted && !view.suspended) this.failure(view, error); }
+      } catch (error) {
+        // Our acknowledged write can invalidate an in-flight preview request before
+        // save reloads its schema. Keep that context usable until save finishes.
+        if (error instanceof ExplorerError && error.domain === "stale_generation" && view.editor?.status.saving) {
+          this.schedule(view);
+          return;
+        }
+        if (wanted === view.wanted && !view.suspended) this.failure(view, error);
+      }
       if (wanted === view.wanted) return;
       if (view.timer) { clearTimeout(view.timer); view.timer = undefined; }
     }
