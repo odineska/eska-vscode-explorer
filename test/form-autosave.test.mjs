@@ -24,12 +24,28 @@ async function harness(t, options = {}) {
   await writeFile(path, initial);
   const documents = [];
   const api = { workspace: { textDocuments: documents, getConfiguration: () => ({ get: (_, fallback) => fallback }), getWorkspaceFolder: () => undefined } };
+  if (options.rename) {
+    api.env = { language: options.locale ?? 'en' };
+    api.Uri = { from: value => value };
+    api.workspace.registerTextDocumentContentProvider = (_scheme, provider) => {
+      options.provider = provider; return { dispose() {} };
+    };
+    api.commands = { executeCommand: async (_command, left, right) => {
+      options.diff = [options.provider.provideTextDocumentContent(left), options.provider.provideTextDocumentContent(right)];
+      assert.equal(await readFile(path, 'utf8'), initial, 'review never writes the source');
+    } };
+    api.window = { tabGroups: { all: [] }, showInformationMessage: async (message, apply) => {
+      options.notice = message;
+      await options.review?.(path);
+      return options.cancel ? undefined : apply;
+    } };
+  }
   const module = { exports: {} };
   runInContext((await bundle).outputFiles[0].text, createContext({ module, exports: module.exports, Buffer, TextDecoder, process,
     require: name => name === 'vscode' ? api : require(name) }));
   const calls = [], responses = [], saved = [], history = [];
   let cursor = 0, applied = 0;
-  const draft = { nodes: [], dynamicListAppearance: [], conditionalAppearance: null };
+  const draft = { nodes: options.rename ? [{ target: { kind: 'attribute', name: 'Initial' }, name: 'Initial', renameAttribute: true }] : [], dynamicListAppearance: [], conditionalAppearance: null };
   const project = { info: { sourcePath: wire(root) } };
   const tree = { async request(_project, method, args) {
     calls.push(method);
@@ -45,6 +61,7 @@ async function harness(t, options = {}) {
       assert.equal(args.request.snapshot, sha(input), 'the planner receives the current disk snapshot');
       let output = input;
       for (const operation of args.request.operations) {
+        if (operation.kind === 'renameAttribute') { output = output.replace('Initial', operation.name); continue; }
         const { name } = operation.property.key;
         output = output.replace(new RegExp('(<'+name+'>)[^<]*(</'+name+'>)'), (_, before, after) => before+operation.property.value.Text+after);
       }
@@ -59,6 +76,7 @@ async function harness(t, options = {}) {
       assert.equal(args.prepared.request.snapshot, sha(await readFile(path)), 'queued commits may not overwrite another revision');
       let output = input;
       for (const operation of args.prepared.request.operations) {
+        if (operation.kind === 'renameAttribute') { output = output.replace('Initial', operation.name); continue; }
         const { name } = operation.property.key;
         output = output.replace(new RegExp('(<'+name+'>)[^<]*(</'+name+'>)'), (_, before, after) => before+operation.property.value.Text+after);
       }
@@ -71,6 +89,7 @@ async function harness(t, options = {}) {
       return { schemaVersion: 1, form: 'form-id', changed: true, snapshot: sha(output) };
     }
     if (method === 'metadata/replayFormEdit') {
+      await options.replaying?.();
       assert.equal(args.snapshot, sha(input));
       const output = args.undo ? history[--cursor].before : history[cursor++].after;
       await writeFile(path, output);
@@ -181,4 +200,76 @@ test('automatic writes retain the schema during refresh and while the preview st
   assert.equal(h.editor.schema?.writable, true, 'our delayed preview is not a dirty native editor');
   await h.change('Width', '25');
   assert.equal(h.responses.at(-1).message, undefined);
+});
+
+const renameOperation = { kind: 'renameAttribute', target: { kind: 'attribute', name: 'Initial' }, name: 'Renamed' };
+for (const locale of ['en', 'ru']) test(`attribute rename reviews exact XML before publication and supports Undo (${locale})`, async t => {
+  const options = { rename: true, locale };
+  const h = await harness(t, options);
+  await h.send('renameAttribute', { operations: [renameOperation] });
+  assert.equal(h.responses.at(-1).message, undefined);
+  assert.deepEqual(options.diff, [initial, initial.replace('Initial', 'Renamed')]);
+  assert.match(options.notice, /Initial/); assert.match(options.notice, /Renamed/);
+  assert.equal(h.calls.filter(method => method === 'metadata/previewFormEdit').length, 1);
+  assert.equal(h.applied, 1);
+  await h.send('undo');
+  assert.equal(await readFile(h.path, 'utf8'), initial);
+});
+
+test('cancelled attribute rename leaves no draft or disk changes', async t => {
+  const h = await harness(t, { rename: true, cancel: true });
+  await h.send('renameAttribute', { operations: [renameOperation] });
+  assert.equal(h.applied, 0); assert.equal(h.editor.dirty, false);
+  assert.equal(await readFile(h.path, 'utf8'), initial);
+});
+
+test('external edit while reviewing rename blocks the prepared publication', async t => {
+  const h = await harness(t, { rename: true, review: path => writeFile(path, initial + '<!-- external -->') });
+  await h.send('renameAttribute', { operations: [renameOperation] });
+  assert.equal(h.applied, 0);
+  assert.equal(h.responses.at(-1).message, 'editConflict');
+  assert.equal(await readFile(h.path, 'utf8'), initial + '<!-- external -->');
+});
+
+test('attribute rename cannot bypass review through the ordinary automatic change action', async t => {
+  const h = await harness(t, { rename: true });
+  await h.send('change', { operations: [renameOperation] });
+  assert.equal(h.applied, 0);
+  assert.equal(h.calls.includes('metadata/previewFormEdit'), false);
+  assert.equal(await readFile(h.path, 'utf8'), initial);
+});
+
+test('attribute rename is refused without the backend node capability', async t => {
+  const h = await harness(t);
+  await h.send('renameAttribute', { operations: [renameOperation] });
+  assert.equal(h.applied, 0);
+  assert.equal(h.calls.includes('metadata/previewFormEdit'), false);
+  assert.equal(await readFile(h.path, 'utf8'), initial);
+});
+
+test('unchanged attribute name does not open a preview or publish a plan', async t => {
+  const h = await harness(t, { rename: true });
+  await h.send('renameAttribute', { operations: [{ ...renameOperation, name: '  Initial  ' }] });
+  assert.equal(h.calls.includes('metadata/previewFormEdit'), false);
+  assert.equal(h.applied, 0);
+  assert.equal(h.responses.at(-1).message, undefined);
+});
+
+test('history replay keeps the committing state through the backend write and clears it after failure', async t => {
+  let h;
+  const options = { replaying: async () => {
+    assert.equal(h.editor.status.saving, true);
+    assert.equal(h.editor.status.undo, false);
+    assert.equal(h.editor.status.redo, false);
+  } };
+  h = await harness(t, options);
+  await h.change('Title', 'Changed');
+  await h.send('undo');
+  assert.equal(h.editor.status.saving, false);
+  assert.equal(h.editor.status.redo, true);
+  options.replaying = async () => { throw new Error('Backend failure'); };
+  await h.send('redo');
+  assert.equal(h.editor.status.saving, false);
+  assert.equal(await readFile(h.path, 'utf8'), initial);
+  assert.equal(h.editor.status.redo, true);
 });

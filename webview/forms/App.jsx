@@ -1,3 +1,4 @@
+import { openStructuralMenu } from './structural-menu.mjs';
 import { Show, createSignal, createMemo, createEffect, onSettled, untrack } from 'solid-js';
 import { PreviewSurface } from './PreviewSurface.jsx';
 import { Splitter } from './Splitter.jsx';
@@ -5,7 +6,8 @@ import { FormEditor } from './FormEditor.jsx';
 import { Inspector } from './Inspector.jsx';
 import { inspectorLayout } from './inspector-layout.mjs';
 import { indexInspector } from './inspector-model.mjs';
-import { createFormDrag } from './form-drag.mjs';
+import { elementTarget } from './editor-model.mjs';
+import { createFormDrag, formAddPlacement } from './form-drag.mjs';
 import { FormMenu, createFormMenu } from './FormMenu.jsx';
 import { FormToolbar, PreviewToolbar } from './FormToolbar.jsx';
 
@@ -18,10 +20,28 @@ export function App(props) {
     const model = state.model, locale = state.locale;
     return untrack(() => indexInspector(model, locale, state.strings));
   });
+  c.structureMenu = (event) => {
+    const clicked = event.type === 'contextmenu' && event.target.closest?.('[data-element], [data-form-drop-root]');
+    const element = clicked || event.currentTarget.querySelector(`[data-element="${CSS.escape(state.selected ?? '')}"]`)
+      || event.currentTarget.querySelector('[data-form-drop-root]');
+    const row = element && index().nodes.get(element.dataset.element ?? element.dataset.formDropRoot);
+    if (!row) return;
+    event.preventDefault(); event.stopPropagation();
+    openStructuralMenu(c, index(), row, element, clicked ? { x: event.clientX, y: event.clientY } : undefined);
+  };
   const drag = c.drag = createFormDrag(c, index);
   createEffect(() => [state.revision, state.formSessionId, state.model, state.detached, c.writable(), c.edit()],
     drag.clear, { defer: true });
   c.menu = createFormMenu();
+  c.registerClipboard(action => {
+    const targets = c.selectedNodes(true).map(node=>elementTarget(node,state.model.root)).filter(target=>target?.kind==='element');
+    if (!c.writable() || c.edit()) return false;
+    const row = index().nodes.get(state.selected);
+    const place = row && formAddPlacement(index().nodes,state.model.root,state.formLayout,row);
+    if (action==='paste' ? !place : !targets.length) return false;
+    c.post({type:'formClipboard',action,...(action==='paste'?{parent:place.parent,before:place.before}:{targets})});
+    return true;
+  });
   const [size, setSize] = createSignal({ width: 0, height: 0, toolbar: 34, status: 23 });
   const inspectors = createMemo(() => inspectorLayout(size(), state.ui, state.role === 'main' && state.detached));
   createEffect(c.previewReveal, request => {

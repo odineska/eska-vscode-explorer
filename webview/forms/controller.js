@@ -8,7 +8,7 @@ import { defaultInspectorUi, parseInspectorState } from '../../src/form-preview/
 export function controller(api) {
   const saved = api.getState(), navigation = parsePreviewNavigation(saved?.ui) ?? {pages:{},collapsed:{}};
   const [presentation, set] = createStore({ role: 'main', phase: 'loading', sequence: 0, modelSequence: 0, locale: 'en-US', culture: 'en-US', os: 'linux', strings: {}, revision: null, formSessionId: null, detached: false, handlerNavigation: false, handlerAuthoring: false, referenceData: false,
-    notice: '', restore: null, selected: '', copiedType: false, authoring: false, formLayout: null, draftStatus: null, propertySearch: false, propertyMatches: null,
+    notice: '', restore: null, selectedKeys: [], selected: '', copiedType: false, authoring: false, formAttributeRename: false, formLayout: null, draftStatus: null, propertySearch: false, propertyMatches: null,
     ui: { ...defaultInspectorUi(), ...parseInspectorState(saved)?.ui, ...navigation } });
   const [model, setModel] = createSignal(null);
   const [schema, setSchema] = createSignal({ editSchema: null, palette: null });
@@ -107,7 +107,21 @@ export function controller(api) {
     try { await draftAction(action); }
     finally { setReplaying(false); }
   }
+  let titleEditor, apiClipboard;
+  function registerClipboard(action) { apiClipboard = action; }
+  function registerTitleEditor(action) {
+    titleEditor = action;
+    return () => { if (titleEditor === action) titleEditor = undefined; };
+  }
   function historyKey(event) {
+    if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing
+      && !event.target?.closest?.('input:not([readonly]), textarea:not([readonly]), select, [contenteditable="true"], dialog')
+      && event.target?.closest?.('.form-tree, .form-preview-surface')
+      && writable() && !edit() && titleEditor?.()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing) return;
     if (event.code === 'KeyS' && dirty()) {
       event.preventDefault();
@@ -116,6 +130,11 @@ export function controller(api) {
       return;
     }
     if (event.target?.closest?.('input, textarea, select, [contenteditable="true"], dialog')) return;
+    if (state.formClipboard && ['KeyC','KeyX','KeyV'].includes(event.code) && event.target?.closest?.('.form-tree, .form-preview-surface')) {
+      const action = {KeyC:'copy',KeyX:'cut',KeyV:'paste'}[event.code];
+      if (apiClipboard?.(action)) { event.preventDefault(); event.stopPropagation(); }
+      return;
+    }
     const action = event.code === 'KeyZ' ? (event.shiftKey ? 'redo' : 'undo')
       : event.code === 'KeyY' ? 'redo' : undefined;
     if (action && (history()[action] || fieldPending())) {
@@ -164,6 +183,7 @@ export function controller(api) {
   function selectIdentity(identity, explicit = false) {
     set(draft => {
       draft.selected = key({ identity });
+      draft.selectedKeys = [draft.selected];
       if (explicit) draft.ui.inspectedData = '';
     });
     setSelection(identity);
@@ -239,6 +259,7 @@ export function controller(api) {
       if (value.type === 'selection') {
         if (value.identity) {
           selectIdentity(value.identity, value.external === true);
+          if (Array.isArray(value.identities)) set(draft => { draft.selectedKeys = value.identities.map(identity => key({identity})); });
           let result;
           if (value.external === true) {
             const selected = key({ identity: value.identity });
@@ -277,7 +298,7 @@ export function controller(api) {
       set(draft => {
         if (inspector) Object.assign(draft.ui, inspector.ui);
         if (['vscode', 'light', 'dark'].includes(value.previewTheme)) draft.ui.previewTheme = value.previewTheme;
-        for (const field of ['profile', 'compatibilityMode', 'interfaceCompatibilityMode', 'role', 'phase', 'sequence', 'locale', 'culture', 'os', 'strings', 'detached', 'handlerNavigation', 'handlerAuthoring', 'referenceData', 'authoring', 'formLayout', 'draftStatus', 'propertySearch', 'notice', 'restore', 'title']) {
+        for (const field of ['profile', 'compatibilityMode', 'interfaceCompatibilityMode', 'role', 'phase', 'sequence', 'locale', 'culture', 'os', 'strings', 'detached', 'handlerNavigation', 'handlerAuthoring', 'referenceData', 'authoring', 'formAttributeRename', 'formLayoutEdit', 'formClipboard', 'formLayout', 'draftStatus', 'propertySearch', 'notice', 'restore', 'title']) {
           if (value[field] !== undefined) draft[field] = value[field];
         }
         if (model) {
@@ -296,6 +317,7 @@ export function controller(api) {
         }
       });
       if (value.selection) setSelection(value.selection);
+      if (Array.isArray(value.identities)) set(draft => { draft.selectedKeys = value.identities.map(identity => key({identity})); });
       if (reveal) setTreeReveal(reveal);
       persist();
     } finally {
@@ -314,18 +336,49 @@ export function controller(api) {
     draft.ui.inspectedData = '';
     return { changed };
   }
-  function select(node, reveal = false) {
-    selectIdentity(node.identity, true);
+  function select(node, reveal = false, event, ordered) {
+    const previous = [...state.selectedKeys], anchor = state.selected;
+    if (event?.shiftKey && !ordered) {
+      const visible = event.target?.closest?.('.form-preview-surface')?.querySelectorAll('[data-element]');
+      if (visible) ordered = [...visible].filter(element=>element.getClientRects().length).map(element=>({key:element.dataset.element})).filter((item,index,items)=>items.findIndex(other=>other.key===item.key)===index);
+    }
+    let primary = node;
+    if ((event?.ctrlKey || event?.metaKey) && previous.includes(node.key) && previous.length > 1)
+      primary = selectedNodes().find(candidate => candidate.key !== node.key) ?? node;
+    selectIdentity(primary.identity, true);
+    if (event?.shiftKey && ordered) {
+      const keys = ordered.map(item => item.key), first = keys.indexOf(anchor), last = keys.indexOf(node.key);
+      if (first >= 0 && last >= 0) set(draft => { draft.selectedKeys = keys.slice(Math.min(first,last), Math.max(first,last)+1); });
+    } else if (event?.ctrlKey || event?.metaKey) {
+      const keys = previous.includes(node.key) ? previous.filter(value => value !== node.key) : [...previous, node.key];
+      set(draft => { draft.selectedKeys = keys.length ? keys : [node.key]; });
+    }
     let result;
     if (reveal) {
-      const selected = key(node);
+      const selected = key(primary);
       set(draft => { result = revealInInspector(draft, selected); });
       if (result) setTreeReveal(selected);
     }
-    post({ type: 'select', identity: node.identity });
+    flush();
+    post({ type: 'select', identity: primary.identity, ...(state.selectedKeys.length > 1 ? {identities: selectedNodes().map(node => node.identity)} : {}) });
     persist(result?.changed);
     flush();
   }
+  function selectedNodes(layoutOnly = false) {
+    const result = [], keys = new Set(state.selectedKeys.length ? state.selectedKeys : [state.selected]);
+    function visit(node, layoutChild) {
+      if (!node) return;
+      if (keys.has(node.key) && (!layoutOnly || layoutChild)) {
+        result.push(node);
+        if (layoutOnly) return;
+      }
+      for (const child of node.children ?? []) visit(child, true);
+      if (!layoutOnly) for (const auxiliary of node.auxiliary ?? []) visit(auxiliary, false);
+    }
+    visit(state.model?.root, false);
+    return result;
+  }
+  const isSelected = node => state.selectedKeys.length ? state.selectedKeys.includes(node.key) : state.selected === node.key;
   const showOnForm = node => {
     select(node);
     post({ type: 'showOnForm', identity: node.identity });
@@ -343,8 +396,8 @@ export function controller(api) {
     flush();
   };
   post({ type: 'ready', ...(Object.keys(navigation.pages).length||Object.keys(navigation.collapsed).length?{previewNavigation:navigation}:{}) });
-  return { state, selection, select, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
-    history, replaying, replayForm, historyKey, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
+  return { state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
+    history, replaying, replayForm, historyKey, registerTitleEditor, registerClipboard, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
     fieldPending, scheduleField, flushField, discardField, nextFieldId: () => fieldPrefix + ++fieldId,
     dispose: () => {
       window.removeEventListener('message', receive);

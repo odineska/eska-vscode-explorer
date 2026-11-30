@@ -275,3 +275,52 @@ test('handler creation waits for automatic form writes and only binds after succ
   }
   c.dispose();
 });
+
+test('F2 edits the selected title only from the structure or preview without stealing input keys', async () => {
+  const bundle = await build({ entryPoints: [fileURLToPath(new URL('../webview/forms/controller.js', import.meta.url))],
+    bundle: true, write: false, platform: 'browser', format: 'cjs', conditions: ['browser', 'production'], define: { 'process.env.NODE_ENV': '"production"' } });
+  const listeners = new Map(), module = { exports: {} };
+  const context = createContext({ module, exports: module.exports, console, queueMicrotask,
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    window: { addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: name => listeners.delete(name) } });
+  runInContext(bundle.outputFiles[0].text, context);
+  const c = module.exports.controller({ getState: () => undefined, setState: () => {}, postMessage: () => {} });
+  listeners.get('message')({ data: runInContext('({type:"state",sequence:1,authoring:true})', context) });
+  let calls = 0, prevented = 0;
+  const unregister = c.registerTitleEditor(() => { calls++; return true; });
+  const key = (scope, input = false, extra = {}) => ({ key: 'F2', target: { closest: selector => selector.startsWith('input:') ? input : scope },
+    preventDefault: () => prevented++, stopPropagation: () => {}, ...extra });
+  c.historyKey(key(true));
+  assert.equal(calls, 1); assert.equal(prevented, 1);
+  c.historyKey(key(false)); c.historyKey(key(true, true)); c.historyKey(key(true, false, { ctrlKey: true }));
+  assert.equal(calls, 1);
+  unregister(); c.historyKey(key(true)); assert.equal(prevented, 1);
+  c.registerTitleEditor(() => false); c.historyKey(key(true)); assert.equal(prevented, 1);
+  c.dispose();
+});
+
+
+test('form selection toggles with Ctrl and selects ranges with Shift across the shared controller', async () => {
+  const bundle = await build({entryPoints:[fileURLToPath(new URL('../webview/forms/controller.js',import.meta.url))],bundle:true,write:false,platform:'browser',format:'cjs',conditions:['browser','production']});
+  const listeners=new Map(), messages=[], module={exports:{}};
+  const context=createContext({module,exports:module.exports,console,queueMicrotask,requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{},window:{addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)}});
+  runInContext(bundle.outputFiles[0].text,context);
+  const c=module.exports.controller({getState:()=>undefined,setState:()=>{},postMessage:value=>messages.push(structuredClone(value))});
+  const identity=id=>({source:'own',part:'current',key:{kind:'xml',value:String(id)}});
+  const node=id=>({identity:identity(id),properties:[],children:[],auxiliary:[]});
+  const model={root:{...node(0),children:[node(1),node(2),node(3)]}};
+  listeners.get('message')({data:runInContext(`(${JSON.stringify({type:'state',sequence:1,model})})`,context)});
+  const nodes=c.state.model.root.children;
+  c.select(nodes[0]); c.select(nodes[2],false,{ctrlKey:true});
+  assert.equal(c.selectedNodes().length,2);
+  assert.deepEqual(messages.at(-1).identities,[identity(1),identity(3)]);
+  c.select(nodes[0],false,{shiftKey:true},nodes);
+  assert.equal(c.selectedNodes().length,3);
+  listeners.get('message')({data:runInContext(`(${JSON.stringify({type:'selection',identity:identity(2),identities:[identity(1),identity(2)]})})`,context)});
+  assert.equal(c.selectedNodes().length,2);
+  c.select(nodes[1], false, { ctrlKey: true });
+  assert.equal(c.selectedNodes().length, 1);
+  assert.deepEqual(messages.at(-1).identity, identity(1));
+  assert.equal(messages.at(-1).identities, undefined);
+  c.dispose();
+});

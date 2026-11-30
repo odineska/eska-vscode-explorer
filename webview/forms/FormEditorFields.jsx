@@ -67,6 +67,13 @@ export function declaredFormProperty(node, field) {
   return candidates.length > 1 ? { writable: false, property: candidates[0].property } : candidates[0];
 }
 
+export function mixedFormProperty(nodes, field) {
+  return new Set(nodes.map(node => {
+    const property = declaredFormProperty(node, field)?.property;
+    return JSON.stringify(property && [property.value, property.qualifiers]);
+  })).size > 1;
+}
+
 export function canEditFormProperty(node, field, current) {
   if (!['event', 'property', 'qualifier'].includes(field.source) || current?.writable === false) return false;
   if (field.name === 'ConditionalAppearance') return false;
@@ -159,7 +166,7 @@ export function InlineFormProperty(props) {
   const label = () => formPropertyLabel(field, props);
   const key = Symbol(field.id);
   let session, ticket = 0, sent = 0, focused = false, element;
-  function send(value, version, group, target, qualifiers) {
+  function send(value, version, group, target, qualifiers, targets) {
     let operation;
     if (field.source === 'event')
       operation = { kind: 'setEvent', target, event: field.name, handler: scalar(value).trim() || null };
@@ -167,7 +174,7 @@ export function InlineFormProperty(props) {
       operation = { kind: 'removeProperty', target, key: { namespace: FORM_NS, name: field.name } };
     else
       operation = { kind: 'setProperty', target, property: property(field.name, value, qualifiers) };
-    void c.change([operation], group).then(result => {
+    void c.change(targets?.length ? targets.map(target=>({...operation,target})) : [operation], group).then(result => {
       if (version !== ticket) return;
       sent = version;
       setError(result.message ?? '');
@@ -185,8 +192,8 @@ export function InlineFormProperty(props) {
     setError('');
     setLocal({ value, qualifiers: annotations });
     const delay = field.editor === 'boolean' || field.editor === 'enum' ? 0 : 150;
-    const target = props.node.target;
-    c.scheduleField(key, () => send(value, version, group, target, annotations), delay);
+    const target = props.node.target, targets = props.targets?.map(target=>({...target}));
+    c.scheduleField(key, () => send(value, version, group, target, annotations, targets), delay);
   }
   function invalid() {
     ticket++;
@@ -211,7 +218,7 @@ export function InlineFormProperty(props) {
         <ValueEditor {...props} field={field} label={label()} value={value()} qualifiers={qualifiers()} change={update} invalid={invalid}/>
       </details>
     </Show>
-    <Show when={current() && !composite()}><button type="button" class="form-icon-button form-inline-reset"
+    <Show when={(props.hasOverrides ?? !!current()) && !composite()}><button type="button" class="form-icon-button form-inline-reset"
       title={s.editReset} aria-label={s.editReset} onClick={() => update(undefined)}>↺</button></Show>
     <Show when={error()}><small role="alert" class="form-inline-error">{s[error()]}</small></Show>
   </div>;

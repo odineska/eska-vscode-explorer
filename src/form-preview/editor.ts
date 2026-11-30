@@ -2,11 +2,12 @@ import * as vscode from "vscode";
 import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ExplorerError, isRecord, isWirePath } from "../protocol.js";
 import { configuredReadOnlyResource } from "../editor-policy.js";
 import { hasDirtySource, existingSource, resolveSourcePath, sourceKey } from "../source.js";
 import type { MetadataTree, TreeEntry } from "../tree.js";
+import { formEditorStrings } from "./editor-strings.js";
 import type { FormSnapshot } from "./protocol.js";
 
 type RecordValue = Record<string, unknown>;
@@ -95,7 +96,8 @@ export class FormEditor {
     private readonly uri: (path: string) => Promise<vscode.Uri>,
     private readonly changed: (render: boolean, selected?: AssignedTarget) => void,
     stored: unknown,
-    private readonly persist: (value: Recovery | undefined) => Thenable<void>) {
+    private readonly persist: (value: Recovery | undefined) => Thenable<void>,
+    private readonly strings: () => Record<string, string> = () => formEditorStrings(vscode.env.language.startsWith("ru"))) {
     this.recovery = recovery(stored);
   }
 
@@ -206,11 +208,13 @@ export class FormEditor {
           this.notice = "";
           this.base = undefined;
           this.changed(true);
-        } else if (action === "save") await this.save();
+        } else if (action === "renameAttribute") await this.renameAttribute(operations(value.operations));
+        else if (action === "save") await this.save();
         else if (action === "undo" || action === "redo") await this.replay(action);
-        else if (action === "change" || action === "placeAttribute") {
+        else if (action === "change" || action === "insertElement") {
           const items = operations(value.operations);
-          if (action === "placeAttribute") this.allocateName(items);
+          if (items.some(item => item.kind === "renameAttribute")) throw new ExplorerError("protocolInvalid");
+          if (action === "insertElement") this.allocateName(items);
           if (items.length) {
             selected = await this.change(items, value.merge);
             await this.save();
@@ -224,6 +228,70 @@ export class FormEditor {
         respond({ type: "formDraftResult", id, message: this.message(error), references });
       }
     });
+  }
+
+  async clipboardSnapshot(targets?: readonly RecordValue[]): Promise<{ snapshot: string; fragment?: unknown }> {
+    const base = this.writable();
+    if (this.dirty) throw new ExplorerError("sourceChanged");
+    await this.checkBase(base);
+    if (!targets) return { snapshot: base.snapshot };
+    const { tree, entry } = base.context;
+    const fragment = await tree.request(entry.project, "metadata/formClipboard", { form: base.form, snapshot: base.snapshot, targets });
+    await this.checkBase(base);
+    return { snapshot: base.snapshot, fragment };
+  }
+
+  applyClipboard(operation: RecordValue, sourceSnapshot?: string, confirm?: () => Promise<boolean>): Promise<string | undefined> {
+    let applied: string | undefined;
+    return this.enqueue(async () => {
+      const base = this.writable();
+      if (this.dirty || sourceSnapshot && sourceSnapshot !== base.snapshot) throw new ExplorerError("sourceChanged");
+      if (confirm) {
+        const steps = [{ operations: [operation] }];
+        const plan = await this.prepare(base, steps);
+        if (!await confirm()) return;
+        await this.checkBase(base, plan.inputs);
+        await this.install(base, steps, steps.length, plan);
+      } else {
+        await this.change([operation], undefined);
+      }
+      await this.save();
+      applied = this.base?.snapshot;
+    }).then(() => applied);
+  }
+
+  private async renameAttribute(items: RecordValue[]): Promise<void> {
+    const base = this.writable(), operation = items[0];
+    const selected = target(operation?.target);
+    if (items.length !== 1 || operation?.kind !== "renameAttribute" || selected?.kind !== "attribute"
+      || typeof operation.name !== "string" || !Array.isArray(base.schema.nodes)
+      || !base.schema.nodes.some(node => isRecord(node) && isRecord(node.target) && node.target.kind === "attribute" && node.target.name === selected.name && node.renameAttribute === true))
+      throw new ExplorerError("protocolInvalid");
+    if (operation.name.trim() === selected.name) return;
+    const steps = [...this.steps.slice(0, this.cursor), { operations: items }];
+    const plan = await this.prepare(base, steps);
+    const before = await this.checkBase(base, plan.inputs);
+    const strings = this.strings();
+    const scheme = "eska-form-rename-" + randomUUID();
+    const left = vscode.Uri.from({ scheme, path: "/before.xml" }), right = vscode.Uri.from({ scheme, path: "/after.xml" });
+    const provider = vscode.workspace.registerTextDocumentContentProvider(scheme, {
+      provideTextDocumentContent: uri => uri.path === left.path ? before.toString("utf8") : plan.text,
+    });
+    try {
+      await vscode.commands.executeCommand("vscode.diff", left, right, `${selected.name} → ${operation.name}`, { preview: true });
+      const apply = strings.editRenameApply!;
+      const answer = await vscode.window.showInformationMessage(strings.editRenameConfirm!.replace("{0}", selected.name).replace("{1}", operation.name), apply, strings.editCancel!);
+      if (answer !== apply) return;
+      await this.checkBase(base, plan.inputs);
+      await this.install(base, steps, steps.length, plan, { kind: "attribute", name: operation.name });
+      await this.save();
+    } finally {
+      const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(tab => tab.input instanceof vscode.TabInputTextDiff
+        && tab.input.original.toString() === left.toString() && tab.input.modified.toString() === right.toString());
+      try { if (tabs.length) await vscode.window.tabGroups.close(tabs, true); }
+      catch { /* A tab close failure does not change the publication result. */ }
+      finally { provider.dispose(); }
+    }
   }
 
   private reset(): void {
@@ -327,7 +395,7 @@ export class FormEditor {
     if (plan.prepared.expectedOutputSnapshot === (this.plan?.prepared.expectedOutputSnapshot ?? base.snapshot)) return;
     const count = items.length;
     // IDs returned by the planner follow the order of the operations which allocate them.
-    const allocates = items.filter(item => item.kind === "addElement" || item.kind === "copyElement" || item.kind === "addDefinition").length;
+    const allocates = items.filter(item => item.kind === "addElement" || item.kind === "copyElement" || item.kind === "addDefinition" || item.kind === "groupElements").length;
     const selected = allocates ? plan.targets.at(-allocates) : count === 1 && items[0]?.kind === "moveElement" ? target(items[0].target) : undefined;
     await this.install(base, steps, steps.length, plan, selected);
     return selected;
@@ -378,18 +446,24 @@ export class FormEditor {
     if (!this.history[action]) return;
     const { tree, entry, path } = base.context;
     await this.checkBase(base, [join(dirname(path), "Form", "Module.bsl")]);
-    const result = await tree.request(entry.project, "metadata/replayFormEdit", { form: base.form, snapshot: base.snapshot, undo: action === "undo" });
-    if (result.schemaVersion !== 1 || result.form !== base.form || result.changed !== true || !hash(result.snapshot))
-      throw new ExplorerError("protocolInvalid");
-    this.base = { ...base, snapshot: result.snapshot };
-    this.history = { undo: false, redo: false };
-    try { await this.loadBase(base.context); }
-    catch {
-      this.conflict = true;
-      throw new ExplorerError("requestFailed", "form_committed_refresh_required");
+    this.saving = true;
+    this.changed(false);
+    try {
+      const result = await tree.request(entry.project, "metadata/replayFormEdit", { form: base.form, snapshot: base.snapshot, undo: action === "undo" });
+      if (result.schemaVersion !== 1 || result.form !== base.form || result.changed !== true || !hash(result.snapshot))
+        throw new ExplorerError("protocolInvalid");
+      this.base = { ...base, snapshot: result.snapshot };
+      this.history = { undo: false, redo: false };
+      try { await this.loadBase(base.context); }
+      catch {
+        this.conflict = true;
+        throw new ExplorerError("requestFailed", "form_committed_refresh_required");
+      }
+      this.notice = action === "undo" ? "editUndone" : "editRedone";
+    } finally {
+      this.saving = false;
+      this.changed(true);
     }
-    this.notice = action === "undo" ? "editUndone" : "editRedone";
-    this.changed(true);
   }
 
   private fail(error: unknown, checkOnly: boolean): void {
@@ -410,6 +484,7 @@ export class FormEditor {
         case "form_references": return "editReferences";
         case "form_invalid_xml": return "editInvalidXml";
         case "form_invalid":
+          if (error.details?.reason === "unsupported_attribute_rename") return "editRenameUnsupported";
           if (error.details?.reason === "used_standard_commands") return "editCommandInUse";
           if (error.details?.field === "form") return "editUnavailable";
           return error.details?.field === "conditionalAppearance" ? "editInvalidRule" : "editInvalid";

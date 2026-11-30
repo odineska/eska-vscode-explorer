@@ -5,9 +5,34 @@ import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
 import { build } from 'esbuild';
+import { commonFormCatalogue } from '../webview/forms/editor-model.mjs';
+import { formPaletteInsertion } from '../webview/forms/form-drag.mjs';
 
 const require = createRequire(import.meta.url);
-const bundle = build({ entryPoints: [fileURLToPath(new URL('../src/form-preview/service.ts', import.meta.url))],
+
+test('palette insertion uses the actual sibling anchor and respects the form layout and source', () => {
+  const element = (id, kind, children = [], source = 'form') => ({
+    key: String(id), kind, children, identity: { source, key: id === 'root' ? { kind: 'root' } : { kind: 'xml', value: String(id) } },
+  });
+  const group = element(3, 'Pages'), field = element(2, 'InputField');
+  const foreign = element(4, 'UsualGroup', [], 'extension');
+  const root = element('root', 'Form', [field, group, foreign]);
+  const rows = new Map([
+    ['root', { key: 'root', node: root, label: 'Form' }],
+    ...root.children.map(node => [node.key, { key: node.key, parent: 'root', node, label: node.kind }]),
+  ]);
+  const catalogue = { Form: ['InputField', 'Pages'], Pages: ['Page'], UsualGroup: ['InputField'] };
+  const place = (kind, key, position) => formPaletteInsertion(rows, root, catalogue, kind, rows.get(key), position);
+  assert.deepEqual(place('InputField', '2', 'after'), { label: 'Form', operation: {
+    kind: 'addElement', parent: { kind: 'root' }, before: 3,
+    element: { kind: 'InputField', name: 'InputField', properties: [], children: [], auxiliary: [] },
+  } });
+  assert.deepEqual(place('Page', '3', 'inside')?.operation.parent, { kind: 'element', id: 3 });
+  assert.equal(place('InputField', '3', 'inside'), undefined, 'a page container only accepts pages');
+  assert.equal(place('InputField', '4', 'inside'), undefined, 'an element of another source is not writable');
+  assert.equal(place('Pages', '3', 'after'), undefined, 'a foreign sibling cannot be a local insert anchor');
+});
+const bundle = build({ stdin: { contents: "export { FormPreviewService } from './src/form-preview/service.ts'; export { ExplorerError } from './src/protocol.ts';", resolveDir: fileURLToPath(new URL('../', import.meta.url)) },
   bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] });
 
 async function fixture(storage = new Map()) {
@@ -28,7 +53,7 @@ async function fixture(storage = new Map()) {
     tree: () => tree, locale: () => 'en-US',
     context: { workspaceState: { get: key => storage.get(key), update: async (key, value) => { storage.set(key, value); } } },
   });
-  return { api, service, view, frames, requests, tree };
+  return { api, service, view, frames, requests, tree, ExplorerError: module.exports.ExplorerError };
 }
 
 test('detached preview receives editing availability and layout without the inspector schema', async () => {
@@ -127,7 +152,7 @@ test('detached preview moves use the shared editor and retain its access restric
   };
   for (const patch of [{ operations: [] }, { operations: [null] }, { operations: [move, move] },
     { operations: [{ kind: 'removeElement', target: move.target }] }, { merge: 'property-key' },
-    { action: 'placeAttribute' }, { action: 'discard' }]) await rejects({ ...request, ...patch });
+    { action: 'insertElement' }, { action: 'discard' }]) await rejects({ ...request, ...patch });
   view.handlerEditing = true;
   await rejects(request);
   view.handlerEditing = false;
@@ -140,5 +165,50 @@ test('detached preview moves use the shared editor and retain its access restric
   for (const action of ['undo', 'redo', 'save']) {
     await service.receive(view, preview, { type: 'formDraft', action, id: 2 });
     assert.equal(requests.at(-1).action, action);
+  }
+});
+
+
+test('group catalogue intersects property identifiers and editors once per kind', () => {
+  const catalog = [{ id: 'Title', editor: 'localized' }, { id: 'Visible', editor: 'boolean' }];
+  let reads = 0;
+  const schema = { elementKinds: [
+    { kind: 'InputField', get catalog() { reads++; return catalog; } },
+    { kind: 'Button', catalog: [{ id: 'Title', editor: 'text' }, { id: 'Visible', editor: 'boolean' }] },
+  ], definitionKinds: [{ kind: 'InputField', catalog: [{ id: 'Visible', editor: 'text' }] }] };
+  const node = (kind, target = 'element') => ({ kind, target: { kind: target } });
+  const fields = commonFormCatalogue(schema, [...Array.from({ length: 1000 }, () => node('InputField')), node('Button')]);
+  assert.deepEqual([...fields], [JSON.stringify(['Visible', 'boolean'])]);
+  assert.equal(reads, 1, 'many selected elements of one kind share a catalogue lookup');
+  assert.equal(commonFormCatalogue(schema, [node('InputField'), node('InputField', 'attribute')]).size, 0);
+  assert.equal(commonFormCatalogue(schema, [node('InputField'), node('Unknown')]).size, 0);
+  assert.equal(commonFormCatalogue(schema, []).size, 0);
+});
+
+test('an obsolete preview request during save is deferred without invalidating the committed editor', async () => {
+  for (const [saving, domain, deferred] of [[true, 'stale_generation', true], [false, 'stale_generation', false], [true, 'property_conflict', false]]) {
+    const { service, view, tree, ExplorerError } = await fixture();
+    view.editor.status.saving = saving;
+    view.snapshot = {};
+    view.generation = view.entry.project.info.generation = '1';
+    view.entry.project.info.projectId = 'project';
+    view.entry.node = { id: { kind: 'object', objectId: 'form' } };
+    tree.projects = [view.entry.project];
+    tree.session = { sessionId: 'session' };
+    tree.synchronizeInputs = async () => {};
+    view.activityKey = JSON.stringify(tree.projects.map(project => [project.key, true]));
+    // The test only reaches prepare; no backend form allocation is replayed.
+    view.client = {};
+    service.connection.state.formPreview = {};
+    const failure = new ExplorerError('requestFailed', domain);
+    service.connection.request = async () => { throw failure; };
+    let scheduled = 0, failed = 0;
+    service.schedule = target => { assert.equal(target, view); scheduled++; };
+    service.failure = (target, error) => { assert.equal(target, view); assert.equal(error, failure); failed++; };
+    service.publish = () => {};
+    await service.refresh(view);
+    assert.equal(scheduled, Number(deferred));
+    assert.equal(failed, Number(!deferred));
+    assert.equal(view.phase, 'ready');
   }
 });

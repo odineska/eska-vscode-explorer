@@ -1,10 +1,13 @@
+import { openStructuralMenu } from './structural-menu.mjs';
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import { automaticCommands, text } from './model.mjs';
 import { canExpandData, dataRowExpanded, dataRows, definitionSections, treeRows } from './inspector-model.mjs';
 import { InspectorIcon, InspectorIconButton, dataGlyph, nodeGlyph } from './InspectorIcon.jsx';
 import { Splitter } from './Splitter.jsx';
-import { dataTarget, elementTarget } from './editor-model.mjs';
-import { formAddPlacement, formSiblingMove } from './form-drag.mjs';
+import { dataTarget, elementTarget, formEditIndex, targetKey } from './editor-model.mjs';
+import { formAddPlacement, formSiblingMove, formSiblingSelection } from './form-drag.mjs';
+import { Relationships } from './Relationships.jsx';
+import { ElementPalette } from './ElementPalette.jsx';
 
 const treeHeight = 24, dataHeight = 24;
 const noRows = [];
@@ -68,13 +71,15 @@ export function InspectorTabs(props) {
 export function StructurePane(props) {
   const c = props.controller, state = c.state;
   const tree = () => state.ui.treeTab === 'elements';
+  const [paletteOpen, setPaletteOpen] = createSignal(false);
+  let paletteToggle;
   const rows = createMemo(() => tree() ? treeRows(props.index, state.ui.folded, props.terms) : noRows);
   const virtual = virtualRows(rows, treeHeight, 180);
   const selected = createMemo(() => props.index.nodes.get(state.selected));
   const positions = createMemo(() => new Map(rows().map((row, index) => [row.key, index])));
   const related = row => props.activeData && (props.activeData.section === 'attributes' && props.activeData.path === row.binding
     || props.activeData.section === 'commands' && props.activeData.name === row.command);
-  const isSelected = row => !props.activeData && state.selected === row.key;
+  const isSelected = row => !props.activeData && c.isSelected(row.node);
   const fold = row => {
     if (!row.children.length || props.terms.length) return;
     c.ui('folded', { ...state.ui.folded, [row.key]: !state.ui.folded[row.key] });
@@ -89,28 +94,13 @@ export function StructurePane(props) {
   const addition = row => formAddPlacement(props.index.nodes, state.model.root, state.formLayout, row);
   const movement = (row, delta) => formSiblingMove(props.index.nodes, state.model.root, state.formLayout, row, delta);
   const move = (row, delta) => {
-    const placement = movement(row, delta);
+    const nodes = c.isSelected(row.node) ? c.selectedNodes(true) : [];
+    const placement = nodes.length > 1 && state.formLayoutEdit
+      ? formSiblingSelection(props.index.nodes, state.model.root, state.formLayout, nodes, delta)
+      : movement(row, delta);
     if (placement) void c.change([{ kind: 'moveElement', ...placement }]);
   };
-  function contextMenu(row, anchor, point) {
-    const target = elementTarget(row.node, state.model.root);
-    if (!target) return;
-    c.select(row.node);
-    const s = state.strings;
-    const place = addition(row), movable = c.drag.movable(row.key);
-    const actions = [];
-    if (c.writable() && place) actions.push({
-      id: 'addElement', label: place.inside ? s.editAddInside : s.editAdd, icon: 'add',
-      run: () => c.openEditor('addElement', target, undefined, place),
-    });
-    if (movable) actions.push(
-      { id: 'copy', label: s.editCopy, icon: 'copy', run: () => c.openEditor('copy', target) },
-      { id: 'move', label: s.editMove, icon: 'move', run: () => c.openEditor('move', target) },
-      { id: 'remove', label: s.editRemove, icon: 'remove', run: () => c.openEditor('remove', target) },
-    );
-    actions.push({ id: 'locate', label: s.source, icon: 'xml', run: () => locate(row) });
-    c.menu.open({ anchor, ...point, label: row.label, actions });
-  }
+  const contextMenu = (row, anchor, point) => openStructuralMenu(c, props.index, row, anchor, point);
   function keyboard(event) {
     const list = rows();
     const index = positions().get(state.selected) ?? -1, row = list[index];
@@ -124,7 +114,7 @@ export function StructurePane(props) {
       move(row, event.key === 'ArrowUp' ? -1 : 1);
       return;
     }
-    if (hasModifier(event) || event.target.closest('button')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest('button')) return;
     let next;
     switch (event.key) {
       case 'ArrowDown': next = list[Math.min(list.length - 1, index + 1)]; break;
@@ -145,7 +135,7 @@ export function StructurePane(props) {
       case 'F12': if (row) locate(row); break;
       default: return;
     }
-    if (next) { c.select(next.node); virtual.reveal(list.indexOf(next)); }
+    if (next) { c.select(next.node, false, event, list); virtual.reveal(list.indexOf(next)); }
     event.preventDefault();
   }
   createEffect(c.treeReveal, key => {
@@ -160,14 +150,22 @@ export function StructurePane(props) {
   return <section class="form-pane form-pane--structure" hidden={props.hidden} aria-label={state.strings.structure}>
     <header class="form-pane-heading"><h2>{state.strings.structure}</h2><div class="form-pane-tools">
       <Show when={tree()}>
+        <Show when={state.authoring && state.formLayout}>
+          <button type="button" class="form-palette-toggle" ref={paletteToggle} data-edit-action="elementPalette"
+            aria-expanded={String(paletteOpen())} aria-controls={paletteOpen() ? 'form-element-palette' : undefined}
+            onClick={() => setPaletteOpen(value => !value)}>{state.strings.elementPalette}</button>
+        </Show>
         <InspectorIconButton icon="expand" label={state.strings.expandAll} disabled={!!props.terms.length} onClick={() => all(false)}/>
         <InspectorIconButton icon="collapse" label={state.strings.collapseAll} disabled={!!props.terms.length} onClick={() => all(true)}/>
       </Show>
     </div></header>
     <InspectorTabs tabs={['elements', 'commandInterface']} active={state.ui.treeTab} change={name => c.ui('treeTab', name)}
       strings={state.strings} label={state.strings.structure}/>
-    <div ref={virtual.mount} hidden={!tree()} role="tree" tabindex="0" class="form-tree" aria-label={state.strings.elements}
-      aria-activedescendant={virtual.visible().some(isSelected) ? `form-row-${state.selected}` : undefined}
+    <Show when={tree() && state.authoring && state.formLayout && paletteOpen()}>
+      <ElementPalette controller={c} close={() => { setPaletteOpen(false); paletteToggle?.focus(); }}/>
+    </Show>
+    <div ref={virtual.mount} hidden={!tree()} role="tree" aria-multiselectable="true" tabindex="0" class="form-tree" aria-label={state.strings.elements}
+      aria-activedescendant={virtual.visible().some(row => row.key === state.selected) ? `form-row-${state.selected}` : undefined}
       onScroll={virtual.scroll} onKeyDown={keyboard}>
       <Show when={rows().length} fallback={<div class="form-list-empty">{state.strings.noMatches}</div>}>
         <div class="form-tree-canvas" style={{ height: `${rows().length * treeHeight}px` }}>
@@ -177,7 +175,7 @@ export function StructurePane(props) {
               aria-expanded={row.children.length ? String(expanded()) : undefined} title={row.title && row.title !== row.label ? `${row.path}\n${row.title}` : row.path}
               class={{ 'form-tree-row': true, selected: isSelected(row), related: related(row), 'form-tree-hidden': row.node.presentation.displayed === false }}
               style={{ top: `${(virtual.start() + index()) * treeHeight}px`, '--form-depth': row.depth }}
-              onClick={() => { c.select(row.node); virtual.focus(); }} onDblClick={() => locate(row)}
+              onClick={event => { c.select(row.node, false, event, rows()); virtual.focus(); }} onDblClick={() => locate(row)}
               onContextMenu={event => {
                 event.preventDefault(); contextMenu(row, event.currentTarget, { x: event.clientX, y: event.clientY });
               }}>
@@ -274,6 +272,9 @@ export function DataPane(props) {
       if (row.section === 'attributes') actions.push({
         id: 'placeAttribute', label: s.editPlaceAttribute, icon: 'add', run: () => c.drag.addAttribute(row),
       });
+      if (state.formAttributeRename && formEditIndex(state.editSchema).get(targetKey(target))?.renameAttribute === true) actions.push({
+        id: 'renameAttribute', label: s.editRenameAttribute, icon: 'edit', run: () => c.openEditor('renameAttribute', target),
+      });
       if (target) actions.push({
         id: 'removeDefinition', label: s.editRemove, icon: 'remove', run: () => c.openEditor('remove', target),
       });
@@ -332,6 +333,7 @@ export function DataPane(props) {
       <Show when={c.writable()}><InspectorIconButton icon="add" label={state.strings.editAddDefinition} action="addDefinition"
         onClick={() => c.openEditor('addDefinition', props.editTarget, state.ui.tab)}/></Show>
     </header>
+    <Relationships controller={c} index={props.index} select={row => { c.ui('tab', row.section); props.select(row); }}/>
     <InspectorTabs tabs={definitionSections} active={state.ui.tab} change={name => c.ui('tab', name)}
       strings={state.strings} label={state.strings.data}/>
     <div ref={element => { grid = element; virtual.mount(element); }} class="form-table-scroll form-data-grid"
