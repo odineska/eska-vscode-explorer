@@ -1356,6 +1356,47 @@
             "%scmModeBoth%"
           ]
         },
+        "eska.explorer.scm.commitGenerator": {
+          "type": "string",
+          "enum": ["auto", "codex", "antigravity"],
+          "default": "auto",
+          "scope": "machine",
+          "description": "%scmCommitGenerator%",
+          "enumItemLabels": ["%scmCommitGeneratorAuto%", "Codex CLI", "Antigravity CLI"]
+        },
+        "eska.explorer.scm.codexModel": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "%scmCodexModel%"
+        },
+        "eska.explorer.scm.antigravityModel": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "%scmAntigravityModel%"
+        },
+        "eska.explorer.scm.commitMessageLanguage": {
+          "type": "string",
+          "enum": ["auto", "ru-RU", "en-US"],
+          "default": "auto",
+          "scope": "resource",
+          "description": "%scmCommitMessageLanguage%"
+        },
+        "eska.explorer.scm.commitMessageFormat": {
+          "type": "string",
+          "enum": ["conventional", "title", "custom"],
+          "default": "conventional",
+          "scope": "resource",
+          "description": "%scmCommitMessageFormat%",
+          "enumItemLabels": ["Conventional Commits", "%scmCommitMessageTitle%", "%scmCommitMessageCustom%"]
+        },
+        "eska.explorer.scm.commitMessageTemplate": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "%scmCommitMessageTemplate%"
+        },
         "eska.explorer.treeLanguage": {
           "type": "string",
           "enum": [

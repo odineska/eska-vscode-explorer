@@ -228,7 +228,7 @@ function Repository(props) {
     </header>
     <div class="scm-editor">
       <Show when={repo().generating}>
-        <div class="scm-generation-progress" role="progressbar" aria-label={repo().canCancelGeneration ? state.labels.generatingAntigravity : state.labels.generating}><span /></div>
+        <div class="scm-generation-progress" role="progressbar" aria-label={repo().generationLabel ?? state.labels.generating}><span /></div>
       </Show>
       <textarea ref={input} rows="2" aria-busy={repo().generating ? "true" : "false"} aria-label={state.labels.message} placeholder={state.labels.message}
         disabled={disabled() && !repo().canCancelGeneration} onInput={event => editMessage(repo().key, event.currentTarget.value)}

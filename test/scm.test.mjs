@@ -11,7 +11,7 @@ import { sourceKey } from '../out/source.js';
 import { message } from '../out/messages.js';
 import { changeCaption, changeIdentity, insideRepository, matchChanges, monitoredChanges } from '../out/scm-model.js';
 import { Status } from '../out/git-status.js';
-import { ANTIGRAVITY_EXTENSION, ANTIGRAVITY_GENERATE } from '../out/scm-antigravity.js';
+import { SCM_GENERATE, SCM_SELECT_GENERATOR } from '../out/scm-commit-generators.js';
 
 class EventEmitter {
   callbacks = new Set();
@@ -53,7 +53,7 @@ const viewId = 'eska.explorer.scm';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function setup(repositories = [repository()], trees = [context()], manifests = new Map(), commitGenerator) {
-  const registered = new Map(), invoked = [], warnings = [], errors = [], snapshots = [];
+  const registered = new Map(), invoked = [], warnings = [], errors = [], snapshots = [], settings = new Map();
   const gitChanged = new EventEmitter(), received = new EventEmitter();
   const projects = trees.map(tree => tree.connection.state.target).map(target => ({ root: target.path, projectExecutable: target.executable, mode: 'both' }));
   const git = { canUseNativeToolbar: () => true, async runNativeToolbarCommand(repo, id) {
@@ -70,10 +70,13 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
       postMessage: async value => { snapshots.push(value); return true; } } };
   let registeredView;
   const extensionsChanged = new EventEmitter();
-  const vscode = { extensions: { getExtension: id => manifests.has(id) ? { packageJSON: manifests.get(id) } : undefined,
+  const vscode = { ConfigurationTarget: { Global: 1 }, extensions: { getExtension: id => manifests.has(id) ? { packageJSON: manifests.get(id) } : undefined,
     onDidChange: extensionsChanged.event }, QuickPickItemKind: { Separator: -1 }, env: { language: 'ru' }, ViewColumn: { Active: -1 }, Uri: { file: uri, joinPath: (base, ...parts) => uri(join(base.fsPath, ...parts)) },
     workspace: { isTrusted: true, textDocuments: [], onDidChangeConfiguration: () => disposable,
-      getConfiguration: () => ({ get: (_key, fallback) => fallback }) },
+      getConfiguration: section => ({
+        get: (key, fallback) => settings.get(section + '.' + key) ?? fallback,
+        update: async (key, value) => { settings.set(section + '.' + key, value); },
+      }) },
     window: { registerWebviewViewProvider: (id, provider) => { registeredView = { id, provider }; return disposable; },
       showQuickPick: async items => items.find(item => item.command?.id === 'git.fetch'),
       showErrorMessage: async text => { errors.push(text); },
@@ -92,9 +95,10 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
   }
   const { MetadataChanges } = load('scm', { vscode, './git-api.js': {}, './scm-file-actions.js': fileActions, './scm-repository.js': { SCM_CHECKOUT: 'eska.explorer.scm.checkout' }, './scm-line-staging.js': {},
     ...(commitGenerator ? {
-      './scm-antigravity.js': { ...createRequire(import.meta.url)('../out/scm-antigravity.js'), generateAntigravityCommit: commitGenerator.generate },
       './scm-staged-patch.js': { ...createRequire(import.meta.url)('../out/scm-staged-patch.js'), readStagedPatch: commitGenerator.read },
     } : {}),
+    './scm-commit-generators.js': { ...createRequire(import.meta.url)('../out/scm-commit-generators.js'),
+      detectCommitGenerators: async () => commitGenerator?.installed() ?? [] },
     './scm-monitor.js': { ScmMonitors }, './scm-save.js': { ScmSaveError: class extends Error {}, async saveScmScope(scope, input) {
       scope.validate(); save.calls.push([scope, input]); const saved = await save.run(scope, input);
       if (saved) { save.modes.push(await scope.refresh()); scope.validate(); }
@@ -121,7 +125,7 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
     repositoryToken: snapshot().repositories.find(repo => repo.key === repository)?.repositoryToken,
     revision: snapshot().revision,
   });
-  return { provider, vscode, git, gitChanged, invoked, warnings, errors, view, trees, snapshot, input, rows, pages, requestRows, command, send, save, monitor, visibility,
+  return { provider, vscode, settings, git, gitChanged, invoked, warnings, errors, view, trees, snapshot, input, rows, pages, requestRows, command, send, save, monitor, visibility,
     ready: () => send({ type: 'ready' }), extensionsChanged,
     refresh: () => registered.get(`${viewId}.refresh`)(),
     edit: (repository, value, editId, overrides) => send({ type: 'message', ...payload(repository, value, editId), ...overrides }),
@@ -802,7 +806,7 @@ test('checkout uses the contribution conditions and never infers an unknown repo
   manifests.clear();
   await h.ready();
   assert.equal(row().canCheckout, true);
-  assert.equal(row().hasMenu, false);
+  assert.equal(row().hasMenu, true, 'the commit generator stays discoverable in the repository menu');
   assert.equal(row().actions.map(item => item.id).join(','), 'git.commit,git.refresh');
   await run();
   assert.deepEqual(h.invoked.at(-1), ['eska.explorer.scm.checkout', root]);
@@ -858,57 +862,72 @@ for (const outcome of ['success', 'empty', 'error']) {
   });
 }
 
-test('Antigravity appears on extension install and fills only the selected repository draft without native SCM', async t => {
-  const manifests = new Map();
-  const first = repository();
-  const second = repository(root + '-second');
-  const reads = [], requests = [];
-  const h = setup([first, second], [context(), context(root + '-second')], manifests, {
-    async read(root) { reads.push(root); return '+indexed'; },
-    async generate(patch, russian) { requests.push([patch, russian]); return 'fix: Индекс'; },
+test('offers only installed generators and runs the selected CLI with the model and project format', async t => {
+  const first = repository(), second = repository(root + '-second');
+  const reads = [], requests = [], installed = [];
+  const codex = { id: 'codex', label: 'Codex CLI', executable: '/bin/codex',
+    async generate(patch, options) { requests.push([patch, options]); return 'Индекс\n\nЛишнее тело'; } };
+  const h = setup([first, second], [context(), context(root + '-second')], new Map(), {
+    async read(root) { reads.push(root); return '+indexed'; }, installed: () => installed.slice(),
   });
   t.after(() => h.provider.dispose());
   h.git.canUseNativeToolbar = () => false;
   await h.ready();
   const repo = () => h.snapshot().repositories.find(item => item.key === second.rootUri.toString());
-  assert.ok(repo());
-  const command = () => h.send({ type: 'toolbar', action: ANTIGRAVITY_GENERATE, repository: repo().key, repositoryToken: repo().repositoryToken });
-  assert.equal(repo().actions.some(item => item.id === ANTIGRAVITY_GENERATE), false);
-  await command();
+  const command = action => h.send({ type: 'toolbar', action, repository: repo().key, repositoryToken: repo().repositoryToken });
+  const available = () => repo()?.actions.some(item => item.id === SCM_GENERATE);
+  assert.equal(available(), false);
+  await command(SCM_GENERATE);
   assert.deepEqual(requests, []);
-  manifests.set(ANTIGRAVITY_EXTENSION, {});
-  h.extensionsChanged.fire();
-  await untilScm(() => repo().actions.some(item => item.id === ANTIGRAVITY_GENERATE));
-  await command();
-  await untilScm(() => repo().message === 'fix: Индекс');
+
+  installed.push(codex);
+  h.vscode.window.showQuickPick = async items => {
+    const select = items.find(item => item.command?.id === SCM_SELECT_GENERATOR);
+    if (select) return select;
+    assert.deepEqual(Array.from(items, item => item.label), ['Codex CLI']);
+    return items[0];
+  };
+  await command('menu');
+  await untilScm(() => available() && !repo().busy);
+  assert.equal(h.settings.get('eska.explorer.scm.commitGenerator'), 'codex');
+  installed.push({ id: 'antigravity', label: 'Antigravity CLI', executable: '/bin/agy',
+    async generate() { assert.fail('The other CLI must not be invoked'); } });
+  h.settings.set('eska.explorer.scm.codexModel', 'selected-model');
+  h.settings.set('eska.explorer.scm.commitMessageFormat', 'title');
+  await command(SCM_GENERATE);
+  await untilScm(() => repo().message === 'Индекс');
   assert.deepEqual(reads, [second.rootUri.fsPath, second.rootUri.fsPath]);
-  assert.deepEqual(requests, [['+indexed', true]]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][0], '+indexed');
+  assert.equal(requests[0][1].model, 'selected-model');
+  assert.match(requests[0][1].instructions, /in Russian.*\nWrite one short subject line/);
   assert.equal(first.inputBox.value, '');
   assert.deepEqual(h.invoked, []);
-  manifests.delete(ANTIGRAVITY_EXTENSION);
-  h.extensionsChanged.fire();
-  await untilScm(() => !repo().actions.some(item => item.id === ANTIGRAVITY_GENERATE));
+  installed.splice(0);
+  await h.refresh();
+  await untilScm(() => !available());
 });
 
 test('Antigravity preserves edits and supports cancelling the current request', async t => {
   const repositoryEntry = repository();
   let complete;
   let signal;
-  const h = setup([repositoryEntry], [context()], new Map([[ANTIGRAVITY_EXTENSION, {}]]), {
+  const h = setup([repositoryEntry], [context()], new Map(), {
     async read() { return '+indexed'; },
-    generate(_patch, _russian, requestSignal) {
+    installed: () => [{ id: 'antigravity', label: 'Antigravity CLI', executable: '/bin/agy', generate }],
+  });
+  function generate(_patch, _options, requestSignal) {
       signal = requestSignal;
       return new Promise((resolve, reject) => {
         complete = resolve;
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       });
-    },
-  });
+  }
   t.after(() => h.provider.dispose());
   await h.ready();
   const repo = () => h.snapshot().repositories[0];
   const send = (type, action) => h.send({ type, action, repository: repo().key, repositoryToken: repo().repositoryToken });
-  await send('toolbar', ANTIGRAVITY_GENERATE);
+  await send('toolbar', SCM_GENERATE);
   await untilScm(() => repo().canCancelGeneration && complete);
   await h.edit(repo().key, 'Ручной черновик', 1);
   complete('fix: Generated');
@@ -917,7 +936,7 @@ test('Antigravity preserves edits and supports cancelling the current request', 
 
   await h.edit(repo().key, '', 2);
   complete = undefined;
-  await send('toolbar', ANTIGRAVITY_GENERATE);
+  await send('toolbar', SCM_GENERATE);
   await untilScm(() => repo().canCancelGeneration && complete);
   await send('cancelGeneration');
   await untilScm(() => !repo().generating);
@@ -937,7 +956,9 @@ test('Antigravity sends a 512 KiB patch in one conversation and stops after a fa
     const { generateAntigravityCommit } = load('scm-antigravity', {
       'node:fs/promises': { async access() {}, async stat() { return { isFile: () => true }; },
         async mkdtemp() { return root; }, async mkdir() {}, async writeFile() {}, async rm() {} },
-      'node:child_process': { spawn() {
+      'node:child_process': { spawn(executable, args) {
+        assert.equal(executable, '/bin/agy');
+        assert.ok(args.includes('--model=model-id'));
         const child = new NodeEventEmitter();
         child.stdin = new PassThrough();
         child.stdout = new PassThrough();
@@ -961,7 +982,8 @@ test('Antigravity sends a 512 KiB patch in one conversation and stops after a fa
         return child;
       } },
     }, { Error });
-    return { prompts, result: generateAntigravityCommit(patch, true, new AbortController().signal) };
+    return { prompts, result: generateAntigravityCommit('/bin/agy', patch, 'Write the commit message.', 'model-id',
+      new AbortController().signal) };
   }
 
   await t.test('uses the final reply and preserves the multibyte boundary', async () => {

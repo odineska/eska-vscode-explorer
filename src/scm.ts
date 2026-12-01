@@ -10,7 +10,8 @@ import { ScmMonitors } from "./scm-monitor.js";
 import { SCM_CHECKOUT } from "./scm-repository.js";
 import { GIGACODE_EXTENSION, GIGACODE_GENERATE, GIT_EXTENSION, findToolbarCommand, toolbarFromManifest,
   type Toolbar, type ToolbarCommand, type ToolbarItem } from "./scm-toolbar.js";
-import { ANTIGRAVITY_EXTENSION, ANTIGRAVITY_GENERATE, AntigravityError, generateAntigravityCommit } from "./scm-antigravity.js";
+import { SCM_EXTENSION, SCM_GENERATE, SCM_SELECT_GENERATOR, commitGenerationFailure, commitInstructions, detectCommitGenerators,
+  type CommitGenerator } from "./scm-commit-generators.js";
 import { STAGED_PATCH_LIMIT_KIB, StagedPatchError, readStagedPatch } from "./scm-staged-patch.js";
 import { stageSelectedLines } from "./scm-line-staging.js";
 import { saveScmScope, ScmSaveError } from "./scm-save.js";
@@ -65,7 +66,8 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   private disposed = false;
   private busy = false;
   private generating: GitRepository | undefined;
-  private antigravityRequest: AbortController | undefined;
+  private generation: { request: AbortController; label: string } | undefined;
+  private commitGenerators: CommitGenerator[] = [];
   private ready = false;
   private notice: string | undefined;
 
@@ -76,7 +78,8 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       if (!repository || this.relevant(repository)) this.invalidate();
     }),
       vscode.workspace.onDidChangeConfiguration(event => {
-        if (event.affectsConfiguration("eska.explorer.treeLanguage") || event.affectsConfiguration("git")) this.invalidate();
+        if (event.affectsConfiguration("eska.explorer.treeLanguage") || event.affectsConfiguration("eska.explorer.scm")
+          || event.affectsConfiguration("git")) this.invalidate();
       }));
     this.subscriptions.push(vscode.extensions.onDidChange(() => this.invalidate()));
     for (const action of [...fileActions, ...Object.keys(groupCommands), "openChange", "commit"] as ScmAction[]) {
@@ -97,8 +100,11 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       vscode.Uri.joinPath(this.context.extensionUri, "resources", "shared")] };
     this.viewSubscriptions.push(view.webview.onDidReceiveMessage(value => { void this.receive(value); }),
       view.onDidChangeVisibility(() => {
-        if (view.visible) { void this.connect(); this.invalidate(); }
-        else this.monitors.synchronize([]);
+        if (view.visible) {
+          void this.connect();
+          this.invalidate();
+          void this.refreshCommitGenerators().then(() => this.publish()).catch(error => this.log(String(error)));
+        } else this.monitors.synchronize([]);
       }),
       view.onDidDispose(() => { if (this.view === view) {
         this.view = undefined; this.ready = false; this.monitors.synchronize([]); this.invalidate();
@@ -395,12 +401,15 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     }
     const inline = [...fromGit.inline, ...fromGiga.inline];
     if (shortcut && !inline.some(item => item.id === shortcut.id)) inline.unshift(shortcut);
-    if (vscode.extensions.getExtension(ANTIGRAVITY_EXTENSION)) {
-      inline.push({ id: ANTIGRAVITY_GENERATE, title: this.text("scmGenerateWithAntigravity"), icon: "sparkle", extension: ANTIGRAVITY_EXTENSION });
+    if (this.commitGenerators.length) {
+      const active = this.defaultCommitGenerator();
+      inline.push({ id: SCM_GENERATE, title: active ? this.text("scmGenerateWith", active.label) : this.text("scmGenerate"),
+        icon: "sparkle", extension: SCM_EXTENSION });
     }
     const checkout = own ? { id: "git.checkout", title: this.text("scmCheckout"), extension: GIT_EXTENSION } as const
       : findToolbarCommand(fromGit.overflow, "git.checkout") ?? fromGit.inline.find(item => item.id === "git.checkout");
-    return { inline, overflow: [...fromGit.overflow, ...fromGiga.overflow], checkout };
+    const select: ToolbarCommand = { id: SCM_SELECT_GENERATOR, title: this.text("scmSelectGenerator"), extension: SCM_EXTENSION };
+    return { inline, overflow: [...fromGit.overflow, ...fromGiga.overflow, select], checkout };
   }
 
   private async executeToolbar(root: RepositoryEntry, command: ToolbarCommand): Promise<void> {
@@ -409,8 +418,17 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       await this.execute(command.id === "git.commit" ? "commit" : "refresh", root);
       return;
     }
-    if (command.id === ANTIGRAVITY_GENERATE) {
-      await this.runAction(() => this.generateWithAntigravity(root));
+    if (command.id === SCM_GENERATE || command.id === SCM_SELECT_GENERATOR) {
+      await this.runAction(async () => {
+        if (!vscode.workspace.isTrusted) throw new Error(this.text("scmUntrusted"));
+        await this.refreshCommitGenerators();
+        const selecting = command.id === SCM_SELECT_GENERATOR;
+        const chosen = (!selecting ? this.defaultCommitGenerator() : undefined) ?? await this.chooseCommitGenerator();
+        if (!chosen || this.disposed) return;
+        if (selecting) {
+          await vscode.workspace.getConfiguration("eska.explorer.scm").update("commitGenerator", chosen.id, vscode.ConfigurationTarget.Global);
+        } else await this.generateCommitMessage(root, chosen);
+      });
       return;
     }
     await this.runAction(async () => {
@@ -426,7 +444,24 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     });
   }
 
-  private async generateWithAntigravity(root: RepositoryEntry): Promise<void> {
+  private async refreshCommitGenerators(): Promise<void> {
+    this.commitGenerators = await detectCommitGenerators();
+  }
+
+  private defaultCommitGenerator(): CommitGenerator | undefined {
+    const preferred = vscode.workspace.getConfiguration("eska.explorer.scm").get<string>("commitGenerator", "auto");
+    return preferred === "auto" ? (this.commitGenerators.length === 1 ? this.commitGenerators[0] : undefined)
+      : this.commitGenerators.find(generator => generator.id === preferred);
+  }
+
+  private async chooseCommitGenerator(): Promise<CommitGenerator | undefined> {
+    if (!this.commitGenerators.length) throw new Error(this.text("scmNoGenerator"));
+    return (await vscode.window.showQuickPick(this.commitGenerators.map(generator => ({
+      label: generator.label, description: generator.executable, generator,
+    })), { title: this.text("scmSelectGenerator") }))?.generator;
+  }
+
+  private async generateCommitMessage(root: RepositoryEntry, generator: CommitGenerator): Promise<void> {
     if (!vscode.workspace.isTrusted) throw new Error(this.text("scmUntrusted"));
     const repository = this.validRepository(root);
     const before = repository.inputBox.value;
@@ -436,47 +471,56 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       && repository.inputBox.value === before && this.draftAcks.get(repository) === editId
       && !this.deferredDrafts.has(repository);
     if (before.trim()) {
-      const replace = this.text("scmAntigravityReplaceDraft");
-      const chosen = await vscode.window.showWarningMessage(this.text("scmAntigravityExistingDraft"), { modal: true }, replace);
+      const replace = this.text("scmGeneratorReplaceDraft");
+      const chosen = await vscode.window.showWarningMessage(this.text("scmGeneratorExistingDraft"), { modal: true }, replace);
       if (chosen !== replace || !unchanged()) return;
     }
+    const config = vscode.workspace.getConfiguration("eska.explorer.scm", repository.rootUri);
+    const format = config.get<string>("commitMessageFormat", "conventional");
+    const custom = config.get("commitMessageTemplate", "").trim();
+    if (format === "custom" && (!custom || custom.length > 4000)) throw new Error(this.text("scmInvalidTemplate"));
+    const language = config.get<string>("commitMessageLanguage", "auto");
+    const russian = (language === "auto" ? vscode.env.language : language).startsWith("ru");
+    const model = vscode.workspace.getConfiguration("eska.explorer.scm").get(`${generator.id}Model`, "").trim() || undefined;
+    const instructions = commitInstructions(format, russian, custom);
     const request = new AbortController();
     const { signal } = request;
     const read = () => readStagedPatch(repository.rootUri.fsPath, signal, this.git.nativeGitExecutable);
-    this.antigravityRequest = request;
+    this.generation = { request, label: generator.label };
     this.generating = repository;
     try {
       await this.publish();
       const patch = await read();
       if (!patch.trim()) throw new Error(this.text("scmGenerationNothingStaged"));
       if (!unchanged() || signal.aborted) return;
-      const result = await generateAntigravityCommit(patch, vscode.env.language.startsWith("ru"), signal);
+      const result = await generator.generate(patch, { instructions, model }, signal);
       if (signal.aborted || !this.git.repositories.includes(repository)) return;
       const latest = await read();
       if (signal.aborted || this.disposed) return;
       this.validRepository(root);
       if (latest !== patch || repository.state.HEAD?.commit !== commit || repository.state.HEAD?.name !== name) {
-        throw new Error(this.text("scmAntigravityIndexChanged"));
+        throw new Error(this.text("scmGeneratorIndexChanged"));
       }
-      if (unchanged()) repository.inputBox.value = result;
-      else void vscode.window.showInformationMessage(this.text("scmAntigravityDraftChanged"));
+      if (unchanged()) repository.inputBox.value = format === "title" ? result.split("\n", 1)[0]! : result;
+      else void vscode.window.showInformationMessage(this.text("scmGeneratorDraftChanged"));
     } catch (error) {
       if (signal.aborted) return;
-      if (error instanceof AntigravityError) {
-        const keys: Record<typeof error.reason, MessageKey> = {
-          missing: "scmAntigravityMissing", auth: "scmAntigravitySignIn", unsupported: "scmAntigravityUnsupported",
-          timeout: "scmAntigravityTimeout", failed: "scmAntigravityFailed", empty: "scmAntigravityEmpty",
+      const reason = commitGenerationFailure(error);
+      if (reason) {
+        const keys: Record<typeof reason, MessageKey> = {
+          missing: "scmGeneratorMissing", auth: "scmGeneratorSignIn", unsupported: "scmGeneratorUnsupported",
+          timeout: "scmGeneratorTimeout", failed: "scmGeneratorFailed", empty: "scmGeneratorEmpty",
         };
-        throw new Error(this.text(keys[error.reason]));
+        throw new Error(this.text(keys[reason], generator.label));
       }
       if (error instanceof StagedPatchError) {
         throw new Error(error.code === "tooLarge"
-          ? this.text("scmAntigravityPatchTooLarge", String(STAGED_PATCH_LIMIT_KIB))
-          : this.text("scmAntigravityGitFailed"));
+          ? this.text("scmGeneratorPatchTooLarge", String(STAGED_PATCH_LIMIT_KIB))
+          : this.text("scmGeneratorGitFailed"));
       }
       throw error;
     } finally {
-      this.antigravityRequest = undefined;
+      this.generation = undefined;
       this.generating = undefined;
     }
   }
@@ -500,7 +544,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     if (!this.view?.visible || !this.ready || this.disposed) return;
     const revision = this.revision, roots = await this.getChildren();
     if (revision !== this.revision || !this.view?.visible || !this.ready || this.disposed) return;
-    const text = (key: MessageKey) => this.text(key);
+    const text = (key: MessageKey, ...values: string[]) => this.text(key, ...values);
     const repositories = (roots as RepositoryEntry[]).map(root => {
       const options = this.options(root), repository = root.repository;
       const context = { webviewSection: "scmRepository", eskaScmKey: root.key };
@@ -511,7 +555,8 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       return { key: root.key, label: basename(repository.rootUri.fsPath), description: repository.rootUri.fsPath,
         repositoryToken: this.token(repository), branch: root.branch, message: this.deferredDrafts.get(repository)?.value ?? repository.inputBox.value, acknowledgedEditId: this.draftAcks.get(repository) ?? 0,
         acknowledgedCommitId: this.commitAcks.get(repository) ?? 0, generating: this.generating === repository,
-        canCancelGeneration: this.generating === repository && this.antigravityRequest !== undefined, busy: this.busy || !vscode.workspace.isTrusted,
+        canCancelGeneration: this.generating === repository && this.generation !== undefined, busy: this.busy || !vscode.workspace.isTrusted,
+        generationLabel: this.generating === repository && this.generation ? text("scmGeneratingWith", this.generation.label) : undefined,
         actions, hasMenu: toolbar.overflow.length > 0,
         canCheckout: !!toolbar.checkout,
         context, groups: root.groups.map(group => {
@@ -522,7 +567,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         }) };
     });
     await this.view.webview.postMessage({ type: "snapshot", revision, busy: this.busy, notice: this.notice, repositories,
-      labels: { generating: this.text("scmGeneratingCommitMessage"), generatingAntigravity: this.text("scmGeneratingWithAntigravity"),
+      labels: { generating: this.text("scmGeneratingCommitMessage"),
         cancelGeneration: this.text("scmCancelGeneration"), commit: this.text("scmCommit"), message: this.text("scmMessage"), repository: this.text("scmRepository"),
         commitHint: this.text("scmSaveHint"), noChanges: this.text("scmNoChanges"), changes: this.text("scmWorking"),
         collapse: this.text("scmCollapse"), expand: this.text("scmExpand"),
@@ -532,11 +577,16 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   private async receive(value: unknown): Promise<void> {
     if (!isRecord(value) || this.disposed) return;
     try {
-      if (value.type === "ready") { this.ready = true; await this.connect(); await this.publish(); return; }
+      if (value.type === "ready") {
+        this.ready = true;
+        await Promise.all([this.connect(), this.refreshCommitGenerators()]);
+        await this.publish();
+        return;
+      }
       if (value.type === "rows") { await this.publishPage(value); return; }
-      if (value.type === "cancelGeneration" && this.generating && this.antigravityRequest
+      if (value.type === "cancelGeneration" && this.generating && this.generation
         && value.repository === this.generating.rootUri.toString() && value.repositoryToken === this.token(this.generating)) {
-        this.antigravityRequest.abort();
+        this.generation.request.abort();
         return;
       }
       if (value.type === "toolbar") {
@@ -850,7 +900,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
 
   private async refresh(): Promise<void> {
     this.git.retryScm();
-    await this.connect();
+    await Promise.all([this.connect(), this.refreshCommitGenerators()]);
     this.labelCache = new WeakMap();
     try { for (const repository of this.git.repositories) if (this.relevant(repository)) {
       this.monitors.restart(repository.rootUri.fsPath);
@@ -869,7 +919,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
 
   dispose(): void {
     this.disposed = true; this.revision++; clearTimeout(this.timer);
-    this.antigravityRequest?.abort();
+    this.generation?.request.abort();
     for (const subscription of [...this.viewSubscriptions.splice(0), ...this.subscriptions.splice(0)]) subscription.dispose();
     this.entries.clear(); this.roots = undefined; this.view = undefined; this.ready = false;
   }
