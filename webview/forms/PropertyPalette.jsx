@@ -15,20 +15,20 @@ function Row(props) {
   const handler = () => props.handlers.get(row().id);
   const xmlKey = () => field()?.key ?? (value().kind === 'qualifier' ? value().key : undefined);
   const label = () => caption(row().caption ?? field()?.caption, state) ?? xmlKey()?.name ?? row().id;
-  const declaredSource = () => value().sourceKind === 'extension' ? state.strings.paletteExtension : state.strings.paletteForm;
+  const declaredSource = () => value().sourceKind === 'extension' ? state.strings.paletteExtension : undefined;
   const source = () => {
     switch (value().kind) {
       case 'declared':
       case 'declaredEvent': return declaredSource();
-      case 'qualifier': return `${state.strings.paletteQualifier} · ${declaredSource()}`;
+      case 'qualifier': return [state.strings.paletteQualifier, declaredSource()].filter(Boolean).join(' · ');
       case 'absent': return state.strings.paletteDefault;
       default: return state.strings.paletteIntrinsic;
     }
   };
   const hint = () => {
     const key = xmlKey();
-    const origin = key ? `{${key.namespace ?? ''}}${key.name} — ${source()}` : source();
-    return row().available === false ? `${origin} · ${state.strings.paletteUnavailable}` : origin;
+    const origin = [key && `{${key.namespace ?? ''}}${key.name}`, source()].filter(Boolean).join(' — ');
+    return [origin, row().available === false && state.strings.paletteUnavailable].filter(Boolean).join(' · ') || undefined;
   };
   const target = () => {
     if (state.phase !== 'ready') return;
@@ -42,7 +42,7 @@ function Row(props) {
     tabindex={target() ? '0' : undefined}
     data-palette-available={row().available === false ? 'false' : undefined}
     title={hint()}
-    onDblClick={event => { if (!event.target.closest('summary,button,input')) locate(); }}
+    onDblClick={event => { if (!event.target.closest('summary,button,input,select')) locate(); }}
     onKeyDown={event => { if (target() && event.target === event.currentTarget && ['F12', 'Enter'].includes(event.key)) { event.preventDefault(); locate(); } }}>
     <th>{label()}</th><td class={{ 'form-property-default': value().kind === 'absent' }}>
       <Show when={control()} fallback={<Switch>

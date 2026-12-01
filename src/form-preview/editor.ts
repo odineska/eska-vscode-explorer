@@ -71,10 +71,17 @@ function patchedText(bytes: Buffer, changes: unknown, expected: string): string 
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output);
 }
 
+function styleColor(value: unknown): boolean {
+  return isRecord(value) && typeof value.value === "string" &&
+    (value.kind === "rgb" ? /^#[a-f\d]{6}$/i.test(value.value)
+      : ["web", "system", "role"].includes(String(value.kind)) && /^[\p{L}\p{N}_.-]{1,128}$/u.test(value.value));
+}
+
 function styleItems(value: unknown): boolean {
   return value === undefined || Array.isArray(value) && value.every(item => isRecord(item)
     && (item.kind === "font" || item.kind === "color")
-    && typeof item.name === "string" && /^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(item.name));
+    && typeof item.name === "string" && /^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(item.name)
+    && (item.color === undefined || item.kind === "color" && styleColor(item.color)));
 }
 
 function schemaValues(value: unknown): value is RecordValue {

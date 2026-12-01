@@ -3,7 +3,7 @@ import { CORE_NS, XS_NS, addType, defaultLanguage, localized, property, scalar, 
 import { StyleItemChoice } from './StyleItemChoice.jsx';
 import { FormFontEditor } from './FormFontEditor.jsx';
 import { editableFont, fontReferences } from './editor-font.mjs';
-import { FORM_NS } from './model.mjs';
+import { FORM_NS, color as previewColor } from './model.mjs';
 import { FormTypeEditor, formTypeId } from './FormTypeEditor.jsx';
 import { editableStructured, patchLocalizedEntry } from './editor-structured.mjs';
 import { PictureField, UserVisibilityField } from './FormStructuredFields.jsx';
@@ -49,12 +49,55 @@ export function LocalizedFields(props) {
   </div>;
 }
 
+const hexColor = /^#[a-f\d]{6}$/i;
+
+function themeRoleColor(role) {
+  const shell = document.querySelector('.form-shell');
+  if (!shell) return '';
+  let preview = shell.querySelector('.form-preview-surface > .preview-scroll > .taxi-preview');
+  let sample;
+  if (!preview) {
+    // The attached inspector can still edit properties while its preview is in another window.
+    sample = document.createElement('div');
+    sample.className = 'preview-scroll';
+    sample.hidden = true;
+    preview = document.createElement('div');
+    preview.className = 'taxi-preview';
+    preview.dataset.profile = shell.dataset.previewProfile;
+    preview.dataset.previewTheme = shell.dataset.previewTheme ?? 'vscode';
+    sample.append(preview);
+    shell.append(sample);
+  }
+  try {
+    const style = getComputedStyle(preview);
+    return (style.getPropertyValue('--taxi-' + role) || style.getPropertyValue('--taxi-TextColor')).trim();
+  } finally { sample?.remove(); }
+}
+
+function colorSwatch(color) {
+  const css = color?.kind === 'role' && typeof document !== 'undefined'
+    ? themeRoleColor(color.value) : previewColor(color);
+  if (hexColor.test(css)) return css;
+  if (typeof document === 'undefined' || !css) return '#000000';
+  const context = document.createElement('canvas').getContext('2d');
+  if (!context) return '#000000';
+  context.fillStyle = css;
+  return hexColor.test(context.fillStyle) ? context.fillStyle : '#000000';
+}
+
 export function ColorField(props) {
   const value = () => props.value ?? '';
+  const swatch = createMemo(() => {
+    const text = value().trim();
+    if (hexColor.test(text)) return text;
+    if (!text.startsWith('style:')) return '#000000';
+    const item = props.styleItems?.find(item => item.kind === 'color' && item.name === text.slice(6));
+    return colorSwatch(item?.color);
+  });
   return <div class="form-edit-color">
-    <StyleItemChoice kind="color" items={props.styleItems} strings={props.strings} value={value()} change={props.change}/>
-    <input type="color" aria-label={props.strings.editColor} value={/^#[a-f\d]{6}$/i.test(value()) ? value() : '#000000'}
+    <input type="color" aria-label={props.strings.editColor} value={swatch()}
       onInput={event => props.change(event.currentTarget.value.toUpperCase())}/>
+    <StyleItemChoice kind="color" items={props.styleItems} strings={props.strings} value={value()} change={props.change}/>
     <input type="text" aria-label={props.label} value={value()} placeholder={props.strings.editAutomatic}
       onInput={event => props.change(event.currentTarget.value)}/>
   </div>;

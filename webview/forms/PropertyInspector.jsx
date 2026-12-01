@@ -47,7 +47,7 @@ function DeclaredProperties(props) {
       <tr class="form-declared-category"><th colspan="2">{state.strings[group]}</th></tr>
       <For each={groups().get(group)}>{field => <tr tabindex={props.locate ? 0 : undefined}
         data-property-name={field.key.name} data-property-namespace={field.key.namespace ?? ''} data-palette-source="declared"
-        title={`{${field.key.namespace ?? ''}}${field.key.name} · ${state.strings.paletteForm}`}
+        title={`{${field.key.namespace ?? ''}}${field.key.name}`}
         onDblClick={event => { if (!event.target.closest('summary,button,input')) source(field); }}
         onKeyDown={event => {
           if (event.target === event.currentTarget && props.locate && ['F12', 'Enter'].includes(event.key)) { event.preventDefault(); source(field); }
