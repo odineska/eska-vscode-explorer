@@ -9,6 +9,7 @@ import { sourceKey } from '../out/source.js';
 import { message } from '../out/messages.js';
 import { changeCaption, changeIdentity, insideRepository, matchChanges, monitoredChanges } from '../out/scm-model.js';
 import { Status } from '../out/git-status.js';
+import { ANTIGRAVITY_EXTENSION, ANTIGRAVITY_GENERATE } from '../out/scm-antigravity.js';
 
 class EventEmitter {
   callbacks = new Set();
@@ -49,7 +50,7 @@ function context(base = root) {
 const viewId = 'eska.explorer.scm';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function setup(repositories = [repository()], trees = [context()], manifests = new Map()) {
+function setup(repositories = [repository()], trees = [context()], manifests = new Map(), commitGenerator) {
   const registered = new Map(), invoked = [], warnings = [], errors = [], snapshots = [];
   const gitChanged = new EventEmitter(), received = new EventEmitter();
   const projects = trees.map(tree => tree.connection.state.target).map(target => ({ root: target.path, projectExecutable: target.executable, mode: 'both' }));
@@ -74,6 +75,7 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
     window: { registerWebviewViewProvider: (id, provider) => { registeredView = { id, provider }; return disposable; },
       showQuickPick: async items => items.find(item => item.command?.id === 'git.fetch'),
       showErrorMessage: async text => { errors.push(text); },
+      showInformationMessage: async () => {},
       showWarningMessage: async (...args) => { warnings.push(args); return args.at(-1); } },
     commands: { registerCommand: (name, callback) => { registered.set(name, callback); return disposable; },
       executeCommand: async (...args) => { invoked.push(args); } } };
@@ -87,11 +89,15 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
     dispose() {}
   }
   const { MetadataChanges } = load('scm', { vscode, './git-api.js': {}, './scm-file-actions.js': fileActions, './scm-repository.js': { SCM_CHECKOUT: 'eska.explorer.scm.checkout' }, './scm-line-staging.js': {},
+    ...(commitGenerator ? {
+      './scm-antigravity.js': { ...createRequire(import.meta.url)('../out/scm-antigravity.js'), generateAntigravityCommit: commitGenerator.generate },
+      './scm-staged-patch.js': { ...createRequire(import.meta.url)('../out/scm-staged-patch.js'), readStagedPatch: commitGenerator.read },
+    } : {}),
     './scm-monitor.js': { ScmMonitors }, './scm-save.js': { ScmSaveError: class extends Error {}, async saveScmScope(scope, input) {
       scope.validate(); save.calls.push([scope, input]); const saved = await save.run(scope, input);
       if (saved) { save.modes.push(await scope.refresh()); scope.validate(); }
       return saved;
-    } } }, { Error });
+    } } }, { Error, AbortController });
   const provider = new MetadataChanges({ extensionUri: uri(resolve('.')) }, git, () => 'ru-RU', async () => {}, () => {});
   assert.equal(registeredView.id, viewId);
   registeredView.provider.setTrees(trees);
@@ -848,4 +854,80 @@ for (const outcome of ['success', 'empty', 'error']) {
     assert.equal(h.snapshot().busy, false);
     assert.equal(h.errors.length, outcome === 'error' ? 1 : 0);
   });
+}
+
+test('Antigravity appears on extension install and fills only the selected repository draft without native SCM', async t => {
+  const manifests = new Map();
+  const first = repository();
+  const second = repository(root + '-second');
+  const reads = [], requests = [];
+  const h = setup([first, second], [context(), context(root + '-second')], manifests, {
+    async read(root) { reads.push(root); return '+indexed'; },
+    async generate(patch, russian) { requests.push([patch, russian]); return 'fix: Индекс'; },
+  });
+  t.after(() => h.provider.dispose());
+  h.git.canUseNativeToolbar = () => false;
+  await h.ready();
+  const repo = () => h.snapshot().repositories.find(item => item.key === second.rootUri.toString());
+  assert.ok(repo());
+  const command = () => h.send({ type: 'toolbar', action: ANTIGRAVITY_GENERATE, repository: repo().key, repositoryToken: repo().repositoryToken });
+  assert.equal(repo().actions.some(item => item.id === ANTIGRAVITY_GENERATE), false);
+  await command();
+  assert.deepEqual(requests, []);
+  manifests.set(ANTIGRAVITY_EXTENSION, {});
+  h.extensionsChanged.fire();
+  await untilScm(() => repo().actions.some(item => item.id === ANTIGRAVITY_GENERATE));
+  await command();
+  await untilScm(() => repo().message === 'fix: Индекс');
+  assert.deepEqual(reads, [second.rootUri.fsPath, second.rootUri.fsPath]);
+  assert.deepEqual(requests, [['+indexed', true]]);
+  assert.equal(first.inputBox.value, '');
+  assert.deepEqual(h.invoked, []);
+  manifests.delete(ANTIGRAVITY_EXTENSION);
+  h.extensionsChanged.fire();
+  await untilScm(() => !repo().actions.some(item => item.id === ANTIGRAVITY_GENERATE));
+});
+
+test('Antigravity preserves edits and supports cancelling the current request', async t => {
+  const repositoryEntry = repository();
+  let complete;
+  let signal;
+  const h = setup([repositoryEntry], [context()], new Map([[ANTIGRAVITY_EXTENSION, {}]]), {
+    async read() { return '+indexed'; },
+    generate(_patch, _russian, requestSignal) {
+      signal = requestSignal;
+      return new Promise((resolve, reject) => {
+        complete = resolve;
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  t.after(() => h.provider.dispose());
+  await h.ready();
+  const repo = () => h.snapshot().repositories[0];
+  const send = (type, action) => h.send({ type, action, repository: repo().key, repositoryToken: repo().repositoryToken });
+  await send('toolbar', ANTIGRAVITY_GENERATE);
+  await untilScm(() => repo().canCancelGeneration && complete);
+  await h.edit(repo().key, 'Ручной черновик', 1);
+  complete('fix: Generated');
+  await untilScm(() => !repo().generating);
+  assert.equal(repo().message, 'Ручной черновик');
+
+  await h.edit(repo().key, '', 2);
+  complete = undefined;
+  await send('toolbar', ANTIGRAVITY_GENERATE);
+  await untilScm(() => repo().canCancelGeneration && complete);
+  await send('cancelGeneration');
+  await untilScm(() => !repo().generating);
+  assert.equal(signal.aborted, true);
+  assert.equal(repo().message, '');
+  assert.deepEqual(h.errors, []);
+});
+
+async function untilScm(condition) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail('SCM snapshot was not updated');
 }

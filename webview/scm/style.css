@@ -235,6 +235,12 @@ body {
 .scm-rows > .scm-row { position: absolute; inset-inline: 0; height: var(--scm-row-height); min-height: var(--scm-row-height); }
 .scm-row-target { height: var(--scm-row-height); min-height: var(--scm-row-height); }
 
+.scm-cancel-generation {
+  justify-self: start;
+  padding: 2px 4px;
+  color: var(--vscode-textLink-foreground);
+}
+
 .scm-generation-progress {
   position: absolute;
   inset: 4px 10px auto;

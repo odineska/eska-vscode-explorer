@@ -196,6 +196,11 @@ function Repository(props) {
     vscode.postMessage({ type: 'toolbar', repository: key, repositoryToken, action: actionId });
   }
 
+  function cancelGeneration() {
+    const { key, repositoryToken } = repo();
+    vscode.postMessage({ type: 'cancelGeneration', repository: key, repositoryToken });
+  }
+
   function commit() {
     if (disabled()) return;
     const { key, repositoryToken, acknowledgedCommitId } = repo();
@@ -223,10 +228,10 @@ function Repository(props) {
     </header>
     <div class="scm-editor">
       <Show when={repo().generating}>
-        <div class="scm-generation-progress" role="progressbar" aria-label={state.labels.generating}><span /></div>
+        <div class="scm-generation-progress" role="progressbar" aria-label={repo().canCancelGeneration ? state.labels.generatingAntigravity : state.labels.generating}><span /></div>
       </Show>
       <textarea ref={input} rows="2" aria-busy={repo().generating ? "true" : "false"} aria-label={state.labels.message} placeholder={state.labels.message}
-        disabled={disabled()} onInput={event => editMessage(repo().key, event.currentTarget.value)}
+        disabled={disabled() && !repo().canCancelGeneration} onInput={event => editMessage(repo().key, event.currentTarget.value)}
         onKeyDown={event => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
             event.preventDefault();
@@ -236,6 +241,9 @@ function Repository(props) {
       <Button primary class="scm-commit" title={state.labels.commitHint} aria-keyshortcuts="Control+Enter Meta+Enter" disabled={disabled()} onClick={commit}>
         <Icon name="check" />{state.labels.commit}
       </Button>
+      <Show when={repo().canCancelGeneration}><Button quiet class="scm-cancel-generation" onClick={cancelGeneration}>
+        {state.labels.cancelGeneration}
+      </Button></Show>
     </div>
     <Show when={repo().groups.some(group => groupCount(group))} fallback={<div class="scm-empty">{state.labels.noChanges}</div>}>
       <For each={repo().groups}>{group => <Group group={group} disabled={disabled()} />}</For>
