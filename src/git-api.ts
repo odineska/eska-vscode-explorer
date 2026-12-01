@@ -264,6 +264,10 @@ export class GitRepositories implements vscode.Disposable {
     return !ignored.some(path => isAbsolute(path) ? sourceKey(path) === sourceKey(root)
       : (vscode.workspace.workspaceFolders ?? []).some(folder => sourceKey(vscode.Uri.joinPath(folder.uri, path).fsPath) === sourceKey(root)));
   }
+  get nativeGitExecutable(): string | undefined {
+    const path = this.native?.git?.path;
+    return path && isAbsolute(path) ? path : undefined;
+  }
   nativeGitAtLeast(major: number, minor: number): boolean {
     const version = this.nativeVersion;
     return version !== undefined && (version[0] > major || version[0] === major && version[1] >= minor);
