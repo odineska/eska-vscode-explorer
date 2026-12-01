@@ -23,7 +23,7 @@ async function shellResize(ui, service, view) {
       await until(async()=>await ui.evaluate(`(() => {
         const shell=document.querySelector('.form-shell'), inspector=document.querySelector('.form-inspectors');
         const h=selector=>document.querySelector(selector).getBoundingClientRect().height;
-        const available=Math.max(84,shell.clientHeight-h('.form-toolbar')-h('.form-status')-5-125);
+        const available=Math.max(84,shell.clientHeight-h('.form-toolbar')-h('.form-status')-5-96-h('.form-preview-toolbar'));
         const tracks=getComputedStyle(inspector).gridTemplateColumns.split(' ').map(parseFloat);
         return Math.abs(inspector.getBoundingClientRect().height-Math.max(84,Math.min(__shellResize.preferred,available)))<1
           && Math.abs(tracks.reduce((sum,width)=>sum+width,0)-Math.max(shell.clientWidth,483))<1;
@@ -50,7 +50,7 @@ async function shellResize(ui, service, view) {
     await ui.evaluate(`document.querySelector('#root').style.cssText=__shellResize.style;true`);
     await until(async()=>await ui.evaluate(`(() => {
       const h=selector=>document.querySelector(selector).getBoundingClientRect().height;
-      const available=document.querySelector('.form-shell').clientHeight-h('.form-toolbar')-h('.form-status')-5-125;
+      const available=document.querySelector('.form-shell').clientHeight-h('.form-toolbar')-h('.form-status')-5-96-h('.form-preview-toolbar');
       return Math.abs(h('.form-inspectors')-Math.max(84,Math.min(__shellResize.preferred,available)))<1;
     })()`),'original allocation restored');
     service.receive=receive;
@@ -85,6 +85,50 @@ async function checkCaptionThemes(ui, service, view, main) {
   if (process.env.ESKA_SCREENSHOT_DIR) await fs.writeFile(path.join(process.env.ESKA_SCREENSHOT_DIR,'caption-themes-'+vscode.env.language+'.json'),JSON.stringify(results,null,2));
   return results;
 }
+function toolbarControls(width) {
+  const shell = document.querySelector('.form-shell');
+  const toolbar = shell.querySelector('.form-preview-toolbar');
+  const surface = shell.querySelector('.form-preview-surface');
+  const originalWidth = shell.style.width;
+  if (width) shell.style.width = width + 'px';
+  try {
+    const bar = toolbar.getBoundingClientRect(), canvas = surface.getBoundingClientRect();
+    const actions = ['focusOrder', 'compareInterfaces'].map(action => {
+      const button = toolbar.querySelector('[data-edit-action="' + action + '"]');
+      if (!button) return false;
+      const box = button.getBoundingClientRect();
+      return box.width > 0 && box.top >= bar.top && box.bottom <= bar.bottom
+        && box.left >= bar.left && box.right <= bar.right && box.bottom <= canvas.top;
+    });
+    return {
+      actions,
+      insideCanvas: !!surface.querySelector('[data-edit-action=focusOrder], [data-edit-action=compareInterfaces]'),
+      zoom: !!toolbar.querySelector('.form-zoom select'),
+    };
+  } finally { shell.style.width = originalWidth; }
+}
+
+async function assertPreviewToolbar(ui) {
+  const expected = { actions: [true, true], insideCanvas: false, zoom: true };
+  assert.deepEqual(await ui.evaluate('(' + toolbarControls.toString() + ')()'), expected);
+  assert.deepEqual(await ui.evaluate('(' + toolbarControls.toString() + ')(280)'), expected, 'controls wrap above the preview at narrow widths');
+}
+
+async function exercisePreviewToolbar(ui) {
+  const focus = '.form-preview-toolbar [data-edit-action=focusOrder]';
+  const click = selector => ui.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  await click(focus);
+  await until(() => ui.evaluate('document.querySelector(' + JSON.stringify(focus)
+    + ')?.getAttribute("aria-pressed")==="true" && !!document.querySelector(".form-focus-order")'), 'Tab order opened from the toolbar');
+  await click(focus);
+  await until(() => ui.evaluate('!document.querySelector(".form-focus-order")'), 'Tab order closed');
+  await click('.form-preview-toolbar [data-edit-action=compareInterfaces]');
+  await until(() => ui.evaluate('document.querySelectorAll(".form-comparison .taxi-preview").length === 2'), 'comparison opened from the toolbar');
+  await click('.form-comparison > header button');
+  await until(() => ui.evaluate('!document.querySelector(".form-comparison")'), 'returned to the form');
+  await assertPreviewToolbar(ui);
+}
+
 async function run() {
   const fixture = JSON.parse(process.env.ESKA_HOST_FIXTURE), form = fixture.form;
   assert.ok(form);
@@ -107,6 +151,8 @@ async function run() {
   assert.ok(geometry.input.width>211,'automatic string grows beyond its preferred width');
   assert.equal(geometry.script,true);
   const shellGeometry = await shellResize(ui, service, view);
+  await assertPreviewToolbar(ui);
+  await exercisePreviewToolbar(ui);
   const oldRoot = await ui.evaluate("globalThis.__formRoot=document.querySelector('.taxi-form-frame');true"); assert.equal(oldRoot, true);
   assert.equal(await ui.evaluate("document.querySelectorAll('.taxi-input--incomplete').length"), 1);
   await replace(document, '<AutoMarkIncomplete>true</AutoMarkIncomplete>', '<AutoMarkIncomplete>false</AutoMarkIncomplete>');
@@ -128,6 +174,7 @@ async function run() {
   const detached = view.frames.get('preview');
   const detachedUi = await frame({detached:true, state:{title: detached.panel.title }});
   await until(async () => await detachedUi.evaluate("document.querySelectorAll('.taxi-input').length===1"), 'detached DOM ready');
+  await assertPreviewToolbar(detachedUi);
   const targets = await detachedUi.targets();
   const floating=await detachedUi.nativeWindow({detached:true});assert.equal(floating.url,'about:blank','native floating workbench exists');
   await detachedUi.captureTarget(floating.targetId,`form-detached-${vscode.env.language}.png`);
@@ -201,7 +248,7 @@ async function run() {
   await Promise.all([...service.closing]);
   await assert.rejects(()=>explorer.connection.request(view.tree.session.sessionId,'form/get',{projectId:view.entry.project.info.projectId,generation:view.entry.project.info.generation,formSessionId:sessionId}), error=>error.details?.reason==='unknown_form_session');
   await explorer.shutdown();
-  await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: true, formPreview: true, locale: vscode.env.language, geometry, shellGeometry, dirty: true, incompleteMarkDirtyXml: true, detached: true, repeatedDetachFocus: true, invalidXml: true, undo: true, external: true, navigation: true, initialInvalidRecovery: true, ownerClosedBeforeDock: true, independentForms: true, sourceWritesDuringViewing: false }));
+  await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: true, formPreview: true, locale: vscode.env.language, geometry, shellGeometry, previewToolbar: { attached: true, detached: true, narrow: true, actions: true }, dirty: true, incompleteMarkDirtyXml: true, detached: true, repeatedDetachFocus: true, invalidXml: true, undo: true, external: true, navigation: true, initialInvalidRecovery: true, ownerClosedBeforeDock: true, independentForms: true, sourceWritesDuringViewing: false }));
 }
 
 exports.run = async function () {

@@ -32,11 +32,12 @@
 }
 .form-toolbar[hidden] { display: none; }
 .form-preview-toolbar {
-  display: flex; align-items: center; flex: 0 0 auto; gap: 6px;
-  min-height: 29px; padding: 0 8px; border-bottom: 1px solid var(--inspector-border);
+  display: flex; align-items: center; flex: 0 0 auto; flex-wrap: wrap; gap: 4px 6px;
+  min-height: 29px; padding: 3px 8px; border-bottom: 1px solid var(--inspector-border);
   background: var(--inspector-header);
 }
 .form-preview-toolbar > span { flex: 1; font-weight: 600; }
+.form-preview-toolbar button[aria-pressed="true"] { outline: 1px solid var(--inspector-focus); }
 .form-menu-toggle { display: flex; gap: 4px; align-items: center; padding: 2px 5px; }
 .form-global-search { position: relative; flex: 1 1 164px; min-width: 0; }
 .form-search-results, .form-action-menu {
@@ -458,7 +459,7 @@
 .form-property-record dt, .form-property-qualifiers dt { color: var(--inspector-muted); }
 .form-property-record dd, .form-property-qualifiers dd { margin: 1px 0 0 8px; }
 
-:is(.form-toolbar,.form-inspectors) :is(button,select,[tabindex],[role=tree],[role=treegrid],summary):focus-visible {
+:is(.form-toolbar,.form-preview-toolbar,.form-inspectors) :is(button,select,[tabindex],[role=tree],[role=treegrid],summary):focus-visible {
   outline: 1px solid var(--inspector-focus);
   outline-offset: -1px;
 }

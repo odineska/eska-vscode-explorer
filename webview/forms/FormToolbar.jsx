@@ -1,5 +1,6 @@
-import { For, Show } from 'solid-js';
+import { For, Show, onSettled } from 'solid-js';
 import { FormSearch } from './FormSearch.jsx';
+import { comparisonStrings } from './ComparisonPreview.jsx';
 import { InspectorIcon, InspectorIconButton } from './InspectorIcon.jsx';
 
 export function FormToolbar(props) {
@@ -33,7 +34,15 @@ export function FormToolbar(props) {
 
 export function PreviewToolbar(props) {
   const c = props.controller, state = c.state, s = state.strings;
-  return <div class="form-preview-toolbar">
+  let toolbar;
+  onSettled(() => {
+    const measure = () => props.onResize(toolbar.getBoundingClientRect().height);
+    const observer = new ResizeObserver(measure);
+    observer.observe(toolbar);
+    measure();
+    return () => observer.disconnect();
+  });
+  return <div class="form-preview-toolbar" ref={toolbar}>
     <span>{s.preview}</span>
     <label class="form-zoom">{s.zoom}<select aria-label={s.zoom} value={state.ui.zoom}
       onChange={event => c.ui('zoom', Number(event.currentTarget.value))}>
@@ -43,6 +52,10 @@ export function PreviewToolbar(props) {
       value={state.ui.previewTheme} onChange={event => c.ui('previewTheme', event.currentTarget.value)}>
       <option value="vscode">{s.previewVscode}</option><option value="light">{s.previewLight}</option><option value="dark">{s.previewDark}</option>
     </select></label></Show>
+    <Show when={!props.comparing}>
+      <button type="button" data-edit-action="focusOrder" aria-pressed={String(props.showFocus)} onClick={props.toggleFocus}>{s.focusOrder}</button>
+      <button type="button" data-edit-action="compareInterfaces" onClick={props.compare}>{comparisonStrings(state.locale).compare}</button>
+    </Show>
     <Show when={state.role === 'preview'}><InspectorIconButton icon="pip" label={s.dock} action="dockPreview"
       onClick={() => c.post({ type: 'dock' })}/></Show>
   </div>;
