@@ -11,7 +11,7 @@ import { SCM_CHECKOUT } from "./scm-repository.js";
 import { GIGACODE_EXTENSION, GIGACODE_GENERATE, GIT_EXTENSION, findToolbarCommand, toolbarFromManifest,
   type Toolbar, type ToolbarCommand, type ToolbarItem } from "./scm-toolbar.js";
 import { ANTIGRAVITY_EXTENSION, ANTIGRAVITY_GENERATE, AntigravityError, generateAntigravityCommit } from "./scm-antigravity.js";
-import { StagedPatchError, readStagedPatch } from "./scm-staged-patch.js";
+import { STAGED_PATCH_LIMIT_KIB, StagedPatchError, readStagedPatch } from "./scm-staged-patch.js";
 import { stageSelectedLines } from "./scm-line-staging.js";
 import { saveScmScope, ScmSaveError } from "./scm-save.js";
 import type { ProjectCommandTarget } from "./project-command.js";
@@ -470,7 +470,9 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         throw new Error(this.text(keys[error.reason]));
       }
       if (error instanceof StagedPatchError) {
-        throw new Error(this.text(error.code === "tooLarge" ? "scmAntigravityPatchTooLarge" : "scmAntigravityGitFailed"));
+        throw new Error(error.code === "tooLarge"
+          ? this.text("scmAntigravityPatchTooLarge", String(STAGED_PATCH_LIMIT_KIB))
+          : this.text("scmAntigravityGitFailed"));
       }
       throw error;
     } finally {

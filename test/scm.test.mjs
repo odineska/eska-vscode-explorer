@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter as NodeEventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -922,6 +924,67 @@ test('Antigravity preserves edits and supports cancelling the current request', 
   assert.equal(signal.aborted, true);
   assert.equal(repo().message, '');
   assert.deepEqual(h.errors, []);
+});
+
+test('Antigravity sends a 512 KiB patch in one conversation and stops after a failed turn', async t => {
+  const partBytes = 176 * 1024;
+  const limit = 512 * 1024;
+  const patch = 'x'.repeat(partBytes - 1) + 'я' + 'y'.repeat(limit - partBytes - 1);
+  assert.equal(Buffer.byteLength(patch), limit);
+
+  function conversation(replies) {
+    const prompts = [];
+    const { generateAntigravityCommit } = load('scm-antigravity', {
+      'node:fs/promises': { async access() {}, async stat() { return { isFile: () => true }; },
+        async mkdtemp() { return root; }, async mkdir() {}, async writeFile() {}, async rm() {} },
+      'node:child_process': { spawn() {
+        const child = new NodeEventEmitter();
+        child.stdin = new PassThrough();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.kill = () => child.emit('close', null);
+        const emit = event => child.stdout.write(JSON.stringify(event) + '\n');
+        child.stdin.setEncoding('utf8').on('data', value => {
+          const input = JSON.parse(value);
+          assert.equal(input.event, 'user');
+          const turn = prompts.push(input.message.content);
+          assert.ok(turn <= replies.length);
+          setImmediate(() => {
+            emit({ event: 'result', result: replies[turn - 1] });
+            if (turn === replies.length) {
+              assert.equal(child.stdin.writableEnded, true);
+              child.emit('close', 0);
+            }
+          });
+        });
+        setImmediate(() => emit({ event: 'init', init: { agent: 'eska-commit-message', permission_mode: 'strict' } }));
+        return child;
+      } },
+    }, { Error });
+    return { prompts, result: generateAntigravityCommit(patch, true, new AbortController().signal) };
+  }
+
+  await t.test('uses the final reply and preserves the multibyte boundary', async () => {
+    const { prompts, result } = conversation([
+      { status: 'SUCCESS', response: 'OK' }, { status: 'SUCCESS', response: 'OK' },
+      { status: 'SUCCESS', response: 'fix: Изменена форма' },
+    ]);
+    assert.equal(await result, 'fix: Изменена форма');
+    assert.equal(prompts.length, 3);
+    assert.ok(prompts.every(prompt => Buffer.byteLength(prompt) < 192_000));
+    const parts = prompts.map((prompt, index) => {
+      assert.ok(prompt.startsWith(`Staged Git diff, part ${index + 1} of 3.`));
+      return prompt.slice(prompt.indexOf('\n\n') + 2);
+    });
+    assert.ok(parts[1].startsWith('я'));
+    assert.equal(parts.join(''), patch);
+  });
+
+  await t.test('keeps remaining parts local when the first turn fails', async () => {
+    const { prompts, result } = conversation([{ status: 'ERROR' }]);
+    await assert.rejects(result, error => error.reason === 'failed');
+    assert.equal(prompts.length, 1);
+  });
 });
 
 async function untilScm(condition) {
