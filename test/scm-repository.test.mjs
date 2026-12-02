@@ -358,3 +358,22 @@ test('history keeps old backends usable and distinguishes a stale cursor from a 
   assert.deepEqual(Array.from(calls.at(-1)), ['--project-dir', root, '__bridge', 'scm-history', '--cursor', 'stale']);
   await assert.rejects(repo.history('bad', signal), { message: 'scmHistoryFailed' });
 });
+
+test('commit messages are fetched by ID and preserve UTF-8 and declared Git encodings', async t => {
+  const id = 'a'.repeat(40);
+  const message = 'Заголовок\n\n    Строка.\n\nRefs: #42\n';
+  const { EskaRepository, calls } = load(false, '', async args => {
+    if (args.includes(id)) return { message, message_encoding: 'utf-8', git_encoding: null };
+    return { message: '%63%61%66%E9%0A', message_encoding: 'percent', git_encoding: 'ISO-8859-1' };
+  });
+  const root = resolve('history project');
+  const repo = new EskaRepository(root, '/bin/eska-vcs', key => key);
+  t.after(() => repo.dispose());
+  const signal = new AbortController().signal;
+  await assert.rejects(repo.commitMessage(id, signal), { message: 'scmHistoryMessageUpdateRequired' });
+  assert.equal(calls.length, 0);
+  repo.historyMessageAvailable = true;
+  assert.equal(await repo.commitMessage(id, signal), message);
+  assert.deepEqual(Array.from(calls[0]), ['--project-dir', root, '__bridge', 'scm-commit-message', '--', id]);
+  assert.equal(await repo.commitMessage('b'.repeat(40), signal), 'café\n');
+});

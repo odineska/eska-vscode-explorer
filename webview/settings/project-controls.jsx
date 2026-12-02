@@ -11,7 +11,8 @@ function isCompactInteger(option) {
 
 export function SettingsGroup(props) {
   const id = createUniqueId();
-  return <section class="settings-group" aria-labelledby={id}>
+  return <section class={{ "settings-group": true, "eska-progress-surface": props.busy !== undefined }}
+    aria-busy={props.busy === undefined ? undefined : String(props.busy)} aria-labelledby={id}>
     <header class="group-heading"><h2 id={id}>
       <span class="settings-icon" data-icon={props.icon ?? "attributes"} aria-hidden="true"/>{props.title}
     </h2>{props.action}</header>

@@ -139,7 +139,7 @@ function FormattingExample(props) {
       timer = setTimeout(() => request(), 300);
     }
   });
-  return <SettingsGroup title={word(props.locale, "Пример форматирования", "Formatting example")} icon="module">
+  return <SettingsGroup title={word(props.locale, "Пример форматирования", "Formatting example")} icon="module" busy={!!pending()}>
     <Button type="button" disabled={!!pending()} onClick={() => request(true)}>
       {word(props.locale, "Показать на примере", "Show an example")}
     </Button>

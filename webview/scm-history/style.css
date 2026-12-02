@@ -30,6 +30,10 @@ button:focus-visible, select:focus-visible { outline: 1px solid var(--vscode-foc
 
 .history-repository-name { padding: 5px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); }
 .history-details { padding: 8px 12px; border-top: 1px solid var(--vscode-panel-border); overflow-wrap: anywhere; }
+.history-details-close { position: sticky; top: 0; float: inline-end; margin-inline-start: 6px; width: 24px; height: 24px; padding: 0; border: 0; background: var(--vscode-sideBar-background); font-size: 18px; line-height: 1; }
+.history-details-close:hover { background: var(--vscode-toolbar-hoverBackground); }
+.history-message { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }
+.history-message-status { color: var(--vscode-descriptionForeground); }
 .history-details dl { margin: 6px 0; }.history-details dt { color: var(--vscode-descriptionForeground); margin-top: 4px; }.history-details dd { margin: 0; }.history-parent { display: block; }
 
 html, body { height: 100%; overflow: hidden; }

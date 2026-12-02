@@ -28,3 +28,21 @@ export function parseHistoryPage(value: Record<string, unknown>): HistoryPage {
   }
   return { commits, next_cursor };
 }
+
+export function parseCommitMessage(value: Record<string, unknown>): string {
+  const { message, message_encoding, git_encoding } = value;
+  if (typeof message === "string") {
+    if (message_encoding === "utf-8") return message;
+    if (message_encoding === "percent") {
+      const bytes = Buffer.from(message.replace(/%([a-f\d]{2})/gi, "$1"), "hex");
+      if (bytes.length * 3 === message.length) {
+        if (typeof git_encoding === "string") {
+          try { return new TextDecoder(git_encoding, { ignoreBOM: true }).decode(bytes); }
+          catch { /* An unknown Git encoding still permits readable UTF-8 text. */ }
+        }
+        return bytes.toString("utf8");
+      }
+    }
+  }
+  throw new Error("Invalid SCM commit message");
+}

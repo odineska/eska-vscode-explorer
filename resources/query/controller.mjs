@@ -786,7 +786,8 @@ export function createDesignerController(api, root, changed) {
       root.setAttribute("aria-busy", String(state.busy));
       render(false);
     } else if (event.data?.type === "error") {
-      if (state) { state={...state,busy:false}; root.setAttribute("aria-busy","false"); }
+      root.setAttribute("aria-busy","false");
+      if (state) state={...state,busy:false};
       if (pendingEdit) { editing = pendingEdit; render(); }
       errorText = event.data.text; render();
     }

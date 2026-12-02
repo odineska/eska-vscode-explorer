@@ -289,7 +289,8 @@ function App() {
     if (section() === "run") local.load();
     else shared.request(file(), "show");
   }
-  return <article class="settings-page">
+  return <article class="settings-page eska-progress-surface" aria-busy={String(section() === "run"
+    ? !!local.write() || local.result()?.status === "pending" : !!shared.read(file()).pending)}>
     <header class="settings-heading">
       <div>
         <h1>{title}</h1>

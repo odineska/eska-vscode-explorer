@@ -7,6 +7,7 @@ import { changeCaption, changeGroups, changeIdentity, changes, insideRepository,
 import { button, fileActions, fileInline, fileMenu, groupActions, groupCommands, isFileAction, isFileMutation, isGroupAction, type FileAction, type ScmAction } from "./scm-actions.js";
 import { executeFileAction, openGroupChanges } from "./scm-file-actions.js";
 import { ScmMonitors } from "./scm-monitor.js";
+import { ScmProgress } from "./scm-progress.js";
 import { SCM_CHECKOUT } from "./scm-repository.js";
 import { GIGACODE_EXTENSION, GIGACODE_GENERATE, GIT_EXTENSION, findToolbarCommand, toolbarFromManifest,
   type Toolbar, type ToolbarCommand, type ToolbarItem } from "./scm-toolbar.js";
@@ -65,11 +66,13 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   private timer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private busy = false;
+  private readonly pendingActions = new Set<Promise<unknown>>();
   private generating: GitRepository | undefined;
   private generation: { request: AbortController; label: string } | undefined;
   private commitGenerators: CommitGenerator[] = [];
   private ready = false;
   private notice: string | undefined;
+  private readonly progress = new ScmProgress(done => vscode.window.withProgress({ location: { viewId: prefix } }, () => done));
 
   constructor(private readonly context: vscode.ExtensionContext, private readonly git: GitRepositories, private readonly language: () => string,
     private readonly ensureTree: () => Promise<void>, private readonly log: (text: string) => void) {
@@ -101,13 +104,14 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     this.viewSubscriptions.push(view.webview.onDidReceiveMessage(value => { void this.receive(value); }),
       view.onDidChangeVisibility(() => {
         if (view.visible) {
+          this.resumeProgress();
           void this.connect();
           this.invalidate();
           void this.refreshCommitGenerators().then(() => this.publish()).catch(error => this.log(String(error)));
-        } else this.monitors.synchronize([]);
+        } else { this.monitors.synchronize([]); this.progress.cancel(); }
       }),
       view.onDidDispose(() => { if (this.view === view) {
-        this.view = undefined; this.ready = false; this.monitors.synchronize([]); this.invalidate();
+        this.view = undefined; this.ready = false; this.monitors.synchronize([]); this.progress.cancel(); this.invalidate();
       } }));
     const nonce = randomBytes(16).toString("hex");
     const uri = (...parts: string[]) => view.webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, ...parts));
@@ -428,20 +432,20 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         if (selecting) {
           await vscode.workspace.getConfiguration("eska.explorer.scm").update("commitGenerator", chosen.id, vscode.ConfigurationTarget.Global);
         } else await this.generateCommitMessage(root, chosen);
-      });
+      }, false);
       return;
     }
     await this.runAction(async () => {
       this.validRepository(root);
       if (!vscode.workspace.isTrusted) throw new Error(this.text("scmUntrusted"));
-      if (command.id === GIGACODE_GENERATE) this.generating = repository;
+      if (command.id === GIGACODE_GENERATE) { this.progress.cancel(); this.generating = repository; }
       try {
         await this.publish();
         if (command.id === "git.checkout" && repository.scmProvider === "eska") {
           await vscode.commands.executeCommand(SCM_CHECKOUT, repository.rootUri.fsPath);
         } else await this.git.runNativeToolbarCommand(repository, command.id);
       } finally { this.generating = undefined; }
-    });
+    }, command.id !== GIGACODE_GENERATE);
   }
 
   private async refreshCommitGenerators(): Promise<void> {
@@ -487,7 +491,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     const { signal } = request;
     const read = () => readStagedPatch(repository.rootUri.fsPath, signal, this.git.nativeGitExecutable);
     this.generation = { request, label: generator.label };
-    this.generating = repository;
+    this.progress.cancel(); this.generating = repository;
     try {
       await this.publish();
       const patch = await read();
@@ -579,11 +583,14 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     try {
       if (value.type === "ready") {
         this.ready = true;
-        await Promise.all([this.connect(), this.refreshCommitGenerators()]);
-        await this.publish();
+        this.resumeProgress();
+        await this.withProgress(async () => {
+          await Promise.all([this.connect(), this.refreshCommitGenerators()]);
+          await this.publish();
+        });
         return;
       }
-      if (value.type === "rows") { await this.publishPage(value); return; }
+      if (value.type === "rows") { await this.withProgress(() => this.publishPage(value)); return; }
       if (value.type === "cancelGeneration" && this.generating && this.generation
         && value.repository === this.generating.rootUri.toString() && value.repositoryToken === this.token(this.generating)) {
         this.generation.request.abort();
@@ -677,19 +684,37 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     return keys;
   }
 
-  private async runAction(action: () => Promise<void>): Promise<void> {
+  private async runAction(action: () => Promise<void>, showProgress = true): Promise<void> {
     if (this.disposed || this.busy) return;
-    this.busy = true;
-    try { await action(); }
-    catch (error) { this.report(error); }
-    finally {
-      this.busy = false;
-      for (const [repository, draft] of this.deferredDrafts) {
-        if (this.git.repositories.includes(repository)) repository.inputBox.value = draft.value;
+    const run = async () => {
+      this.busy = true;
+      try { await action(); }
+      catch (error) { this.report(error); }
+      finally {
+        this.busy = false;
+        for (const [repository, draft] of this.deferredDrafts) {
+          if (this.git.repositories.includes(repository)) repository.inputBox.value = draft.value;
+        }
+        this.deferredDrafts.clear();
+        this.invalidate(); await this.publish();
       }
-      this.deferredDrafts.clear();
-      this.invalidate(); await this.publish();
+    };
+    if (showProgress) await this.withProgress(run); else await run();
+  }
+
+  /** Reattach presentation to existing work when the view returns; never rerun Git. */
+  private resumeProgress(): void {
+    for (const pending of this.pendingActions) {
+      void this.withProgress(() => pending).catch(error => this.log(String(error)));
     }
+  }
+
+  private async withProgress<T>(operation: () => Promise<T>): Promise<T> {
+    const pending = operation();
+    this.pendingActions.add(pending);
+    try {
+      return this.view?.visible && !this.generating ? await this.progress.run(() => pending) : await pending;
+    } finally { this.pendingActions.delete(pending); }
   }
 
   private async execute(action: ScmAction, value?: unknown, selected?: unknown): Promise<void> {
@@ -899,15 +924,17 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   }
 
   private async refresh(): Promise<void> {
-    this.git.retryScm();
-    await Promise.all([this.connect(), this.refreshCommitGenerators()]);
-    this.labelCache = new WeakMap();
-    try { for (const repository of this.git.repositories) if (this.relevant(repository)) {
-      this.monitors.restart(repository.rootUri.fsPath);
-      await repository.status();
-    } }
-    catch (error) { this.report(error); }
-    this.invalidate(); await this.publish();
+    await this.withProgress(async () => {
+      this.git.retryScm();
+      await Promise.all([this.connect(), this.refreshCommitGenerators()]);
+      this.labelCache = new WeakMap();
+      try { for (const repository of this.git.repositories) if (this.relevant(repository)) {
+        this.monitors.restart(repository.rootUri.fsPath);
+        await repository.status();
+      } }
+      catch (error) { this.report(error); }
+      this.invalidate(); await this.publish();
+    });
   }
 
   private report(error: unknown): void {
@@ -918,7 +945,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   private text(key: MessageKey, ...values: string[]): string { return message(vscode.env.language, key, ...values); }
 
   dispose(): void {
-    this.disposed = true; this.revision++; clearTimeout(this.timer);
+    this.disposed = true; this.revision++; clearTimeout(this.timer); this.progress.dispose(); this.pendingActions.clear();
     this.generation?.request.abort();
     for (const subscription of [...this.viewSubscriptions.splice(0), ...this.subscriptions.splice(0)]) subscription.dispose();
     this.entries.clear(); this.roots = undefined; this.view = undefined; this.ready = false;

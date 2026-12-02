@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { Status } from "./git-status.js";
 import { SCM_EMPTY } from "./scm-actions.js";
 import type { GitRepository } from "./git-api.js";
-import { parseHistoryPage, type HistoryPage } from "./scm-history-page.js";
+import { parseCommitMessage, parseHistoryPage, type HistoryPage } from "./scm-history-page.js";
 import { parseScmSnapshot, type ScmMonitorSnapshot } from "./scm-monitor.js";
 import { isRecord, MAX_RESPONSE } from "./protocol.js";
 import { nativePath, sourceKey } from "./source.js";
@@ -62,7 +62,7 @@ export async function scmBridge(executable: string, root: string, operation: str
 /** Discover the Git root through a read-only backend capability probe. */
 export async function discoverScmRoot(projectRoot: string, projectExecutable: string, signal?: AbortSignal): Promise<{
   root: string; executable: string; mutationsAvailable: boolean; branchesAvailable: boolean; lineStagingAvailable: boolean; branchActionsAvailable: boolean;
-  safeSwitchAvailable: boolean; historyAvailable: boolean;
+  safeSwitchAvailable: boolean; historyAvailable: boolean; historyMessageAvailable: boolean;
 } | undefined> {
   try {
     const executable = await findTool("eska-vcs", "eska-vcs", dirname(projectExecutable));
@@ -82,7 +82,7 @@ export async function discoverScmRoot(projectRoot: string, projectExecutable: st
     return { root, executable, mutationsAvailable: data.mutations_available === true,
       branchesAvailable: data.branches_available === true, lineStagingAvailable: data.line_staging_available === true,
       branchActionsAvailable: data.branch_actions_available === true, safeSwitchAvailable: data.safe_switch_available === true,
-      historyAvailable: data.history_available === true };
+      historyAvailable: data.history_available === true, historyMessageAvailable: data.history_message_available === true };
   } catch { return; }
 }
 
@@ -90,6 +90,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   readonly scmProvider = "eska";
   kind?: NonNullable<GitRepository["kind"]>;
   historyAvailable = false;
+  historyMessageAvailable = false;
   readonly rootUri: vscode.Uri;
   readonly inputBox: { value: string };
   private draft = "";
@@ -170,6 +171,16 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
         throw Object.assign(new Error(this.text("scmHistoryChanged")), { code: cause.code });
       }
       throw new Error(this.text("scmHistoryFailed"), { cause });
+    }
+  }
+  async commitMessage(id: string, signal: AbortSignal): Promise<string> {
+    if (!this.historyMessageAvailable) throw new Error(this.text("scmHistoryMessageUpdateRequired"));
+    const scope = AbortSignal.any([signal, this.abort.signal]);
+    try {
+      return parseCommitMessage(await scmBridge(this.executable, this.rootUri.fsPath, "scm-commit-message", ["--", id], scope));
+    } catch (cause) {
+      scope.throwIfAborted();
+      throw new Error(this.text("scmHistoryMessageFailed"), { cause });
     }
   }
   async branches(): Promise<string[]> {

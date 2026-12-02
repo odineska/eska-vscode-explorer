@@ -53,7 +53,7 @@ const viewId = 'eska.explorer.scm';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function setup(repositories = [repository()], trees = [context()], manifests = new Map(), commitGenerator) {
-  const registered = new Map(), invoked = [], warnings = [], errors = [], snapshots = [], settings = new Map();
+  const registered = new Map(), invoked = [], warnings = [], errors = [], snapshots = [], settings = new Map(), progress = [];
   const gitChanged = new EventEmitter(), received = new EventEmitter();
   const projects = trees.map(tree => tree.connection.state.target).map(target => ({ root: target.path, projectExecutable: target.executable, mode: 'both' }));
   const git = { canUseNativeToolbar: () => true, async runNativeToolbarCommand(repo, id) {
@@ -77,7 +77,10 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
         get: (key, fallback) => settings.get(section + '.' + key) ?? fallback,
         update: async (key, value) => { settings.set(section + '.' + key, value); },
       }) },
-    window: { registerWebviewViewProvider: (id, provider) => { registeredView = { id, provider }; return disposable; },
+    window: { withProgress(options, task) {
+      const current = { options, finished: false }; progress.push(current);
+      return Promise.resolve().then(task).finally(() => { current.finished = true; });
+    }, registerWebviewViewProvider: (id, provider) => { registeredView = { id, provider }; return disposable; },
       showQuickPick: async items => items.find(item => item.command?.id === 'git.fetch'),
       showErrorMessage: async text => { errors.push(text); },
       showInformationMessage: async () => {},
@@ -125,7 +128,7 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
     repositoryToken: snapshot().repositories.find(repo => repo.key === repository)?.repositoryToken,
     revision: snapshot().revision,
   });
-  return { provider, vscode, settings, git, gitChanged, invoked, warnings, errors, view, trees, snapshot, input, rows, pages, requestRows, command, send, save, monitor, visibility,
+  return { provider, vscode, settings, progress, git, gitChanged, invoked, warnings, errors, view, trees, snapshot, input, rows, pages, requestRows, command, send, save, monitor, visibility,
     ready: () => send({ type: 'ready' }), extensionsChanged,
     refresh: () => registered.get(`${viewId}.refresh`)(),
     edit: (repository, value, editId, overrides) => send({ type: 'message', ...payload(repository, value, editId), ...overrides }),
@@ -1054,3 +1057,119 @@ async function untilScm(condition) {
   }
   assert.fail('SCM snapshot was not updated');
 }
+
+
+test('view progress spans the mutation and final snapshot, but not watcher invalidations', async t => {
+  const repo = repository(), h = setup([repo]); t.after(() => h.provider.dispose());
+  await h.ready();
+  let finishMutation, finishPublish;
+  repo.add = () => new Promise(resolve => { finishMutation = resolve; });
+  const post = h.view.webview.postMessage;
+  h.view.webview.postMessage = value => value.type === 'snapshot' && !value.busy && finishMutation
+    ? new Promise(resolve => { finishPublish = () => { void post(value); resolve(true); }; }) : post(value);
+  const running = h.command('stage', h.rows()[0]);
+  await new Promise(resolve => setTimeout(resolve, 190));
+  assert.equal(h.progress.length, 1);
+  assert.equal(h.progress[0].options.location.viewId, viewId);
+  assert.equal(h.progress[0].finished, false);
+  finishMutation(); await flush();
+  assert.equal(typeof finishPublish, 'function');
+  assert.equal(h.progress[0].finished, false, 'final publish still belongs to operation');
+  finishPublish(); await running; await flush();
+  assert.equal(h.progress[0].finished, true);
+  h.view.webview.postMessage = post;
+  h.gitChanged.fire(repo); await new Promise(resolve => setTimeout(resolve, 190));
+  assert.equal(h.progress.length, 1, 'watcher-only invalidation stays quiet');
+});
+
+test('toolbar publish progress awaits its command and final snapshot without an extra status scan', async t => {
+  const repo = repository(); repo.state.remotes = [{ isReadOnly: false }];
+  const manifests = new Map([['vscode.git', { contributes: {
+    commands: [{ command: 'git.publish', title: 'Publish' }], menus: { 'scm/title': [{ command: 'git.publish' }] },
+  } }]]);
+  const h = setup([repo], [context()], manifests); t.after(() => h.provider.dispose());
+  await h.ready();
+  let finishCommand, finishPublish, commandFinished = false, statusCalls = 0;
+  h.git.runNativeToolbarCommand = () => new Promise(resolve => { finishCommand = () => { commandFinished = true; resolve(); }; });
+  repo.status = async () => { statusCalls++; };
+  const post = h.view.webview.postMessage;
+  h.view.webview.postMessage = value => value.type === 'snapshot' && !value.busy && commandFinished
+    ? new Promise(resolve => { finishPublish = () => { void post(value); resolve(true); }; }) : post(value);
+  const row = h.snapshot().repositories[0];
+  await h.send({ type: 'toolbar', repository: row.key, repositoryToken: row.repositoryToken, action: 'git.publish' });
+  await new Promise(resolve => setTimeout(resolve, 190));
+  assert.equal(h.progress.at(-1).finished, false);
+  finishCommand(); await flush();
+  assert.equal(typeof finishPublish, 'function');
+  assert.equal(h.progress.at(-1).finished, false);
+  assert.equal(statusCalls, 0);
+  finishPublish(); await flush(); await flush();
+  assert.equal(h.progress.at(-1).finished, true);
+  h.view.webview.postMessage = post;
+  h.git.runNativeToolbarCommand = async () => { await new Promise(resolve => setTimeout(resolve, 180)); throw new Error('publish failed'); };
+  await h.send({ type: 'toolbar', repository: row.key, repositoryToken: row.repositoryToken, action: 'git.publish' });
+  await new Promise(resolve => setTimeout(resolve, 220)); await flush();
+  assert.equal(h.progress.at(-1).finished, true);
+  assert.ok(h.errors.includes('publish failed'));
+});
+
+
+test('long commit generation uses only the existing accessible inline progress', async t => {
+  const repo = repository(); repo.state.indexChanges = [change(file, 0)];
+  const generator = { id: 'codex', label: 'Codex', executable: '/codex', generate: async (_patch, _options, signal) =>
+    new Promise(resolve => { signal.addEventListener('abort', () => resolve('cancelled'), { once: true }); }) };
+  const h = setup([repo], [context()], new Map(), { installed: () => [generator], read: async () => 'diff' });
+  t.after(() => h.provider.dispose()); await h.ready();
+  const row = h.snapshot().repositories[0];
+  await h.send({ type: 'toolbar', repository: row.key, repositoryToken: row.repositoryToken, action: SCM_GENERATE });
+  await new Promise(resolve => setTimeout(resolve, 190));
+  assert.equal(h.snapshot().repositories[0].generating, true);
+  assert.equal(h.progress.length, 0);
+  await h.send({ type: 'cancelGeneration', repository: row.key, repositoryToken: row.repositoryToken });
+  await flush(); await flush();
+  assert.equal(h.snapshot().repositories[0].generating, false);
+  assert.equal(h.snapshot().busy, false);
+  assert.equal(h.progress.length, 0);
+});
+
+
+for (const action of ['stage', 'commit']) test(`${action} progress resumes after hide and ready without repeating the operation`, async t => {
+  const repo = repository();
+  if (action === 'commit') { repo.state.indexChanges = [change(file, 0)]; repo.inputBox.value = 'draft'; }
+  const h = setup([repo]); t.after(() => h.provider.dispose()); await h.ready();
+  let finish, calls = 0, statusCalls = 0;
+  repo.status = async () => { statusCalls++; };
+  const wait = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  if (action === 'stage') repo.add = wait; else h.save.run = wait;
+  const selected = action === 'stage' ? h.rows()[0] : h.snapshot().repositories[0];
+  const running = h.command(action, selected);
+  await new Promise(resolve => setTimeout(resolve, 190));
+  assert.equal(calls, 1);
+  assert.equal(h.progress.length, 1);
+  assert.equal(h.progress[0].finished, false);
+  const beforeReveal = statusCalls;
+  h.view.visible = false; h.visibility.fire(); await flush();
+  assert.equal(h.progress[0].finished, true);
+  h.view.visible = true; h.visibility.fire(); await h.ready();
+  await new Promise(resolve => setTimeout(resolve, 190));
+  assert.equal(h.progress.length, 2, 'one new indicator for the same continuing operation');
+  assert.equal(h.progress[1].finished, false);
+  assert.equal(calls, 1, 'stage/commit is never repeated');
+  assert.equal(statusCalls, beforeReveal, 'reveal performs no new status scan');
+  finish(action === 'commit' ? true : undefined); await running; await flush();
+  assert.equal(h.progress[1].finished, true);
+  assert.equal(h.snapshot().busy, false);
+});
+
+
+test('manual refresh progress resumes the same status request after reveal', async t => {
+  const repo = repository(), h = setup([repo]); t.after(() => h.provider.dispose()); await h.ready();
+  let finish, statusCalls = 0;
+  repo.status = () => { statusCalls++; return new Promise(resolve => { finish = resolve; }); };
+  const running = h.refresh(); await new Promise(resolve => setTimeout(resolve, 190));
+  assert.equal(statusCalls, 1); assert.equal(h.progress[0].finished, false);
+  h.view.visible = false; h.visibility.fire(); await flush(); assert.equal(h.progress[0].finished, true);
+  h.view.visible = true; h.visibility.fire(); await h.ready(); await new Promise(resolve => setTimeout(resolve, 190));
+  assert.equal(statusCalls, 1); assert.equal(h.progress[1].finished, false);
+  finish(); await running; await flush(); assert.equal(h.progress[1].finished, true);
+});

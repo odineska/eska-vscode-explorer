@@ -34,12 +34,18 @@ export function registerScmHistory(extensionUri: vscode.Uri, git: GitRepositorie
       if (!owner || !vscode.workspace.isTrusted) throw new Error(text("scmRepositoryUnavailable"));
       return owner.history(cursor, signal);
     },
+    commitMessage: async (id, commit, signal) => {
+      const owner = git.historyRepositories.find(repo => repo.rootUri.fsPath === id);
+      if (!owner || !vscode.workspace.isTrusted) throw new Error(text("scmRepositoryUnavailable"));
+      return owner.commitMessage(commit, signal);
+    },
   }, {
     title: text("scmHistoryTitle"), repository: text("scmRepository"),
     loadMore: text("scmHistoryMore"), loading: text("scmHistoryLoading"), empty: text("scmHistoryEmpty"),
     noRepositories: text("scmHistoryNoRepositories"), retry: text("scmHistoryRetry"),
     commit: text("scmHistoryCommit"), author: text("scmHistoryAuthor"), date: text("scmHistoryDate"),
     hash: text("scmHistoryHash"), parents: text("scmHistoryParents"),
+    closeDetails: text("scmHistoryCloseDetails"), loadingMessage: text("scmHistoryLoadingMessage"),
   });
   return vscode.Disposable.from(view, changed, subscription, vscode.window.registerWebviewViewProvider(viewId, view),
     vscode.commands.registerCommand(`${viewId}.refresh`, () => view.refresh()), new vscode.Disposable(() => { void setVisible(false); }));

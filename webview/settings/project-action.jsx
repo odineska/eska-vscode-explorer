@@ -29,7 +29,7 @@ export function ProjectAction(props) {
   }
 
   return <>
-    <div class="settings-check-row">
+    <div class="settings-check-row eska-progress-surface" aria-busy={String(!!pending())}>
       <Button type="button" quiet data-project-action={props.action} onClick={run} disabled={!!pending()}>
         <span class="settings-icon" data-icon="check" aria-hidden="true"/>{label()}
       </Button>

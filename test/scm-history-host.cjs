@@ -50,9 +50,15 @@ async function attachHistory() {
   }
   try {
     const attached = new Set();
+    let frameCaptured = false;
     let scm;
     await until(async () => {
       await vscode.commands.executeCommand('eska.explorer.scmHistory.focus');
+      if (!frameCaptured) {
+        // The merged sidebar needs a rendered frame to size the new webview.
+        await send('Page.captureScreenshot', { format: 'png' });
+        frameCaptured = true;
+      }
       const { targetInfos } = await send('Target.getTargets');
       for (const target of targetInfos) {
         if (target.type !== 'iframe' || !target.url.startsWith('vscode-webview:') || attached.has(target.targetId)) continue;
@@ -62,7 +68,7 @@ async function attachHistory() {
       }
       for (const context of contexts) {
         try {
-          if (await evaluate("Boolean(document.querySelector('.history-root'))", context)) {
+          if (await evaluate("innerHeight > 150 && Boolean(document.querySelector('.history-root'))", context)) {
             scm = context;
             return true;
           }
@@ -112,10 +118,11 @@ exports.prepare = async function (fixture) {
   await git('add', '.');
   await git('commit', '-m', 'History main branch');
   const main = await git('rev-parse', 'HEAD');
-  await git('merge', '--no-ff', 'history-feature', '-m', 'History actual merge');
+  const mergeBody = 'Подробности слияния.\n\n    Вложенная строка.\n\nRefs: #42';
+  await git('merge', '--no-ff', 'history-feature', '-m', 'History actual merge', '-m', mergeBody);
   const merge = await git('rev-parse', 'HEAD');
   assert.deepEqual((await git('show', '-s', '--format=%P', merge)).split(' '), [main, feature]);
-  fixture.history = { base, main, feature, merge };
+  fixture.history = { base, main, feature, merge, mergeMessage: 'History actual merge\n\n' + mergeBody + '\n' };
 };
 
 /** Real merge topology and mode visibility in an isolated native VS Code window. */
@@ -129,20 +136,17 @@ exports.run = async function () {
   try {
     await vscode.workspace.getConfiguration('git').update('enabled', false, vscode.ConfigurationTarget.Workspace);
     await config.update('scm.mode', 'eska', vscode.ConfigurationTarget.Workspace);
-    const { base, main, feature, merge } = fixture.history;
+    const { base, main, feature, merge, mergeMessage } = fixture.history;
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(fixture.module));
     await vscode.extensions.all.find(extension => extension.packageJSON.name === 'eska-explorer').activate();
     await command('eska.explorer.connect');
     await command('workbench.view.scm');
     await command('eska.explorer.scmHistory.focus');
-    ui = await attachHistory();
     const removeViews = (await vscode.commands.getCommands(true)).filter(id => /scm/i.test(id) && id.endsWith('.removeView') && !id.includes('scmHistory'));
     assert.ok(removeViews.includes('eska.explorer.scm.removeView'), 'native hide view command available');
     for (const id of removeViews) await command(id);
     await command('eska.explorer.scmHistory.focus');
-    ui.close();
     ui = await attachHistory();
-    await until(() => ui.webview('innerHeight > 150'), 'expanded graph has a usable viewport');
     await until(() => ui.webview(`['History actual merge', 'History main branch', 'History feature branch'].every(value => document.body.innerText.includes(value))`), 'both branches and merge rendered');
     assert.equal(await ui.workbench(`[...document.querySelectorAll('.pane-header')].some(node => node.innerText.toLowerCase().includes(${JSON.stringify(vscode.env.language.startsWith('ru') ? 'eska: граф коммитов' : 'eska: commit graph')}) && node.parentElement.getBoundingClientRect().height > 0)`), true, 'history panel visible in workbench');
     const text = await ui.webview('document.body.innerText');
@@ -154,7 +158,18 @@ exports.run = async function () {
     assert.deepEqual(mergeRow.parents, [main, feature], 'merge graph draws both real parent edges');
     await ui.webview(`document.querySelector('[data-id="${merge}"]').click()`);
     await until(() => ui.webview(`(() => { const text = document.querySelector('.history-details')?.textContent ?? ''; return ${JSON.stringify([merge, main, feature])}.every(id => text.includes(id)); })()`), 'selected merge details show SHA and both parents');
-    checks.push('real-merge-both-branches-rendered', 'merge-details-sha-parents');
+    const messageText = () => ui.webview("document.querySelector('.history-message')?.textContent");
+    await until(async () => await messageText() === mergeMessage, 'entire multiline message with indentation and trailer');
+    const clickCommit = id => ui.webview('document.getElementById(' + JSON.stringify('history-row-' + id) + ').click()');
+    await clickCommit(merge);
+    await until(() => ui.webview("!document.querySelector('.history-details') && !document.querySelector('.history-row[aria-expanded=true]')"), 'second click collapses details');
+    await clickCommit(feature);
+    await until(async () => await messageText() === 'History feature branch\n', 'selecting another commit shows its own message');
+    await ui.webview("document.querySelector('.history-details-close').click()");
+    await until(() => ui.webview("!document.querySelector('.history-details') && document.activeElement.classList.contains('history-row')"), 'close button hides details and restores row focus');
+    await clickCommit(merge);
+    await until(async () => await messageText() === mergeMessage, 'details can be opened again');
+    checks.push('real-merge-both-branches-rendered', 'merge-details-sha-parents', 'full-commit-message', 'collapse-commit-details');
     const firstPage = await ui.webview(`[...document.querySelectorAll('.history-row')].map(row => row.dataset.id)`);
     assert.equal(firstPage.length, 100, 'first history page has 100 commits');
     assert.equal(firstPage[0], merge);
@@ -163,7 +178,7 @@ exports.run = async function () {
     await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 109 && document.body.innerText.includes('History baseline')`), 'load more appends the second history page');
     assert.deepEqual(await ui.webview(`[...document.querySelectorAll('.history-row')].slice(0, 100).map(row => row.dataset.id)`), firstPage, 'first page order retained');
     assert.equal(await ui.webview(`document.querySelector('.history-row')?.dataset.retained`), 'first-page', 'first commit DOM retained');
-    assert.equal(await ui.webview(`document.querySelector('.history-row')?.getAttribute('aria-pressed')`), 'true', 'selected merge retained');
+    assert.equal(await ui.webview(`document.querySelector('.history-row')?.getAttribute('aria-expanded')`), 'true', 'selected merge retained');
     await until(() => ui.webview(`(() => { const node = document.querySelector('.history-details'); const rect = node?.getBoundingClientRect(); return !!rect && rect.height > 0 && rect.top >= -1 && rect.bottom <= innerHeight + 1 && ${JSON.stringify([merge, main, feature])}.every(id => node.textContent.includes(id)); })()`), 'selected details remain visible after second page');
     checks.push('load-more-retains-first-page-and-visible-details');
     // Exercise the real Solid DOM lifecycle, including fresh option identities on
