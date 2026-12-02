@@ -13,7 +13,7 @@ const add = (map, key, value) => {
 
 export function inspectorNodeName(node, strings) {
   if (node.kind === 'Form') return strings.form;
-  return node.name || (node.kind === 'AutoCommandBar' ? strings.commandBar : node.kind ?? node.xmlName?.name);
+  return node.name || (node.kind === 'AutoCommandBar' ? strings.commandBar : strings[`elementKind.${node.kind}`] ?? node.kind ?? node.xmlName?.name);
 }
 
 export function commandBinding(node) {

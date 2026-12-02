@@ -175,7 +175,7 @@ export function StructurePane(props) {
               aria-expanded={row.children.length ? String(expanded()) : undefined} title={row.title && row.title !== row.label ? `${row.path}\n${row.title}` : row.path}
               class={{ 'form-tree-row': true, selected: isSelected(row), related: related(row), 'form-tree-hidden': row.node.presentation.displayed === false }}
               style={{ top: `${(virtual.start() + index()) * treeHeight}px`, '--form-depth': row.depth }}
-              onClick={event => { c.select(row.node, false, event, rows()); virtual.focus(); }} onDblClick={() => locate(row)}
+              onClick={event => { c.select(row.node, false, event, rows()); virtual.focus(); }}
               onContextMenu={event => {
                 event.preventDefault(); contextMenu(row, event.currentTarget, { x: event.clientX, y: event.clientY });
               }}>
@@ -363,7 +363,7 @@ export function DataPane(props) {
               aria-expanded={hasChildren(row) ? String(expanded(row)) : undefined}
               data-form-data-path={row.path} data-form-attribute={row.section === 'attributes' ? row.id : undefined}
               draggable={String(row.section === 'attributes' && c.writable())} title={row.path}
-              onClick={() => { props.select(row); virtual.focus(); }} onDblClick={() => props.locate(row)}
+              onClick={() => { props.select(row); virtual.focus(); }}
               onContextMenu={event => { event.preventDefault(); dataMenu(row, event.currentTarget, { x: event.clientX, y: event.clientY }); }}>
               <td role="gridcell"><div class="form-data-name" style={{ '--form-depth': row.depth }}>
                 <Show when={hasChildren(row)} fallback={<span class="form-tree-expander" aria-hidden="true"/>}>

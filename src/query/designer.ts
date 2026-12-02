@@ -235,7 +235,7 @@ export class QueryDesigner implements vscode.Disposable {
     const nonce = randomBytes(16).toString("hex"), root = vscode.Uri.joinPath(this.context.extensionUri, "resources", "query");
     const common = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "resources", "shared", "ui.css"));
     const script = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "out", "query-designer.js")), style = webview.asWebviewUri(vscode.Uri.joinPath(root, "designer.css"));
-    return `<!doctype html><html lang="${vscode.env.language === "ru" ? "ru" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}' ${webview.cspSource}"><link rel="stylesheet" href="${common}"><link rel="stylesheet" href="${style}"></head><body><main id="root"></main><script type="module" nonce="${nonce}" src="${script}"></script></body></html>`;
+    return `<!doctype html><html lang="${vscode.env.language === "ru" ? "ru" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}' ${webview.cspSource}"><link rel="stylesheet" href="${common}"><link rel="stylesheet" href="${style}"></head><body><main id="root" class="eska-progress-surface" aria-busy="true"></main><script type="module" nonce="${nonce}" src="${script}"></script></body></html>`;
   }
 
   /** Unknown syntax and resource limits are distinct from normal read-only restrictions. */

@@ -11,6 +11,8 @@ export function PreviewSurface(props) {
   const c = props.controller, state = c.state;
   const detached = () => state.role === 'preview';
   const [comparing, setComparing] = createSignal(false);
+  const [comparisonTheme, setComparisonTheme] = createSignal('light');
+  const [comparisonWidth, setComparisonWidth] = createSignal(760);
   const [showFocus, setShowFocus] = createSignal(false);
   const focusNodes = createMemo(() => showFocus() ? focusOrder(state.model?.root, state.ui) : []);
   const focusIndices = createMemo(() => new Map(focusNodes().map((node, index) => [node.key, index + 1])));
@@ -27,7 +29,8 @@ export function PreviewSurface(props) {
   });
   return <>
     <PreviewToolbar controller={c} onResize={props.onToolbarResize} comparing={comparing()} showFocus={showFocus()}
-      toggleFocus={() => setShowFocus(show => !show)} compare={() => setComparing(true)}/>
+      toggleFocus={() => setShowFocus(show => !show)} toggleComparison={() => setComparing(value => !value)}
+      theme={comparisonTheme()} setTheme={setComparisonTheme} width={comparisonWidth()} setWidth={setComparisonWidth}/>
     <div class="form-preview-surface" ref={surface} onContextMenu={c.structureMenu}
       onKeyDown={event => {
         if (comparing() || event.isComposing || event.target.closest('input, textarea, select, button')) return;
@@ -38,7 +41,7 @@ export function PreviewSurface(props) {
         <Preview controller={preview}/>
         <Show when={showFocus()}><FocusOrder controller={c} nodes={focusNodes()}/></Show>
       </>}>
-        <ComparisonPreview controller={c} close={() => setComparing(false)}/>
+        <ComparisonPreview controller={c} theme={comparisonTheme()} width={comparisonWidth()}/>
       </Show>
       <Show when={!detached() && !comparing()}><button type="button" class="form-preview-window" title={state.strings.detach}
         aria-label={state.strings.detach} data-edit-action="detachPreview"

@@ -2,6 +2,9 @@ import { Show } from 'solid-js';
 import { inspectorIcons } from '../../src/icons.js';
 
 const glyphs = {
+  tabOrder: 'M2 5h10M9 2l3 3-3 3m5-6v6M2 12h7m-3-3 3 3-3 3',
+  compare: 'M2 3h12v10H2zM8 3v10',
+  edit: 'M3 10.5L10.5 3l2.5 2.5L5.5 13 2 14zM9 4.5L11.5 7',
   search: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zm3.5 8 3 3',
   expand: 'M4 6l4-4 4 4M4 10l4 4 4-4',
   collapse: 'M4 2l4 4 4-4M4 14l4-4 4 4',

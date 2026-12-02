@@ -2,6 +2,7 @@ import type * as vscode from "vscode";
 import { readFile, stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { ExplorerError, isRecord, MAX_RESPONSE } from "./protocol.js";
+import { withProjectTreeProgress } from "./view-progress.js";
 import { existingSource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
@@ -44,11 +45,14 @@ export class MetadataCreation implements vscode.Disposable {
     } };
     const uris: vscode.Uri[] = []; let committing = false;
     try {
-      const schema = creationSchema(await tree.request(entry.project, "metadata/creationSchema", { owner: entry.node.id.objectId }), entry.node.id.objectId);
+      const owner = entry.node.id.objectId;
+      const schema = creationSchema(await withProjectTreeProgress(this.api.window, () =>
+        tree.request(entry.project, "metadata/creationSchema", { owner })), owner);
       prompt.check();
       if (!schema.writable) throw new ExplorerError("requestFailed", "property_read_only");
       const request = await this.gather(initialKind ? { ...schema, kinds: schema.kinds.filter(kind => kind === initialKind) } : schema, prompt);
-      const plan = creationPlan(await tree.request(entry.project, "metadata/previewCreate", { request }));
+      const plan = creationPlan(await withProjectTreeProgress(this.api.window, () =>
+        tree.request(entry.project, "metadata/previewCreate", { request })));
       prompt.check();
       if (!isDeepStrictEqual(plan.prepared.request, request)) throw new ExplorerError("protocolInvalid");
       const path = await existingSource(entry.project.info.sourcePath, plan.source);
@@ -68,7 +72,8 @@ export class MetadataCreation implements vscode.Disposable {
       await this.checkedPreview(path, plan); prompt.check();
       committing = true;
       // This call is never retried, including a lost acknowledgement after a successful write.
-      const result = await tree.request(entry.project, "metadata/create", { prepared: plan.prepared });
+      const result = await withProjectTreeProgress(this.api.window, () =>
+        tree.request(entry.project, "metadata/create", { prepared: plan.prepared }));
       if (!isRecord(result) || result.changed !== true || result.objectId !== plan.objectId
         || result.uuid !== plan.prepared.identity.uuid || result.snapshot !== plan.prepared.expectedOutputSnapshot) throw new ExplorerError("protocolInvalid");
       if (tree === current() && !this.disposed) void this.api.window.showInformationMessage(message(language, "creationCreated", request.name));

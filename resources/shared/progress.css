@@ -1,0 +1,36 @@
+/* Mark the workbench surface that owns the request; keep the document layout stable. */
+.eska-progress-surface[aria-busy="true"]::before {
+  content: "";
+  pointer-events: none;
+  position: fixed;
+  z-index: 100;
+  inset: 0 0 auto;
+  height: 2px;
+  color: var(--vscode-progressBar-background, #0e70c0);
+  background: linear-gradient(currentColor, currentColor) no-repeat -40% 0 / 28% 100%;
+  animation: eska-progress-travel 1.25s ease-in-out 180ms infinite;
+}
+
+@keyframes eska-progress-travel {
+  from { background-position: -40% 0; }
+  to { background-position: 140% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eska-progress-surface[aria-busy="true"]::before {
+    background-position: left top;
+    opacity: 0;
+    animation: eska-progress-still 0s 180ms forwards;
+  }
+}
+
+.vscode-reduce-motion .eska-progress-surface[aria-busy="true"]::before,
+.vscode-reduce-motion.eska-progress-surface[aria-busy="true"]::before {
+  background-position: left top;
+  opacity: 0;
+  animation: eska-progress-still 0s 180ms forwards;
+}
+
+@keyframes eska-progress-still {
+  to { opacity: 1; }
+}

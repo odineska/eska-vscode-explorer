@@ -45,6 +45,7 @@ import { ProjectWatcher, watchManifests, watchDirectory } from "./watch.js";
 import { basename, dirname, relative } from "node:path";
 import { projectEnabled, parseWorkspace, isRecord } from "./protocol.js";
 import { ProjectGroups, type ProjectGroup } from "./project-groups.js";
+import { withProjectTreeProgress } from "./view-progress.js";
 import { ProjectSettings } from "./project-settings.js";
 import { ProjectBuild } from "./project-build.js";
 import { ProjectCheck } from "./project-check.js";
@@ -279,9 +280,9 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       ["recoverDebuggerInstallation", () => this.tooling.recover("debugger")],
       ["restartLanguage", () => this.language.restart()],
       ["selectAnalysisContext", () => this.language.selectContext()],
-      ["refresh", () => this.refresh()],
+      ["refresh", () => withProjectTreeProgress(vscode.window, () => this.refresh())],
       ["search", () => this.search()],
-      ["revealActiveFile", () => this.revealActiveFile()],
+      ["revealActiveFile", () => withProjectTreeProgress(vscode.window, () => this.revealActiveFile())],
     ] as const) {
       this.disposables.push(vscode.commands.registerCommand(`eska.explorer.${name}`, action));
     }
@@ -295,7 +296,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     for (const [name, hidden] of [["hideDisabledProjects", true], ["showDisabledProjects", false]] as const) {
       this.disposables.push(vscode.commands.registerCommand(`eska.explorer.${name}`, () => this.setActivityFilter(hidden)));
     }
-    this.disposables.push(vscode.commands.registerCommand("eska.explorer.refreshNode", (entry: Element) => this.refresh(entry)));
+    this.disposables.push(vscode.commands.registerCommand("eska.explorer.refreshNode", (entry: Element) =>
+      withProjectTreeProgress(vscode.window, () => this.refresh(entry))));
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.openSource", (entry: TreeEntry) => this.open(entry)));
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.openInNewTab", (entry: Element) => this.openInNewTab(entry)));
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.openXml", (entry: TreeEntry) => this.open(entry, "xml")));
@@ -1249,10 +1251,13 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       if (!this.folders().some(value => value.uri.toString() === folder.uri.toString())) return;
       // Release the picker guard before the asynchronous handshake, allowing disconnect/restart.
       this.selecting = false;
-      await this.language.stop();
-      if (controller.signal.aborted || this.disposed) return;
-      await this.connection.connect({ executable, backend, path: folder.uri.fsPath, name: folder.name,
-        locale: vscode.env.language.toLowerCase().startsWith("ru") ? "ru-RU" : "en-US" });
+      const { uri, name } = folder;
+      await withProjectTreeProgress(vscode.window, async () => {
+        await this.language.stop();
+        if (controller.signal.aborted || this.disposed) return;
+        await this.connection.connect({ executable, backend, path: uri.fsPath, name,
+          locale: vscode.env.language.toLowerCase().startsWith("ru") ? "ru-RU" : "en-US" });
+      });
     } catch (error) {
       if (!controller.signal.aborted && !this.disposed) {
         if (error instanceof ToolFailure) this.tooling.report(error);

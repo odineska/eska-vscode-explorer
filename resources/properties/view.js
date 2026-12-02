@@ -40,6 +40,7 @@ window.addEventListener("message", event => {
   const focus = rememberedFocus;
   const scroll = window.scrollY;
   snapshot = event.data;
+  document.body.setAttribute("aria-busy", String(snapshot.status === "loading" || Boolean(snapshot.editing?.busy)));
   pictureView.render(snapshot);
   render();
   if (focus && document.hasFocus()) {

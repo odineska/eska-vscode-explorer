@@ -106,6 +106,7 @@ function harness(root, options = {}) {
   }
   class TabInputTextDiff { constructor(original, modified) { this.original = original; this.modified = modified; } }
   class CancellationTokenSource { token = { isCancellationRequested: false }; cancel() { this.token.isCancellationRequested = true; } dispose() {} }
+  let working = false;
   const api = { Uri, TabInputTextDiff, CancellationTokenSource,
     workspace: { isTrusted: true, registerTextDocumentContentProvider(_scheme, value) { provider = value; return { dispose() {} }; },
       async openTextDocument() { return { get isDirty() { return dirty; }, getText: () => text }; } },
@@ -116,9 +117,16 @@ function harness(root, options = {}) {
       tabs.push({ input: new TabInputTextDiff(before, after) });
     } },
     window: { tabGroups: { all: [{ tabs }], async close(values) { for (const tab of values) tabs.splice(tabs.indexOf(tab), 1); return true; } },
-      async showQuickPick(items, settings) { calls.push('pick'); return options.cancel === 'input' ? undefined : settings.canPickMany ? (options.composite ? items : [items[0]]) : options.kind === 'table-part' && items.some(item => item.value === 'table-part') ? items.find(item => item.value === 'table-part') : items[0]; },
+      async withProgress({ location }, work) {
+        assert.deepEqual(location, { viewId: 'eska.explorer.projects' });
+        assert.equal(working, false);
+        working = true;
+        try { return await work(); } finally { working = false; }
+      },
+      async showQuickPick(items, settings) { assert.equal(working, false); calls.push('pick'); return options.cancel === 'input' ? undefined : settings.canPickMany ? (options.composite ? items : [items[0]]) : options.kind === 'table-part' && items.some(item => item.value === 'table-part') ? items.find(item => item.value === 'table-part') : items[0]; },
       async showInputBox() { calls.push('input'); return inputs.shift(); },
       async showInformationMessage(value, ...items) {
+        assert.equal(working, false);
         messages.push(value);
         if (!items.length) return;
         if (options.dirty === 'review') dirty = true;
@@ -131,6 +139,7 @@ function harness(root, options = {}) {
   const project = { info: { sourcePath: { value: root, encoding: 'utf-8' } } };
   const entry = { project, node: { id: { kind: 'object', objectId: owner } } };
   const tree = { async request(_project, method, params) {
+    assert.equal(working, true);
     calls.push(method);
     if (method === 'metadata/creationSchema') { const value = schema(); if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({ default: type, caption: caption(type.kind), key: {} })); return value; }
     if (method === 'metadata/previewCreate') { requests.push(params.request); return planFor(params.request); }

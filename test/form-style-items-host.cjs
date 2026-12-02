@@ -63,12 +63,21 @@ exports.run = async () => {
     const layout = await ui.evaluate(`(() => {
       const row = document.querySelector('[data-edit-property="TextColor"] .form-edit-color');
       const bounds = selector => row.querySelector(selector).getBoundingClientRect();
-      const color = bounds('input[type=color]'), select = bounds('select');
-      return { sameLine: Math.abs(color.top + color.height / 2 - select.top - select.height / 2) < 1,
+      const measure = () => {
+        const color = bounds('input[type=color]'), select = bounds('select');
+        return { width: color.width, height: color.height, adjacent: select.left > color.right,
+          sameLine: Math.abs(color.top + color.height / 2 - select.top - select.height / 2) < 1 };
+      };
+      const normal = measure();
+      row.style.width = '124px';
+      const compact = measure();
+      row.style.removeProperty('width');
+      return { normal, compact,
         sourceHint: [...document.querySelectorAll('.form-properties tr[title]')]
           .some(row => /Источник в форме|Form source/.test(row.title)) };
     })()`);
-    assert.deepEqual(layout, { sameLine: true, sourceHint: false });
+    const square = { width: 27, height: 27, adjacent: true, sameLine: true };
+    assert.deepEqual(layout, { normal: square, compact: square, sourceHint: false });
     const swatch = '[data-edit-property="TextColor"] input[type=color]';
     await choose('TextColor', 'style:PaletteColor');
     await until(() => ui.evaluate(`document.querySelector(${JSON.stringify(swatch)})?.value === '#ffbbb8'`), '1C palette role updated the swatch');

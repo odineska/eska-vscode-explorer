@@ -1,3 +1,5 @@
+import { TypeLinkField } from './TypeLinkField.jsx';
+import { editableTypeLink } from './editor-type-link.mjs';
 import { For, Show, createMemo, createSignal, onCleanup, onSettled } from 'solid-js';
 import { CORE_NS, XS_NS, addType, defaultLanguage, localized, property, scalar, targetKey } from './editor-model.mjs';
 import { StyleItemChoice } from './StyleItemChoice.jsx';
@@ -7,6 +9,8 @@ import { FORM_NS, color as previewColor } from './model.mjs';
 import { FormTypeEditor, formTypeId } from './FormTypeEditor.jsx';
 import { editableStructured, patchLocalizedEntry } from './editor-structured.mjs';
 import { PictureField, UserVisibilityField } from './FormStructuredFields.jsx';
+import { CommandSetField } from './CommandSetField.jsx';
+import { editableCommandSet } from './editor-command-set.mjs';
 
 const supported = new Set(['text', 'boolean', 'number', 'localized', 'enum', 'binding', 'reference', 'shortcut', 'color', 'event']);
 const typeOptions = [
@@ -140,6 +144,8 @@ export function mixedFormProperty(nodes, field) {
 export function canEditFormProperty(node, field, current) {
   if (!['event', 'property', 'qualifier'].includes(field.source) || current?.writable === false) return false;
   if (field.name === 'ConditionalAppearance') return false;
+  if (field.name === 'TypeLink') return node.kind === 'InputField' && editableTypeLink(current?.property.value);
+  if (field.name === 'CommandSet' && ['Form', 'Table'].includes(node.kind)) return editableCommandSet(current?.property.value);
   if (field.editor === 'font') return editableFont(current?.property);
   if (field.name === 'UserVisible') return editableStructured(current?.property.value, ['Common']);
   if (field.editor === 'picture' && field.name === 'Picture') return editableStructured(current?.property.value, ['Ref', 'LoadTransparent']);
@@ -187,6 +193,8 @@ function ValueEditor(props) {
       <FormTypeEditor strings={s} locale={props.locale} options={options()} value={value()} change={props.change}/>
     }</Show>;
   }
+  if (field.name === 'CommandSet') return <CommandSetField field={field} value={value()} strings={s} change={props.change}/>;
+  if (field.name === 'TypeLink') return <TypeLinkField value={value()} strings={s} change={props.change} invalid={props.invalid}/>;
   if (field.name === 'UserVisible') return <UserVisibilityField value={value()} strings={s} change={props.change}/>;
   switch (field.editor) {
     case 'picture':

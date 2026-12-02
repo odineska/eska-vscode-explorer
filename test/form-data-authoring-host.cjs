@@ -70,7 +70,7 @@ exports.run = async () => {
   await dom(ui,()=>{const select=document.querySelector('[data-comparison-theme]');select.value='light';select.dispatchEvent(new Event('change',{bubbles:true}));});
   await until(()=>dom(ui,()=>document.querySelector('.form-comparison [data-profile="version-8.5"]').dataset.previewTheme==='light'),'1C light comparison theme');
   await ui.screenshot('comparison.png');
-  assert.ok(await click('.form-comparison > header button'));
+  assert.ok(await click('[data-edit-action=compareInterfaces]'));
   await until(()=>dom(ui,()=>!document.querySelector('.form-comparison')),'return from comparison');
   results.push({scenario:'compare-profiles-equal-width-1c-theme-return',comparison,passed:true});
   assert.deepEqual(ui.scriptErrors(),[]);

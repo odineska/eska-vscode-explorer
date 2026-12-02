@@ -310,9 +310,10 @@ async function frame(tab) {
       })()`);
       if (!point) throw new Error('missing pointer control: ' + selector);
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, button: 'none' }, context.sessionId);
-      if (click) {
-        await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 }, context.sessionId);
-        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 }, context.sessionId);
+      const clicks = click === 'double' ? 2 : Number(Boolean(click));
+      for (let clickCount = 1; clickCount <= clicks; clickCount++) {
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount }, context.sessionId);
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount }, context.sessionId);
       }
     },
     /** Deliver native key events to this webview without synthesizing DOM handlers. */

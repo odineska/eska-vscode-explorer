@@ -4,6 +4,7 @@ import { App } from './App.jsx';
 import { previewWindowFocus } from './window-focus.mjs';
 import { createNativeTextRuntime } from './native-text.js';
 import { createInputBorderPaintQueue } from './NativeInputBorder.jsx';
+import '../../resources/shared/progress.css';
 import './style.css';
 import './theme.css';
 import './inspector.css';

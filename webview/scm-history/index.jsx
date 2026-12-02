@@ -5,6 +5,8 @@ import './style.css';
 const vscode = acquireVsCodeApi();
 const [state, setState] = createSignal({ labels: {}, repositories: [], busy: true });
 const [selected, setSelected] = createSignal(undefined);
+const [details, setDetails] = createSignal(undefined);
+let detailsSequence = 0;
 let pendingLanes = [];
 const [rows, setRows] = createSignal([]);
 const chosen = createMemo(() => rows().find(row => row.commit.id === selected())?.commit);
@@ -12,11 +14,25 @@ const width = createMemo(() => rows().reduce((width, row) => Math.max(width, row
 const label = key => state().labels[key] ?? '';
 const send = (type, values = {}) => vscode.postMessage({ type, ...values });
 const date = commit => historyDate(commit.authored_at.seconds).text;
+function selectCommit(id) {
+  setSelected(id);
+  setDetails(undefined);
+  send('commit', { commit: id ?? null, sequence: ++detailsSequence });
+}
+function closeDetails() {
+  const row = document.getElementById('history-row-' + selected());
+  selectCommit(undefined);
+  row?.focus();
+}
 window.addEventListener('message', event => {
+  if (event.data?.type === 'commitMessage') {
+    if (selected() && event.data.sequence === detailsSequence) setDetails(event.data);
+    return;
+  }
   if (event.data?.type !== 'state') return;
   const { append, reset, ...status } = event.data;
   setState(status);
-  if (reset) { pendingLanes = []; setRows([]); setSelected(undefined); }
+  if (reset) { pendingLanes = []; setRows([]); setSelected(undefined); setDetails(undefined); }
   if (append?.length) {
     const graph = historyGraph(append, pendingLanes);
     pendingLanes = graph.lanes;
@@ -53,7 +69,8 @@ render(() => <>
   <div class="history-list" role="list" aria-label={label('title')} aria-busy={state().busy ? 'true' : 'false'}>
     <For each={rows()}>{(row, index) => <div role="listitem">
       <button type="button" class={`history-row ${selected() === row.commit.id ? 'selected' : ''}`} data-id={row.commit.id}
-        aria-pressed={selected() === row.commit.id ? 'true' : 'false'} onClick={() => setSelected(row.commit.id)} onKeyDown={event => keyboard(event, index())}
+        id={'history-row-' + row.commit.id} aria-expanded={selected() === row.commit.id ? 'true' : 'false'}
+        onClick={() => selectCommit(selected() === row.commit.id ? undefined : row.commit.id)} onKeyDown={event => keyboard(event, index())}
         title={`${row.commit.subject}\n${label('author')}: ${row.commit.author.name} <${row.commit.author.email}>\n${label('date')}: ${date(row.commit)}\n${label('hash')}: ${row.commit.id}\n${label('parents')}: ${row.commit.parents.join(', ')}`}>
         <svg class="history-graph" width={width()} height="48" viewBox={`0 0 ${width()} 48`} aria-hidden="true">
           <For each={row.incoming}>{lane => <path d={`M ${lane * 14 + 10} 0 V 24`} class={`lane lane-${lane % 6}`} />}</For>
@@ -66,12 +83,15 @@ render(() => <>
       </button>
     </div>}</For>
   </div>
-  <Show when={chosen()}>{commit => <section class="history-details" aria-label={label('commit')}>
-    <strong>{commit().subject}</strong>
-    <dl><dt>{label('hash')}</dt><dd><code>{commit().id}</code></dd>
-    <dt>{label('author')}</dt><dd>{commit().author.name} &lt;{commit().author.email}&gt;</dd>
-    <dt>{label('date')}</dt><dd>{date(commit())}</dd>
-    <dt>{label('parents')}</dt><dd><For each={commit().parents}>{id => <code class="history-parent">{id}</code>}</For></dd></dl>
+  <Show when={chosen()} keyed>{commit => <section class="history-details" aria-label={label('commit')}>
+    <button class="history-details-close" type="button" aria-label={label('closeDetails')} title={label('closeDetails')} onClick={closeDetails}>×</button>
+    <pre class="history-message">{details()?.message ?? commit.subject}</pre>
+    <Show when={!details()}><div class="history-message-status" role="status">{label('loadingMessage')}</div></Show>
+    <Show when={details()?.error}><div class="history-message-status" role="status">{details()?.error}</div></Show>
+    <dl><dt>{label('hash')}</dt><dd><code>{commit.id}</code></dd>
+    <dt>{label('author')}</dt><dd>{commit.author.name} &lt;{commit.author.email}&gt;</dd>
+    <dt>{label('date')}</dt><dd>{date(commit)}</dd>
+    <dt>{label('parents')}</dt><dd><For each={commit.parents}>{id => <code class="history-parent">{id}</code>}</For></dd></dl>
   </section>}</Show>
   <Show when={state().more}><button type="button" class="history-more" disabled={state().busy} onClick={() => send('more')}>{label('loadMore')}</button></Show>
 </>, document.getElementById('root'));
