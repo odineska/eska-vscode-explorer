@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter as NodeEventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -945,13 +945,13 @@ test('Antigravity preserves edits and supports cancelling the current request', 
   assert.deepEqual(h.errors, []);
 });
 
-test('Antigravity sends a 512 KiB patch in one conversation and stops after a failed turn', async t => {
+describe('Antigravity commit conversation', () => {
   const partBytes = 176 * 1024;
   const limit = 512 * 1024;
   const patch = 'x'.repeat(partBytes - 1) + 'я' + 'y'.repeat(limit - partBytes - 1);
   assert.equal(Buffer.byteLength(patch), limit);
 
-  function conversation(replies) {
+  function conversation(replies, diff = patch, instructions = 'Write the commit message.', diagnostic = '') {
     const prompts = [];
     const { generateAntigravityCommit } = load('scm-antigravity', {
       'node:fs/promises': { async access() {}, async stat() { return { isFile: () => true }; },
@@ -978,15 +978,18 @@ test('Antigravity sends a 512 KiB patch in one conversation and stops after a fa
             }
           });
         });
-        setImmediate(() => emit({ event: 'init', init: { agent: 'eska-commit-message', permission_mode: 'strict' } }));
+        setImmediate(() => {
+          emit({ event: 'init', init: { agent: 'eska-commit-message', permission_mode: 'strict' } });
+          if (diagnostic) child.stderr.write(diagnostic);
+        });
         return child;
       } },
     }, { Error });
-    return { prompts, result: generateAntigravityCommit('/bin/agy', patch, 'Write the commit message.', 'model-id',
+    return { prompts, result: generateAntigravityCommit('/bin/agy', diff, instructions, 'model-id',
       new AbortController().signal) };
   }
 
-  await t.test('uses the final reply and preserves the multibyte boundary', async () => {
+  test('uses the final reply and preserves the multibyte boundary', async () => {
     const { prompts, result } = conversation([
       { status: 'SUCCESS', response: 'OK' }, { status: 'SUCCESS', response: 'OK' },
       { status: 'SUCCESS', response: 'fix: Изменена форма' },
@@ -1002,7 +1005,42 @@ test('Antigravity sends a 512 KiB patch in one conversation and stops after a fa
     assert.equal(parts.join(''), patch);
   });
 
-  await t.test('keeps remaining parts local when the first turn fails', async () => {
+  test('budgets UTF-8 instructions and preserves every patch part', async () => {
+    const diff = '界'.repeat(Math.floor(partBytes / 3));
+    const instructions = '界'.repeat(4000);
+    const { prompts, result } = conversation([
+      { status: 'SUCCESS', response: 'OK' }, { status: 'SUCCESS', response: 'fix: Long template' },
+    ], diff, instructions);
+    assert.equal(await result, 'fix: Long template');
+    assert.equal(prompts.length, 2);
+    assert.ok(prompts.every(prompt => Buffer.byteLength(prompt) < 192_000));
+    assert.ok(prompts[1].includes(instructions));
+    assert.equal(prompts.map(prompt => prompt.slice(prompt.indexOf('\n\n') + 2)).join(''), diff);
+  });
+
+  test('rejects instructions that leave no room for a code point', async () => {
+    const { prompts, result } = conversation([], '界', '界'.repeat(64_000));
+    await assert.rejects(result, error => error.reason === 'failed');
+    assert.equal(prompts.length, 0);
+  });
+
+  test('accepts success despite an early authentication diagnostic after init', async () => {
+    const { result } = conversation([{ status: 'SUCCESS', response: 'fix: Example' }], 'synthetic patch',
+      'Write a message.', 'warning: not authenticated by optional service');
+    assert.equal(await result, 'fix: Example');
+  });
+
+  test('preserves authentication failures from stderr and result errors', async () => {
+    for (const [reply, diagnostic] of [
+      [{ status: 'ERROR' }, 'authentication required'],
+      [{ status: 'ERROR', error: 'not logged in' }, ''],
+    ]) {
+      const { result } = conversation([reply], 'synthetic patch', 'Write a message.', diagnostic);
+      await assert.rejects(result, error => error.reason === 'auth');
+    }
+  });
+
+  test('keeps remaining parts local when the first turn fails', async () => {
     const { prompts, result } = conversation([{ status: 'ERROR' }]);
     await assert.rejects(result, error => error.reason === 'failed');
     assert.equal(prompts.length, 1);
