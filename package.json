@@ -2,7 +2,7 @@
   "name": "eska-explorer",
   "displayName": "ESKA: 1C Explorer",
   "description": "%description%",
-  "version": "0.1.43",
+  "version": "0.1.44",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
@@ -1358,11 +1358,19 @@
         },
         "eska.explorer.scm.commitGenerator": {
           "type": "string",
-          "enum": ["auto", "codex", "antigravity"],
+          "enum": [
+            "auto",
+            "codex",
+            "antigravity"
+          ],
           "default": "auto",
           "scope": "machine",
           "description": "%scmCommitGenerator%",
-          "enumItemLabels": ["%scmCommitGeneratorAuto%", "Codex CLI", "Antigravity CLI"]
+          "enumItemLabels": [
+            "%scmCommitGeneratorAuto%",
+            "Codex CLI",
+            "Antigravity CLI"
+          ]
         },
         "eska.explorer.scm.codexModel": {
           "type": "string",
@@ -1378,18 +1386,30 @@
         },
         "eska.explorer.scm.commitMessageLanguage": {
           "type": "string",
-          "enum": ["auto", "ru-RU", "en-US"],
+          "enum": [
+            "auto",
+            "ru-RU",
+            "en-US"
+          ],
           "default": "auto",
           "scope": "resource",
           "description": "%scmCommitMessageLanguage%"
         },
         "eska.explorer.scm.commitMessageFormat": {
           "type": "string",
-          "enum": ["conventional", "title", "custom"],
+          "enum": [
+            "conventional",
+            "title",
+            "custom"
+          ],
           "default": "conventional",
           "scope": "resource",
           "description": "%scmCommitMessageFormat%",
-          "enumItemLabels": ["Conventional Commits", "%scmCommitMessageTitle%", "%scmCommitMessageCustom%"]
+          "enumItemLabels": [
+            "Conventional Commits",
+            "%scmCommitMessageTitle%",
+            "%scmCommitMessageCustom%"
+          ]
         },
         "eska.explorer.scm.commitMessageTemplate": {
           "type": "string",
