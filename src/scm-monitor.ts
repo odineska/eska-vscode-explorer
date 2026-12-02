@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { realpathSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, isAbsolute, relative, sep } from "node:path";
 import { isRecord, MAX_RESPONSE, ExplorerError } from "./protocol.js";
@@ -31,7 +32,12 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
     || !heads.has(repository.head)
     || !(repository.commit === null || typeof repository.commit === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(repository.commit))) return invalid();
   const nativeRoot = nativePath({ value: repository.root, encoding: repository.root_encoding as "utf-8" | "percent" | "utf-16-percent" });
-  if (!isAbsolute(nativeRoot) || sourceKey(nativeRoot) !== sourceKey(root)) return invalid();
+  if (!isAbsolute(nativeRoot)) return invalid();
+  if (sourceKey(nativeRoot) !== sourceKey(root)) {
+    // Backend roots are canonical; keep editor paths under the verified workspace alias.
+    try { if (sourceKey(realpathSync(root)) !== sourceKey(nativeRoot)) return invalid(); }
+    catch { return invalid(); }
+  }
   let branch: string | undefined;
   if (repository.branch === null) { if (repository.branch_encoding !== null || repository.head === "attached") return invalid(); }
   else {
@@ -43,7 +49,7 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
   if ((repository.head === "unborn") !== (commit === undefined)) return invalid();
   const pathOf = (value: Record<string, unknown>, field: string, encodingField: string): string | undefined => {
     if (typeof value[field] !== "string" || !pathEncodings.has(value[encodingField])) return invalid();
-    try { return resolveSourcePath({ value: nativeRoot, encoding: "utf-8" }, { value: value[field] as string, encoding: value[encodingField] as "utf-8" | "percent" }); }
+    try { return resolveSourcePath({ value: root, encoding: "utf-8" }, { value: value[field] as string, encoding: value[encodingField] as "utf-8" | "percent" }); }
     catch (error) { if (error instanceof ExplorerError && error.code === "unsupportedPath") return undefined; throw error; }
   };
   const entryKey = (value: Record<string, unknown>, field: string, encoding: string): string => JSON.stringify([value[encoding], value[field]]);
