@@ -36,9 +36,31 @@
   min-height: 29px; padding: 3px 8px; border-bottom: 1px solid var(--inspector-border);
   background: var(--inspector-header);
 }
-.form-preview-toolbar > span { flex: 1; font-weight: 600; }
-.form-preview-toolbar button[aria-pressed="true"] { outline: 1px solid var(--inspector-focus); }
-.form-menu-toggle { display: flex; gap: 4px; align-items: center; padding: 2px 5px; }
+.form-preview-toolbar { container-type: inline-size; }
+.form-preview-heading { margin-inline-end: auto; font-weight: 600; }
+.form-tools { display: inline-flex; align-items: center; gap: 2px; }
+.form-tools + .form-tools {
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--vscode-toolbarSeparator-background, var(--inspector-border));
+}
+.form-tool {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 24px; padding: 1px 5px; border: 1px solid transparent; border-radius: 3px;
+  background: transparent; color: inherit; font: inherit;
+}
+.form-tool:not(:disabled):hover { background: var(--vscode-toolbar-hoverBackground, var(--inspector-hover)); }
+.form-tool[aria-pressed="true"] {
+  background: var(--vscode-inputOption-activeBackground, var(--inspector-related));
+  border-color: var(--vscode-inputOption-activeBorder, var(--inspector-focus));
+}
+.form-preview-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+@container (max-width: 660px) {
+  .form-preview-toolbar :is(.form-tool-text,.form-control-label) { display: none; }
+  .form-preview-toolbar .form-tool { width: 26px; }
+}
+@container (max-width: 410px) {
+  .form-preview-heading { display: none; }
+}
 .form-global-search { position: relative; flex: 1 1 164px; min-width: 0; }
 .form-search-results, .form-action-menu {
   background: var(--vscode-menu-background, var(--inspector-surface));
@@ -74,11 +96,13 @@
 }
 .form-action-menu button:disabled { opacity: .5; }
 .form-zoom { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
-.form-zoom select {
+.form-zoom :is(select,input) {
+  box-sizing: border-box; height: 24px; font: inherit; border-radius: 2px;
   background: var(--vscode-dropdown-background, var(--inspector-surface));
   color: var(--vscode-dropdown-foreground, inherit);
   border: 1px solid var(--vscode-dropdown-border, var(--inspector-border));
 }
+.form-zoom input { width: 7ch; padding-inline-start: 4px; }
 .form-status {
   justify-content: space-between;
   gap: 4px 12px;
@@ -368,20 +392,7 @@
 .form-context-kind { display: flex; align-items: center; gap: 6px; color: var(--inspector-muted); font-size: .9em; }
 .form-property-context h3 { margin: 3px 0; font-size: 1.12em; font-weight: 600; overflow-wrap: anywhere; }
 .form-context-path { margin-block: 2px; color: var(--inspector-muted); font-size: .88em; overflow-wrap: anywhere; }
-.form-property-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 5px; margin-block: 5px; }
-.form-property-actions button {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 5px;
-  color: inherit;
-  border: 1px solid var(--inspector-border);
-  border-radius: 3px;
-  background: transparent;
-  font-size: .89em;
-}
-.form-property-actions button:hover { background: var(--inspector-hover); }
-.form-property-actions .form-icon { width: 13px; height: 13px; flex-basis: 13px; }
+.form-property-actions { flex-wrap: wrap; margin-block: 5px; }
 .form-context-facts { margin: 4px 0 0; }
 .form-context-facts > div { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); gap: 4px; }
 .form-context-facts dt { color: var(--inspector-muted); }

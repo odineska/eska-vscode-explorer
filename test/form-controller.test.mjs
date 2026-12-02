@@ -379,3 +379,36 @@ test('command bar and table context menu expose movable children while retaining
   }
   c.dispose();
 });
+
+test('form progress follows actual backend work, not unflushed typing or terminal failures', async () => {
+  const bundle = await build({ entryPoints:[fileURLToPath(new URL('../webview/forms/controller.js',import.meta.url))],
+    bundle:true, write:false, platform:'browser', format:'cjs', conditions:['browser','production'], define:{'process.env.NODE_ENV':'"production"'} });
+  const listeners = new Map(), messages = [], module = {exports:{}};
+  const context = createContext({module,exports:module.exports,console,queueMicrotask,setTimeout,clearTimeout,
+    requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{},
+    window:{addEventListener:(name,callback)=>listeners.set(name,callback),removeEventListener:name=>listeners.delete(name)} });
+  runInContext(bundle.outputFiles[0].text,context);
+  const c = module.exports.controller({getState:()=>undefined,setState:()=>{},postMessage:value=>messages.push(value)});
+  const receive = value => listeners.get('message')({data:runInContext(`(${JSON.stringify(value)})`,context)});
+  assert.equal(c.busy(),true,'initial model load is pending');
+  receive({type:'state',sequence:1,phase:'ready'});
+  assert.equal(c.busy(),false);
+  c.scheduleField('typing',()=>{},60_000);
+  assert.equal(c.busy(),false,'debounced typing has not started backend work');
+  c.discardField('typing');
+  const change = c.change([]);
+  await Promise.resolve();
+  assert.equal(c.busy(),true,'a submitted change is pending');
+  receive({type:'formDraftResult',id:messages.at(-1).id,message:'editUnavailable'});
+  await change;
+  assert.equal(c.busy(),false,'rejected changes finish progress');
+  receive({type:'state',sequence:2,phase:'ready',draftStatus:{saving:true}});
+  assert.equal(c.busy(),true);
+  receive({type:'state',sequence:3,phase:'ready',draftStatus:{saving:false}});
+  assert.equal(c.busy(),false);
+  const interrupted = c.change([]);
+  receive({type:'state',sequence:4,phase:'disconnected'});
+  assert.equal(c.busy(),false,'a disconnected editor never leaves a perpetual indicator');
+  c.dispose();
+  await interrupted;
+});

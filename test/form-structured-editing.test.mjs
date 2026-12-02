@@ -9,6 +9,8 @@ import { transformAsync } from '@babel/core';
 import solid from '@solidjs/babel-plugin';
 import { editableStructured, formatEditValue, patchLocalizedEntry, patchStructured, READABLE_NS, structuredField } from '../webview/forms/editor-structured.mjs';
 import { FORM_NS } from '../webview/forms/model.mjs';
+import { editableTypeLink, patchTypeLink } from '../webview/forms/editor-type-link.mjs';
+import { formStrings } from '../out/form-preview/strings.js';
 import { fontAttribute, patchFont } from '../webview/forms/editor-font.mjs';
 
 const field = (name, value, qualifiers = [], namespace = READABLE_NS) => ({ key: { namespace, name }, qualifiers, value });
@@ -18,7 +20,11 @@ const annotations = [[{ namespace: 'urn:vendor', name: 'version' }, 'keep']];
 const editor = build({
   stdin: { contents: `export { canEditFormProperty, fieldDrafts } from './webview/forms/FormEditorFields.jsx';
     import { UserVisibilityField, PictureField } from './webview/forms/FormStructuredFields.jsx';
+    import { TypeLinkField } from './webview/forms/TypeLinkField.jsx';
+    import { CommandSetField } from './webview/forms/CommandSetField.jsx';
     import { renderToString } from '@solidjs/web';
+    export const renderCommandSet = props => renderToString(() => CommandSetField(props));
+    export const renderTypeLink = props => renderToString(() => TypeLinkField(props));
     export const renderVisibility = props => renderToString(() => UserVisibilityField(props));
     export const renderPicture = props => renderToString(() => PictureField(props));`,
   resolveDir: fileURLToPath(new URL('../', import.meta.url)) },
@@ -145,3 +151,60 @@ test('group edits change only the chosen font attribute or caption language', as
   ]);
   assert.deepEqual(patchLocalizedEntry({ Text: 'old' }, 'ru', ru, true), { Text: 'Новый' });
 });
+
+
+test('column TypeLink edits the readable record while preserving link item and vendor fields', async () => {
+  const { canEditFormProperty } = await editor;
+  const original = { Record: [text('DataPath', 'Значение'), text('LinkItem', '0'), field('Future', { Text: 'keep' }, annotations, 'urn:vendor')] };
+  const before = structuredClone(original);
+  const next = patchTypeLink(original, 'DataPath', 'ДругоеЗначение');
+  assert.equal(structuredField(next, 'DataPath'), 'ДругоеЗначение');
+  assert.equal(structuredField(next, 'LinkItem'), '0');
+  assert.deepEqual(next.Record.slice(1), original.Record.slice(1));
+  assert.deepEqual(original, before);
+  const definition = { name: 'TypeLink', source: 'property', editor: 'dialog' };
+  assert.equal(canEditFormProperty({ kind: 'InputField' }, definition, { writable: true, property: { value: original } }), true);
+  assert.equal(canEditFormProperty({ kind: 'InputField' }, definition), true);
+  assert.equal(canEditFormProperty({ kind: 'LabelField' }, definition), false);
+  assert.equal(editableTypeLink({ Record: [text('DataPath', 'Значение'), text('DataPath', 'Other')] }), false);
+  assert.equal(editableTypeLink({ Record: [text('LinkItem', 'unknown')] }), false);
+  assert.equal(structuredField(patchTypeLink(undefined, 'DataPath', 'Значение'), 'LinkItem'), '0');
+});
+
+test('TypeLink shows localized source and link item inputs for both UI languages', async () => {
+  const { renderTypeLink } = await editor;
+  for (const locale of ['ru-RU', 'en-US']) {
+    const strings = formStrings(locale);
+    const markup = renderTypeLink({ strings, value: { Record: [text('DataPath', 'Значение'), text('LinkItem', '0')] } });
+    assert.ok(markup.includes('aria-label="' + strings.editTypeLinkPath + '"'));
+    assert.ok(markup.includes('aria-label="' + strings.editTypeLinkItem + '"'));
+    assert.match(markup, /list="form-edit-data-paths"/u);
+    assert.match(markup, /value="Значение"/u);
+    assert.match(markup, /data-structured-field="LinkItem" value="0"/u);
+  }
+});
+
+
+test('command sets start collapsed, summarize overrides and group keyboard-accessible selectors', async () => {
+  const { renderCommandSet } = await editor;
+  for (const locale of ['ru-RU', 'en-US']) {
+    const strings = formStrings(locale);
+    const field = { values: ['MoveUp', 'MoveDown', 'Add', 'SelectAll', 'FutureCommand'] };
+    const empty = renderCommandSet({ strings, field });
+    assert.match(empty, /<details class="form-property-record form-command-set-editor" data-command-set-editor>/u);
+    assert.ok(empty.includes('<summary>' + strings.editCommandDefault + '</summary>'));
+    assert.doesNotMatch(empty, /<details[^>]*\sopen(?:[=>\s])/u);
+    for (const command of field.values) assert.equal((empty.match(new RegExp('data-command-set="' + command + '"', 'gu')) ?? []).length, 1);
+    assert.ok(empty.includes('<legend>' + strings.editCommandRows + '</legend>'));
+    assert.ok(empty.includes('<legend>' + strings.editCommandOrder + '</legend>'));
+    assert.ok(empty.includes('<legend>' + strings.editCommandOther + '</legend>'));
+    const value = { Record: [fieldProperty('ExcludedCommand', 'MoveUp'), fieldProperty('IncludedCommand', 'MoveDown')] };
+    const changed = renderCommandSet({ strings, field, value });
+    assert.ok(changed.includes('<summary>' + strings.editCommandOverrides.replace('{0}', '2') + '</summary>'));
+    assert.match(changed, /data-command-set="MoveUp" aria-label="[^"]+"/u);
+  }
+});
+
+function fieldProperty(name, value) {
+  return { key: { namespace: FORM_NS, name }, qualifiers: [], value: { Text: value } };
+}

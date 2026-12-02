@@ -1,4 +1,9 @@
 const en = {
+  editCommandIncluded: "Included", editCommandExcluded: "Excluded",
+  editCommandDefault: "Platform default", editCommandOverrides: "Overrides: {0}",
+  editCommandCompletion: "Completion", editCommandSettings: "Settings and help",
+  editCommandRows: "Edit rows", editCommandSelection: "Selection and checks",
+  editCommandOrder: "Row order", editCommandOther: "Other commands",
   elementPalette: "Palette", paletteSearch: "Find elements", paletteLayout: "Containers", paletteFields: "Fields",
   paletteCommands: "Commands", paletteDecorations: "Decorations", paletteInsert: "Add {0} to {1}",
   paletteDrag: "Drag {0} to a compatible container",
@@ -51,6 +56,7 @@ const en = {
   editValue: "Value", editText: "Text", editLanguage: "Language", editColor: "Color", editAutomatic: "Auto",
   editStyleColor: "Configuration color", editStyleFont: "Configuration font",
   editUserVisibilityCommon: "Visible for all users", editAdditionalSettings: "Additional settings",
+  editTypeLinkPath: "Type source", editTypeLinkItem: "Link item",
   editPictureReference: "Picture reference", editPictureTransparent: "Load transparent",
   editFontBase: "Base font", editFontFamily: "Font family", editFontSize: "Size (pt)",
   editEnabled: "Enabled", editBold: "Bold", editItalic: "Italic", editUnderline: "Underline", editStrikeout: "Strikeout", editScale: "Scale (%)",
@@ -77,6 +83,11 @@ const en = {
 };
 
 const ru: Record<keyof typeof en, string> = {
+  editCommandIncluded: "Включена", editCommandExcluded: "Исключена",
+  editCommandDefault: "По умолчанию", editCommandOverrides: "Переопределено: {0}",
+  editCommandCompletion: "Завершение", editCommandSettings: "Настройка и справка",
+  editCommandRows: "Изменение строк", editCommandSelection: "Выделение и отметки",
+  editCommandOrder: "Порядок строк", editCommandOther: "Другие команды",
   elementPalette: "Палитра", paletteSearch: "Найти элемент", paletteLayout: "Контейнеры", paletteFields: "Поля",
   paletteCommands: "Команды", paletteDecorations: "Декорации", paletteInsert: "Добавить «{0}» в «{1}»",
   paletteDrag: "Перетащите «{0}» в подходящий контейнер",
@@ -129,6 +140,7 @@ const ru: Record<keyof typeof en, string> = {
   editValue: "Значение", editText: "Текст", editLanguage: "Язык", editColor: "Цвет", editAutomatic: "Авто",
   editStyleColor: "Цвет конфигурации", editStyleFont: "Шрифт конфигурации",
   editUserVisibilityCommon: "Видимость для всех пользователей", editAdditionalSettings: "Дополнительные настройки",
+  editTypeLinkPath: "Источник типа", editTypeLinkItem: "Элемент связи",
   editPictureReference: "Ссылка на картинку", editPictureTransparent: "Загружать прозрачной",
   editFontBase: "Базовый шрифт", editFontFamily: "Гарнитура", editFontSize: "Размер (пт)",
   editEnabled: "Использовать", editBold: "Полужирный", editItalic: "Курсив", editUnderline: "Подчёркнутый", editStrikeout: "Зачёркнутый", editScale: "Масштаб (%)",

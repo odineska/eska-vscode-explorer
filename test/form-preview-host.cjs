@@ -117,17 +117,79 @@ async function assertPreviewToolbar(ui) {
   assert.deepEqual(await ui.evaluate('(' + toolbarControls.toString() + ')(280)'), expected, 'controls wrap above the preview at narrow widths');
 }
 
+async function checkPaletteLabels(ui) {
+  const toggle = '[data-edit-action=elementPalette]';
+  await until(() => ui.evaluate("!!document.querySelector('[data-edit-action=elementPalette]')"), 'element palette available');
+  await ui.evaluate('document.querySelector(' + JSON.stringify(toggle) + ').click()');
+  const russian = vscode.env.language.startsWith('ru');
+  for (const [kind, label] of [
+    ['CalendarField', russian ? 'Поле календаря' : 'Calendar field'],
+    ['SpreadSheetDocumentField', russian ? 'Поле табличного документа' : 'Spreadsheet document field'],
+    ['GanttChartField', russian ? 'Поле диаграммы Ганта' : 'Gantt chart field'],
+  ]) {
+    await ui.evaluate(`(() => {
+      const input = document.querySelector('.form-palette-search input');
+      input.value = ${JSON.stringify(label)}; input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const selector = '[data-form-palette-kind="' + kind + '"] .form-truncate';
+    await until(() => ui.evaluate('document.querySelector(' + JSON.stringify(selector) + ')?.textContent').then(text => text === label), 'localized palette result ' + kind);
+  }
+  await ui.key('Escape', 'Escape', 27);
+  await until(() => ui.evaluate("!document.querySelector('.form-element-palette')"), 'palette closed');
+}
+
+async function checkDoubleClickStaysInForm(ui, service, main) {
+  const navigation = [], receive = service.receive;
+  service.receive = function (...args) {
+    if (['locate', 'source'].includes(args[2]?.type)) navigation.push(args[2].type);
+    return receive.apply(this, args);
+  };
+  try {
+    const group = '.form-tree-row[id$=":current:1"]';
+    const attribute = '.form-data-row[data-form-data-path="Name"]';
+    const preview = '.taxi-element[data-kind=UsualGroup] .taxi-group-title';
+    for (const [selector, selection] of [
+      [group + ' .form-truncate', group],
+      [attribute + ' .form-truncate', attribute],
+      [preview, group],
+    ]) {
+      await ui.pointer(selector, 'double');
+      await until(() => ui.evaluate('document.querySelector(' + JSON.stringify(selection) + ')?.getAttribute("aria-selected") === "true"'), 'double click selects the form item');
+      assert.ok(main.panel.active, 'the form stays active');
+      assert.deepEqual(navigation, [], 'double click never requests XML navigation');
+    }
+  } finally { service.receive = receive; }
+}
+
 async function exercisePreviewToolbar(ui) {
   const focus = '.form-preview-toolbar [data-edit-action=focusOrder]';
+  const compare = '.form-preview-toolbar [data-edit-action=compareInterfaces]';
   const click = selector => ui.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  const russian = vscode.env.language.startsWith('ru');
+  const labels = await ui.evaluate(`(() => [
+    document.querySelector('[data-edit-action=formMenu]').textContent.trim(),
+    document.querySelector('.form-global-search input').placeholder,
+    document.querySelector('[data-edit-action=undo]').getAttribute('aria-label'),
+  ])()`);
+  assert.equal(labels[0], russian ? 'Форма' : 'Form');
+  assert.ok(labels[1]?.startsWith(russian ? 'Найти' : 'Find'));
+  assert.ok(labels[2]?.length, 'Undo has a name after the initial backend snapshot');
   await click(focus);
   await until(() => ui.evaluate('document.querySelector(' + JSON.stringify(focus)
     + ')?.getAttribute("aria-pressed")==="true" && !!document.querySelector(".form-focus-order")'), 'Tab order opened from the toolbar');
   await click(focus);
   await until(() => ui.evaluate('!document.querySelector(".form-focus-order")'), 'Tab order closed');
-  await click('.form-preview-toolbar [data-edit-action=compareInterfaces]');
+  await click(compare);
   await until(() => ui.evaluate('document.querySelectorAll(".form-comparison .taxi-preview").length === 2'), 'comparison opened from the toolbar');
-  await click('.form-comparison > header button');
+  assert.equal(await ui.evaluate("document.querySelectorAll('.form-preview-toolbar select').length"), 2, 'one scale and one working theme control');
+  assert.equal(await ui.evaluate("document.querySelector('.form-preview-toolbar [data-comparison-theme]').value"), 'light');
+  await ui.evaluate(`(() => {
+    const input = document.querySelector('.form-preview-toolbar input[type=number]');
+    input.value = '600'; input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await until(() => ui.evaluate("Array.from(document.querySelectorAll('.form-comparison-frame')).every(node => node.clientWidth === 600)"), 'both forms use the selected width');
+  await ui.screenshot('form-comparison-toolbar-' + vscode.env.language + '.png');
+  await click(compare);
   await until(() => ui.evaluate('!document.querySelector(".form-comparison")'), 'returned to the form');
   await assertPreviewToolbar(ui);
 }
@@ -147,6 +209,7 @@ async function run() {
   let ui = await frame({ state: { title: main.panel.title } });
   await until(async () => (await ui.evaluate("document.querySelectorAll('.taxi-input').length")) === 1, 'form DOM ready');
   await checkCaptionThemes(ui, service, view, main);
+  await checkPaletteLabels(ui);
   const geometry = await ui.evaluate(`(() => { const frame=document.querySelector('.taxi-form-frame').getBoundingClientRect(), input=document.querySelector('.taxi-input').getBoundingClientRect(); return {frame:{width:frame.width,height:frame.height},input:{width:input.width,height:input.height},controlWidth:document.querySelector('.taxi-field-control').getBoundingClientRect().width,script:!!document.querySelector('script[src*="form-preview"]')}; })()`);
   assert.ok(geometry.frame.width > 400);
   const inputMaximum = process.platform === 'linux' ? 410 : Infinity;
@@ -156,6 +219,7 @@ async function run() {
   const shellGeometry = await shellResize(ui, service, view);
   await assertPreviewToolbar(ui);
   await exercisePreviewToolbar(ui);
+  await checkDoubleClickStaysInForm(ui, service, main);
   const oldRoot = await ui.evaluate("globalThis.__formRoot=document.querySelector('.taxi-form-frame');true"); assert.equal(oldRoot, true);
   assert.equal(await ui.evaluate("document.querySelectorAll('.taxi-input--incomplete').length"), 1);
   await replace(document, '<AutoMarkIncomplete>true</AutoMarkIncomplete>', '<AutoMarkIncomplete>false</AutoMarkIncomplete>');

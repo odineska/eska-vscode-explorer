@@ -42,7 +42,6 @@ function Row(props) {
     tabindex={target() ? '0' : undefined}
     data-palette-available={row().available === false ? 'false' : undefined}
     title={hint()}
-    onDblClick={event => { if (!event.target.closest('summary,button,input,select')) locate(); }}
     onKeyDown={event => { if (target() && event.target === event.currentTarget && ['F12', 'Enter'].includes(event.key)) { event.preventDefault(); locate(); } }}>
     <th>{label()}</th><td class={{ 'form-property-default': value().kind === 'absent' }}>
       <Show when={control()} fallback={<Switch>
@@ -67,7 +66,7 @@ function Row(props) {
 }
 
 export function PropertyPalette(props) {
-  const rows = category => props.palette.rows.filter(row => row.category === category && row.available !== false);
+  const rows = category => props.palette.rows.filter(row => row.category === category && row.available !== false && !props.exclude?.(row));
   const render = row => <Row row={row} node={props.node} state={props.state} locate={props.locate}
     field={props.field} control={props.control} handlers={props.handlers} openHandler={props.openHandler} editableHandler={props.editableHandler}/>;
   const group = (label, entries) => <table class="form-properties"><tbody>

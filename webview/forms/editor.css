@@ -71,9 +71,10 @@
 .form-edit-condition-header { display: flex; gap: 8px; justify-content: space-between; }
 .form-edit-compare, .form-edit-operand { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form-edit-operand { grid-column: 1 / -1; }
-.form-edit-color { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 6px; align-items: center; }
+.form-edit-color { display: grid; grid-template-columns: 27px minmax(0, 1fr); gap: 4px 6px; align-items: center; }
 .form-edit-color > .form-style-item-choice + input[type="text"] { grid-column: 1 / -1; }
-.form-edit-color input[type="color"] { width: 27px; height: 27px; padding: 2px; }
+.form-edit-color > input[type="color"] { box-sizing: border-box; width: 100%; height: 27px; padding: 2px; }
+.form-edit-color > input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 .form-edit-localized { display: grid; gap: 4px; }
 
 .form-edit-value-list {
@@ -163,7 +164,7 @@
 .form-property-groups > table { min-width: 0; }
 .form-inline-property { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; }
 .form-inline-property > :is(input, select, div, details):not([type=checkbox]) { flex: 1 1 80px; min-width: 0; }
-.form-inline-property :is(input:not([type=checkbox]), select) {
+.form-inline-property :is(input:not([type=checkbox], [type=color]), select) {
   width: 100%;
   box-sizing: border-box;
   min-width: 0;
@@ -174,7 +175,6 @@
   background: var(--vscode-input-background, var(--vscode-editor-background));
   color: var(--vscode-input-foreground, var(--vscode-foreground));
 }
-.form-inline-property input[type=color] { flex: 0 0 22px; padding: 0; }
 .form-inline-property input:focus, .form-inline-property select:focus { outline: 1px solid var(--inspector-focus); }
 .form-inline-property[aria-invalid=true] :is(input, select) { border-color: var(--vscode-inputValidation-errorBorder); }
 .form-inline-error { flex: 0 0 100%; color: var(--vscode-errorForeground); overflow-wrap: anywhere; }
@@ -212,10 +212,6 @@
 .form-font-fields label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 .form-comparison { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; }
-.form-comparison > header { display:flex; align-items:center; gap:12px; padding:6px 10px; flex-wrap:wrap; }
-.form-comparison > header label { display:flex; align-items:center; gap:8px; }
-.form-comparison input { width:76px; }
-.form-comparison > header span { color:var(--vscode-descriptionForeground); font-size:11px; }
 .form-comparison-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); flex:1; min-height:0; }
 .form-comparison-columns > section { display:flex; flex-direction:column; min-width:0; border-inline-end:1px solid var(--vscode-panel-border); }
 .form-comparison h3 { margin:0; padding:6px 12px; font-size:12px; font-weight:600; }
@@ -260,3 +256,13 @@
 .form-structured-fields { display: grid; gap: 6px; min-width: 0; }
 .form-structured-fields > label { display: grid; gap: 3px; min-width: 0; }
 .form-structured-fields :is(input, select) { width: 100%; min-width: 0; }
+
+.form-command-set-editor { min-width: 0; }
+.form-command-set-editor > summary { cursor: pointer; overflow-wrap: anywhere; }
+.form-command-set-groups { display: grid; gap: 8px; margin-top: 6px; }
+.form-command-set-groups fieldset { min-width: 0; margin: 0; padding: 5px 0 0; border: 0; border-top: 1px solid var(--inspector-border); }
+.form-command-set-groups legend { padding: 0 4px 0 0; color: var(--inspector-muted); font-size: .9em; }
+.form-command-set-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 6px 10px; }
+.form-command-set-option { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); align-items: center; gap: 3px 6px; min-width: 0; }
+.form-command-set-option > span { overflow-wrap: anywhere; }
+.form-command-set-option > select { width: 100%; min-width: 0; }

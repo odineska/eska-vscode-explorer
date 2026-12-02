@@ -34,6 +34,8 @@ export function controller(api) {
     : actionNotice() || state.draftStatus?.notice || (dirty() ? 'editUnsaved' : '');
   const history = () => state.draftStatus ?? { undo: false, redo: false };
   const dirty = () => state.draftStatus?.dirty || fieldPending() + changing() > 0;
+  const busy = () => state.phase === 'loading' || state.phase === 'ready'
+    && (changing() > 0 || replaying() || handlerBusy() || !!state.draftStatus?.saving);
   const writable = () => state.authoring && !replaying() && !handlerBusy() && !state.draftStatus?.conflict;
   function draftAction(action, payload) {
     const id = ++draftId;
@@ -398,7 +400,7 @@ export function controller(api) {
   };
   post({ type: 'ready', ...(Object.keys(navigation.pages).length||Object.keys(navigation.collapsed).length?{previewNavigation:navigation}:{}) });
   return { state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
-    history, replaying, replayForm, historyKey, registerTitleEditor, registerClipboard, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
+    busy, history, replaying, replayForm, historyKey, registerTitleEditor, registerClipboard, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
     fieldPending, scheduleField, flushField, discardField, nextFieldId: () => fieldPrefix + ++fieldId,
     dispose: () => {
       window.removeEventListener('message', receive);
