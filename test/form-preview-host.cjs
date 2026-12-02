@@ -18,8 +18,11 @@ async function shellResize(ui, service, view) {
     nodes:[...document.querySelectorAll('.taxi-form-frame,.taxi-element')],
     preferred:${view.inspectorState?.ui.upper ?? 230}};true`);
   try {
-    for(const [width,height] of [[420,360],[420,180],[980,500]]) {
+    for(const [width,height] of [[420,360],[420,180],[980,500],[420,360],[980,500]]) {
       await ui.evaluate(`Object.assign(document.querySelector('#root').style,{width:'${width}px',height:'${height}px'});true`);
+      // CDP style edits can leave ResizeObserver delivery pending until a compositor frame.
+      // Capture even without an evidence directory so every allocation is actually painted.
+      await ui.screenshot(`form-shell-${width}-${height}-${vscode.env.language}.png`, true);
       await until(async()=>await ui.evaluate(`(() => {
         const shell=document.querySelector('.form-shell'), inspector=document.querySelector('.form-inspectors');
         const h=selector=>document.querySelector(selector).getBoundingClientRect().height;
@@ -201,7 +204,12 @@ async function run() {
   await ui.focusWorkbench();
   if(process.env.ESKA_HOST_FOCUS_HELPER){const size=await ui.workbench('({width:window.outerWidth,height:window.outerHeight})');require('node:child_process').execFileSync('python3',[process.env.ESKA_HOST_FOCUS_HELPER,process.env.VSCODE_PID,String(size.width),String(size.height)]);}
   await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
-  await ui.clickWorkbench('.monaco-editor .margin');
+  // showTextDocument resolves before Monaco necessarily has a painted, hittable margin.
+  await ui.screenshot(`form-source-undo-${vscode.env.language}.png`, true);
+  await until(async () => {
+    try { await ui.clickWorkbench('.monaco-editor .margin'); return true; }
+    catch (error) { if (error.message === 'missing native control: .monaco-editor .margin') return false; throw error; }
+  }, 'source editor receives native focus before undo');
 
   await vscode.commands.executeCommand('undo');
   await until(() => view.phase === 'ready', 'XML undo restores preview');
