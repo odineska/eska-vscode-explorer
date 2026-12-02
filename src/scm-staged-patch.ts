@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import { delimiter, isAbsolute } from "node:path";
 
-const MAX_PATCH_BYTES = 128 * 1024;
+export const STAGED_PATCH_LIMIT_KIB = 512;
+const MAX_PATCH_BYTES = STAGED_PATCH_LIMIT_KIB * 1024;
+const MAX_STDERR_BYTES = 128 * 1024;
 
 export class StagedPatchError extends Error {
   constructor(readonly code: "unavailable" | "tooLarge") {
@@ -39,7 +41,7 @@ export function readStagedPatch(root: string, signal: AbortSignal, executable = 
     });
     child.stderr.on("data", (chunk: Buffer) => {
       stderrBytes += chunk.length;
-      if (stderrBytes > MAX_PATCH_BYTES) {
+      if (stderrBytes > MAX_STDERR_BYTES) {
         failure ??= new StagedPatchError("unavailable");
         terminate();
       }

@@ -61,10 +61,19 @@ fixtureTest('does not inherit repository and index redirects', async t => {
   assert.match(await read(root), /in real index/);
 });
 
-fixtureTest('rejects oversized patches instead of returning a prefix', async t => {
+fixtureTest('reads exactly 512 KiB of UTF-8 diff and rejects one extra byte', async t => {
   const root = await fixture(t);
-  await writeFile(join(root, 'large'), 'large line\n'.repeat(20_000));
-  git(root, 'add', '.');
+  const fields = '  <Field>Поле формы</Field>\n'.repeat(10_000);
+  async function stageForm(padding) {
+    await writeFile(join(root, 'Form.xml'), `<Form>\n${fields}  <!-- ${'x'.repeat(padding)} -->\n</Form>\n`);
+    git(root, 'add', '--', 'Form.xml');
+  }
+  await stageForm(0);
+  const limit = 512 * 1024;
+  const padding = limit - Buffer.byteLength(await read(root));
+  await stageForm(padding);
+  assert.equal(Buffer.byteLength(await read(root)), limit);
+  await stageForm(padding + 1);
   await assert.rejects(read(root), error => error instanceof StagedPatchError && error.code === 'tooLarge');
 });
 

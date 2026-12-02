@@ -1,5 +1,6 @@
 import { Show, createMemo, createSignal, onSettled } from 'solid-js';
-import { ComparisonPreview, comparisonStrings } from './ComparisonPreview.jsx';
+import { ComparisonPreview } from './ComparisonPreview.jsx';
+import { PreviewToolbar } from './FormToolbar.jsx';
 import { Preview } from './Preview.jsx';
 import { FocusOrder } from './FocusOrder.jsx';
 import { focusOrder } from './focus-order.mjs';
@@ -14,7 +15,6 @@ export function PreviewSurface(props) {
   const focusNodes = createMemo(() => showFocus() ? focusOrder(state.model?.root, state.ui) : []);
   const focusIndices = createMemo(() => new Map(focusNodes().map((node, index) => [node.key, index + 1])));
   const preview = { ...c, focusIndices };
-  const comparison = comparisonStrings(state.locale);
   let surface;
   onSettled(() => {
     if (detached()) return;
@@ -25,26 +25,26 @@ export function PreviewSurface(props) {
     measure();
     return () => observer.disconnect();
   });
-  return <div class="form-preview-surface" ref={surface} onContextMenu={c.structureMenu}
-    onKeyDown={event => {
-      if (comparing() || event.isComposing || event.target.closest('input, textarea, select, button')) return;
-      if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') c.structureMenu(event);
-    }}
-    tabindex={state.authoring ? 0 : undefined}>
-    <Show when={comparing()} fallback={<>
-      <Preview controller={preview}/>
-      <Show when={showFocus()}><FocusOrder controller={c} nodes={focusNodes()}/></Show>
-    </>}>
-      <ComparisonPreview controller={c} close={() => setComparing(false)}/>
-    </Show>
-    <Show when={!comparing()}><div class="form-preview-view-tools">
-      <button type="button" data-edit-action="focusOrder" aria-pressed={String(showFocus())} onClick={() => setShowFocus(show => !show)}>{state.strings.focusOrder}</button>
-      <button type="button" data-edit-action="compareInterfaces" onClick={() => setComparing(true)}>{comparison.compare}</button>
-    </div></Show>
-    <Show when={!detached() && !comparing()}><button type="button" class="form-preview-window" title={state.strings.detach}
-      aria-label={state.strings.detach} data-edit-action="detachPreview"
-      onClick={() => c.post({ type: 'detach' })} onDblClick={event => event.stopPropagation()}>
-      <InspectorIcon name="pip"/>
-    </button></Show>
-  </div>;
+  return <>
+    <PreviewToolbar controller={c} onResize={props.onToolbarResize} comparing={comparing()} showFocus={showFocus()}
+      toggleFocus={() => setShowFocus(show => !show)} compare={() => setComparing(true)}/>
+    <div class="form-preview-surface" ref={surface} onContextMenu={c.structureMenu}
+      onKeyDown={event => {
+        if (comparing() || event.isComposing || event.target.closest('input, textarea, select, button')) return;
+        if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') c.structureMenu(event);
+      }}
+      tabindex={state.authoring ? 0 : undefined}>
+      <Show when={comparing()} fallback={<>
+        <Preview controller={preview}/>
+        <Show when={showFocus()}><FocusOrder controller={c} nodes={focusNodes()}/></Show>
+      </>}>
+        <ComparisonPreview controller={c} close={() => setComparing(false)}/>
+      </Show>
+      <Show when={!detached() && !comparing()}><button type="button" class="form-preview-window" title={state.strings.detach}
+        aria-label={state.strings.detach} data-edit-action="detachPreview"
+        onClick={() => c.post({ type: 'detach' })} onDblClick={event => event.stopPropagation()}>
+        <InspectorIcon name="pip"/>
+      </button></Show>
+    </div>
+  </>;
 }

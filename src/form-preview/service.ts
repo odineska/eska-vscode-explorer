@@ -588,7 +588,7 @@ export class FormPreviewService implements vscode.Disposable {
     for (const root of roots.values()) {
       this.watchFiles(view, new vscode.RelativePattern(root, "**/*"), uri => {
         const path = sourceKey(uri.fsPath);
-        if (/[\\/]StyleItems[\\/]/.test(uri.fsPath)) view.editor?.invalidateStyleItems();
+        if (/[\\/](?:StyleItems|Styles)[\\/]/.test(uri.fsPath)) view.editor?.invalidateStyleItems();
         if (watched.has(path) || isResourceCandidate(uri.fsPath)) this.schedule(view);
       });
     }

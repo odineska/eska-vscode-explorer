@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, realpath, symlink } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
-import { resolve } from 'node:path';
+import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-function load(real = false, content = Buffer.from([255, 254, 65, 0]).toString("base64"), handler) {
+function load(real = false, content = Buffer.from([255, 254, 65, 0]).toString("base64"), handler, overrides = {}) {
   const url = process.env.ESKA_SCM_TEST_OUT_DIR ? pathToFileURL(resolve(process.env.ESKA_SCM_TEST_OUT_DIR, "scm-repository.js")) : new URL('../out/scm-repository.js', import.meta.url), module = { exports: {} }, require = createRequire(url);
   const calls = [], controls = [];
   class Uri {
@@ -18,6 +18,7 @@ function load(real = false, content = Buffer.from([255, 254, 65, 0]).toString("b
   class EventEmitter { listeners = new Set(); event = fn => { this.listeners.add(fn); return { dispose: () => this.listeners.delete(fn) }; }; fire(value) { for (const fn of this.listeners) fn(value); } dispose() { this.listeners.clear(); } }
   const vscode = { scm: { createSourceControl(id, label, rootUri) { const control = { id, label, rootUri, inputBox: {}, disposed: false, dispose() { this.disposed = true; } }; controls.push(control); return control; } }, Uri, EventEmitter, workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) }, Disposable: class { constructor(fn) { this.dispose = fn; } }, FileType: { File: 1 }, FilePermission: { Readonly: 1 }, FileChangeType: { Changed: 1, Deleted: 3 }, FileSystemError: { NoPermissions: () => new Error('readonly'), FileNotFound: () => new Error('missing') } };
   runInNewContext('(function(require,module,exports){' + readFileSync(url, 'utf8') + '\n})', { process, Buffer, AbortController, AbortSignal, Uint8Array })(name => {
+    if (name in overrides) return overrides[name];
     if (name === 'vscode') return vscode;
     if (name === './scm-monitor.js') {
       if (!real) return { parseScmSnapshot: data => data };
@@ -70,10 +71,42 @@ test('mutations use one bounded stdin batch and capability rejects writes', asyn
   repo.dispose(); readonly.dispose();
 });
 
+async function fixtureRoot(prefix) {
+  const playground = resolve(process.env.ESKA_TEST_ROOT ?? '../eska-playground');
+  await mkdir(playground, { recursive: true });
+  return mkdtemp(join(await realpath(playground), prefix));
+}
+test('workspace aliases discover only their own root and snapshots retain the alias paths', async () => {
+  const sandbox = await fixtureRoot('explorer-scm-alias-');
+  try {
+    const root = join(sandbox, 'repository'), alias = join(sandbox, 'alias'), foreign = join(sandbox, 'foreign');
+    await mkdir(root); await mkdir(foreign); await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    let reportedRoot = root;
+    const { discoverScmRoot } = load(false, '', () => ({ root: reportedRoot, root_encoding: 'utf-8' }), {
+      './tooling/inspect.js': { findTool: async () => '/bin/eska-vcs' },
+    });
+    const target = await discoverScmRoot(alias, '/bin/eska-project');
+    assert.equal(target.root, alias);
+    reportedRoot = foreign;
+    assert.equal(await discoverScmRoot(alias, '/bin/eska-project'), undefined);
+    const url = process.env.ESKA_SCM_TEST_OUT_DIR ? pathToFileURL(resolve(process.env.ESKA_SCM_TEST_OUT_DIR, 'scm-monitor.js')) : new URL('../out/scm-monitor.js', import.meta.url), require = createRequire(url), module = { exports: {} };
+    const { vscode } = load();
+    runInNewContext('(function(require,module,exports){' + readFileSync(url, 'utf8') + '\n})',
+      { process, Buffer, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval })(name => name === 'vscode' ? vscode : require(name), module, module.exports);
+    const value = { schema_version: 1, kind: 'snapshot', repository: { root, root_encoding: 'utf-8',
+      head: 'attached', branch: 'main', branch_encoding: 'utf-8', commit: 'a'.repeat(40) },
+      changes: [{ path: 'file.bsl', path_encoding: 'utf-8', index: null, worktree: 'modified' }] };
+    const snapshot = module.exports.parseScmSnapshot(value, alias);
+    assert.equal(snapshot.workingTreeChanges[0].uri.fsPath, join(alias, 'file.bsl'));
+    assert.throws(() => module.exports.parseScmSnapshot({ ...value, repository: { ...value.repository, root: foreign } }, alias));
+  } finally { await rm(sandbox, { recursive: true, force: true }); }
+});
+
 const backend = process.env.ESKA_VCS_TEST_BINARY ?? resolve('../eska/target/debug/eska-vcs');
-test('real ESKA adapter stages, unstages and reads BOM/binary bytes without vscode.git', { skip: !existsSync(backend) }, async () => {
-  const playground = resolve('../eska-playground'); await mkdir(playground, { recursive: true });
-  const root = await mkdtemp(playground + '/explorer-scm-adapter-');
+test('real ESKA adapter stages, unstages and reads bytes through a workspace alias without vscode.git', { skip: !existsSync(backend) }, async () => {
+  const sandbox = await fixtureRoot('explorer-scm-adapter-');
+  const canonicalRoot = join(sandbox, 'repository'), root = join(sandbox, 'alias');
+  await mkdir(canonicalRoot); await symlink(canonicalRoot, root, process.platform === 'win32' ? 'junction' : 'dir');
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' });
   const { EskaRepository, EskaScmFileSystemProvider, vscode } = load(true);
   const repo = new EskaRepository(root, backend, key => key);
@@ -92,7 +125,7 @@ test('real ESKA adapter stages, unstages and reads BOM/binary bytes without vsco
     await repo.revert([path]); assert.equal(repo.state.indexChanges.length, 0); assert.equal(repo.state.workingTreeChanges.length, 1);
     assert.deepEqual(Buffer.from(await provider.readFile(index)), first);
     assert.deepEqual(Buffer.from(await provider.readFile(head)), first);
-  } finally { provider.dispose(); repo.dispose(); await rm(root, { recursive: true, force: true }); }
+  } finally { provider.dispose(); repo.dispose(); await rm(sandbox, { recursive: true, force: true }); }
 });
 
 test('stat reuses blob reads and snapshot publication refreshes cached diff URIs', async () => {

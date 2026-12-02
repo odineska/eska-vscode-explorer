@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Status } from "./git-status.js";
 import { SCM_EMPTY } from "./scm-actions.js";
 import type { GitRepository } from "./git-api.js";
@@ -68,8 +69,16 @@ export async function discoverScmRoot(projectRoot: string, projectExecutable: st
     if (!executable || signal?.aborted) return;
     const data = await scmBridge(executable, projectRoot, "scm-root", [], signal);
     if (typeof data.root !== "string" || !["utf-8", "percent", "utf-16-percent"].includes(String(data.root_encoding))) return;
-    const root = nativePath({ value: data.root, encoding: data.root_encoding as "utf-8" | "percent" | "utf-16-percent" });
-    if (!isAbsolute(root) || sourceKey(root) !== sourceKey(projectRoot) && !relativeFile(root, projectRoot)) return;
+    let root = nativePath({ value: data.root, encoding: data.root_encoding as "utf-8" | "percent" | "utf-16-percent" });
+    if (!isAbsolute(root)) return;
+    if (sourceKey(root) !== sourceKey(projectRoot) && !relativeFile(root, projectRoot)) {
+      const canonicalProject = await realpath(projectRoot);
+      if (sourceKey(root) !== sourceKey(canonicalProject) && !relativeFile(root, canonicalProject)) return;
+      const aliasRoot = resolve(projectRoot, relative(canonicalProject, root));
+      // A symlink to a nested directory need not preserve the repository's parent chain.
+      if (sourceKey(await realpath(aliasRoot)) !== sourceKey(root)) return;
+      root = aliasRoot;
+    }
     return { root, executable, mutationsAvailable: data.mutations_available === true,
       branchesAvailable: data.branches_available === true, lineStagingAvailable: data.line_staging_available === true,
       branchActionsAvailable: data.branch_actions_available === true, safeSwitchAvailable: data.safe_switch_available === true,

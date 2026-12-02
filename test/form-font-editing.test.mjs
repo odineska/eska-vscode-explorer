@@ -113,7 +113,7 @@ test('mixed font values include qualifiers and inherited state', async () => {
 
 test('configuration style choices are type-specific, retain current references and support older schemas', async () => {
   const { renderChoice, renderColor, renderFont } = await editor;
-  const items = [{ name: 'ProbeColor', kind: 'color' }, { name: 'ProbeFont', kind: 'font' }];
+  const items = [{ name: 'ProbeColor', kind: 'color', color: { kind: 'rgb', value: '#A35B24' } }, { name: 'ProbeFont', kind: 'font' }];
   for (const strings of [
     { editStyleColor: 'Configuration color', editStyleFont: 'Configuration font', editChoose: 'Select…' },
     { editStyleColor: 'Цвет конфигурации', editStyleFont: 'Шрифт конфигурации', editChoose: 'Выберите…' },
@@ -131,6 +131,11 @@ test('configuration style choices are type-specific, retain current references a
     assert.match(color, /form-style-item-choice/);
     assert.match(color, /type="color"/);
     assert.match(color, /value="#123456"/);
+    const configured = renderColor({ strings, label: 'TextColor', styleItems: items, value: 'style:ProbeColor' });
+    assert.match(configured, /type="color"[^>]*value="#A35B24"/);
+    assert.match(configured, /value="style:ProbeColor" selected/);
+    assert.ok(configured.indexOf('type="color"') < configured.indexOf('form-style-item-choice'));
+    assert.match(renderColor({ strings, label: 'TextColor', value: 'style:Unknown' }), /type="color"[^>]*value="#000000"/);
     const font = renderFont({ strings, styleItems: items, qualifiers: qualifiers({ ref: 'style:ProbeFont', kind: 'StyleItem', height: '12', bold: 'false' }) });
     assert.match(font, /form-style-item-choice/);
     assert.match(font, /value="style:ProbeFont" selected/);

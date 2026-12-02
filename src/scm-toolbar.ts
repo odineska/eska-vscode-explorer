@@ -1,5 +1,5 @@
 import { isRecord } from "./protocol.js";
-import type { ANTIGRAVITY_EXTENSION } from "./scm-antigravity.js";
+import type { SCM_EXTENSION } from "./scm-commit-generators.js";
 
 export const GIT_EXTENSION = "vscode.git";
 export const GIGACODE_EXTENSION = "gigacode.gigacode-vscode";
@@ -9,7 +9,7 @@ export interface ToolbarCommand {
   id: string;
   title: string;
   icon?: string;
-  extension: typeof GIT_EXTENSION | typeof GIGACODE_EXTENSION | typeof ANTIGRAVITY_EXTENSION;
+  extension: typeof GIT_EXTENSION | typeof GIGACODE_EXTENSION | typeof SCM_EXTENSION;
 }
 export interface ToolbarMenu {
   title: string;

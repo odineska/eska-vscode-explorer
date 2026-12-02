@@ -1,12 +1,12 @@
 const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
-const separator = 4, minimumHeight = 84, previewMinimum = 125, horizontalSeparator = 5;
+const separator = 4, minimumHeight = 84, previewMinimum = 96, defaultPreviewToolbar = 29, horizontalSeparator = 5;
 
 /** Preserve the divider settings for each of the two editor layouts. */
 export function inspectorLayout(size, ui, detached = false) {
   const viewportWidth = Math.max(1, finite(size.width, 0));
   const available = finite(size.height, 0) - finite(size.toolbar, 34) - finite(size.status, 23);
-  const maximumHeight = Math.max(minimumHeight, available - (detached ? 0 : horizontalSeparator + previewMinimum));
+  const maximumHeight = Math.max(minimumHeight, available - (detached ? 0 : horizontalSeparator + previewMinimum + finite(size.previewToolbar, defaultPreviewToolbar)));
   const [structure, data, properties] = viewportWidth >= 740 ? [180, 225, 210] : [144, 155, 176];
   if (detached) {
     const width = Math.max(viewportWidth, structure + data + separator);

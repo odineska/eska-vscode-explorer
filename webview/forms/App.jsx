@@ -9,7 +9,7 @@ import { indexInspector } from './inspector-model.mjs';
 import { elementTarget } from './editor-model.mjs';
 import { createFormDrag, formAddPlacement } from './form-drag.mjs';
 import { FormMenu, createFormMenu } from './FormMenu.jsx';
-import { FormToolbar, PreviewToolbar } from './FormToolbar.jsx';
+import { FormToolbar } from './FormToolbar.jsx';
 
 export function App(props) {
   const c = props.controller, state = c.state;
@@ -43,7 +43,9 @@ export function App(props) {
     return true;
   });
   const [size, setSize] = createSignal({ width: 0, height: 0, toolbar: 34, status: 23 });
-  const inspectors = createMemo(() => inspectorLayout(size(), state.ui, state.role === 'main' && state.detached));
+  const [previewToolbarHeight, setPreviewToolbarHeight] = createSignal(29);
+  const inspectors = createMemo(() => inspectorLayout({ ...size(), previewToolbar: previewToolbarHeight() }, state.ui,
+    state.role === 'main' && state.detached));
   createEffect(c.previewReveal, request => {
     if (!request) return;
     const frame = requestAnimationFrame(() => {
@@ -66,7 +68,7 @@ export function App(props) {
     measure();
     return () => { observer.disconnect(); drag.clear(); };
   });
-  return <main class="form-shell" ref={shell} data-preview-profile={state.profile ?? "taxi-8.3.27"} data-view-role={state.role} data-form-title={state.title} aria-busy={String(c.replaying())}
+  return <main class="form-shell" ref={shell} data-preview-profile={state.profile ?? "taxi-8.3.27"} data-preview-theme={state.ui.previewTheme} data-view-role={state.role} data-form-title={state.title} aria-busy={String(c.replaying())}
     onDragStart={drag.start} onDragEnd={drag.clear} onDragOver={drag.over} onDragLeave={drag.leave} onDrop={drag.drop} onKeyDown={c.historyKey}>
     <div class="form-toolbar" ref={toolbar} hidden={state.role !== 'main'}>
       <FormToolbar controller={c} index={index()}/>
@@ -78,7 +80,7 @@ export function App(props) {
           value={() => inspectors().height} change={value => c.ui('upper', Math.max(inspectors().minimumHeight, Math.min(inspectors().maximumHeight, value)))}/>
         </Show>
       </Show>
-      <Show when={state.role === 'preview' || !state.detached}><PreviewToolbar controller={c}/><PreviewSurface controller={c}/></Show>
+      <Show when={state.role === 'preview' || !state.detached}><PreviewSurface controller={c} onToolbarResize={setPreviewToolbarHeight}/></Show>
     </Show>
     <FormMenu controller={c.menu}/>
     <Show when={c.edit()} keyed>{draft => <FormEditor controller={c} draft={draft}/>}</Show>
