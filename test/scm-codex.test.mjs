@@ -10,7 +10,9 @@ async function fixture(body, run) {
   const root = await mkdtemp(join(tmpdir(), "eska-codex-test-"));
   try {
     const executable = join(root, "codex");
-    await writeFile(executable, `#!${process.execPath}\n${body}`, { mode: 0o700 });
+    // Bun's executable-script loader can consume stdin before this fixture runs.
+    // Use Node for the fake CLI under either test runner, as in the extension host.
+    await writeFile(executable, `#!/usr/bin/env node\n${body}`, { mode: 0o700 });
     await run(executable, root);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
@@ -45,5 +47,47 @@ test("Codex cancellation terminates the CLI", posix, async () => {
     const result = generateCodexCommit(executable, "synthetic", undefined, controller.signal);
     setTimeout(() => controller.abort(), 30);
     await assert.rejects(result, { name: "AbortError" });
+  });
+});
+
+const response = { type: "item.completed", item: { type: "agent_message", text: "fix: Synthetic change" } };
+const completed = { type: "turn.completed" };
+async function eventsFixture(events, diagnostic, code, run) {
+  await fixture(`process.stdin.resume();process.stdin.on("end",()=>{
+    for(const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));
+    console.error(${JSON.stringify(diagnostic)});process.exitCode=${code};
+  });`, run);
+}
+test("Codex accepts successful turns despite stderr diagnostics and recovered stream errors", posix, async () => {
+  for (const diagnostic of ["WARNING: PATH aliases could not be created", "warning: 401 files, unknown field ignored", "401 Unauthorized while retrying"]) {
+    for (const events of [[response, completed], [{ type: "error", message: "Reconnecting... 1/5 (401 Unauthorized)" }, response, completed]]) {
+      await eventsFixture(events, diagnostic, 0, async executable => {
+        assert.equal(await generateCodexCommit(executable, "synthetic", undefined, new AbortController().signal), "fix: Synthetic change");
+      });
+    }
+  }
+});
+test("Codex preserves terminal failures even when a message or completion is present", posix, async () => {
+  for (const [events, diagnostic, code, reason] of [
+    [[response], "", 0, "failed"],
+    [[response, completed], "", 1, "failed"],
+    [[{ type: "error", message: "401 Unauthorized" }], "", 0, "auth"],
+    [[response, { type: "turn.failed", error: { message: "401 Unauthorized" } }, completed], "", 0, "auth"],
+    [[response, completed, { type: "error", message: "stream failed" }], "", 0, "failed"],
+    [[response, { type: "turn.failed", error: { message: "unknown option" } }], "", 1, "unsupported"],
+  ]) {
+    await eventsFixture(events, diagnostic, code, async executable => {
+      await assert.rejects(generateCodexCommit(executable, "synthetic", undefined, new AbortController().signal), error => error instanceof CodexCommitError && error.reason === reason);
+    });
+  }
+});
+test("Codex requires a useful final agent response", posix, async () => {
+  for (const text of ["", "   ", "x".repeat(12_001), "invalid\u0000response"]) {
+    await eventsFixture([{ type: "item.completed", item: { type: "agent_message", text } }, completed], "401 files", 0, async executable => {
+      await assert.rejects(generateCodexCommit(executable, "synthetic", undefined, new AbortController().signal), error => error instanceof CodexCommitError && error.reason === "empty");
+    });
+  }
+  await eventsFixture([response, { type: "item.completed", item: { type: "agent_message", text: " fix: Final\r\n\r\nBody \r\n" } }, completed], "", 0, async executable => {
+    assert.equal(await generateCodexCommit(executable, "synthetic", undefined, new AbortController().signal), "fix: Final\n\nBody");
   });
 });

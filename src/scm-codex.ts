@@ -60,6 +60,7 @@ function run(executable: string, args: string[], cwd: string, prompt: string, si
     let bytes = 0;
     let message = "";
     let completed = false;
+    let streamError = false;
     let failure: Failure | undefined;
     const terminate = (): void => { child.kill("SIGKILL"); };
     const timer = setTimeout(() => { failure = "timeout"; terminate(); }, timeLimitMs);
@@ -69,10 +70,15 @@ function run(executable: string, args: string[], cwd: string, prompt: string, si
       let event: unknown;
       try { event = JSON.parse(line); } catch { return; }
       if (!isRecord(event)) return;
-      if (event.type === "turn.completed") completed = true;
+      if (event.type === "turn.completed") {
+        completed = true;
+        // The CLI also emits `error` for stream retries that can recover.
+        streamError = false;
+      }
       if (event.type === "turn.failed" || event.type === "error") {
-        diagnostics += JSON.stringify(event).slice(0, 8192);
-        failure = "failed";
+        diagnostics = (diagnostics + JSON.stringify(event)).slice(-8192);
+        if (event.type === "turn.failed") failure = "failed";
+        else streamError = true;
       }
       if (event.type === "item.completed" && isRecord(event.item) && event.item.type === "agent_message" && typeof event.item.text === "string") {
         message = event.item.text;
@@ -97,11 +103,12 @@ function run(executable: string, args: string[], cwd: string, prompt: string, si
       signal.removeEventListener("abort", terminate);
       if (signal.aborted) { reject(signal.reason); return; }
       if (pending) receive(pending);
-      if (failure !== "timeout" && failure !== "missing") {
+      if (!failure && (code !== 0 || !completed || streamError)) failure = "failed";
+      // stderr contains warnings even on success; classify only actual failures.
+      if (failure === "failed") {
         if (/not logged in|not authenticated|authentication required|unauthorized|401|please.*login|run.*codex login/i.test(diagnostics)) failure = "auth";
         else if (/unexpected argument|unrecognized|unknown (?:option|variant|field)|invalid value/i.test(diagnostics)) failure = "unsupported";
       }
-      if (!failure && (code !== 0 || !completed)) failure = "failed";
       message = message.trim().replace(/\r\n/g, "\n");
       if (!failure && (!message || message.length > 12_000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(message))) failure = "empty";
       if (failure) reject(new CodexCommitError(failure)); else resolve(message);
