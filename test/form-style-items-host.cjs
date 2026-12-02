@@ -73,6 +73,24 @@ exports.run = async () => {
     await choose('TextColor', 'style:PaletteColor');
     await until(() => ui.evaluate(`document.querySelector(${JSON.stringify(swatch)})?.value === '#ffbbb8'`), '1C palette role updated the swatch');
     await until(async () => (await read()).includes('>style:PaletteColor</TextColor>') && !view.editor.status.saving, 'palette reference persisted');
+    // The XML reference stays unchanged when the preview switches its palette.
+    await ui.evaluate(`document.querySelector('.taxi-preview').dataset.profile = 'version-8.5';
+      document.querySelector('.taxi-preview').dataset.previewTheme = 'dark';
+      document.querySelector('.form-shell').dataset.previewProfile = 'version-8.5';
+      document.querySelector('.form-shell').dataset.previewTheme = 'dark';`);
+    await until(() => ui.evaluate(`document.querySelector(${JSON.stringify(swatch)})?.value === '#70302d'`), 'selected style swatch follows dark preview theme');
+    await ui.evaluate(`document.querySelector('.taxi-preview').dataset.previewTheme = 'light';
+      document.querySelector('.form-shell').dataset.previewTheme = 'light';`);
+    await until(() => ui.evaluate(`document.querySelector(${JSON.stringify(swatch)})?.value === '#ffbbb8'`), 'selected style swatch follows light preview theme');
+
+    const originalBodyClass = await ui.evaluate(`document.body.className`);
+    await ui.evaluate(`document.querySelector('.taxi-preview').dataset.previewTheme = 'vscode';
+      document.querySelector('.form-shell').dataset.previewTheme = 'vscode';
+      document.body.className = 'vscode-dark';`);
+    await until(() => ui.evaluate(`document.querySelector(${JSON.stringify(swatch)})?.value === '#70302d'`), 'selected style swatch follows editor dark theme');
+    await ui.evaluate(`document.body.className = 'vscode-light'`);
+    await until(() => ui.evaluate(`document.querySelector(${JSON.stringify(swatch)})?.value === '#ffbbb8'`), 'selected style swatch follows editor light theme');
+    await ui.evaluate(`document.body.className = ${JSON.stringify(originalBodyClass)}`);
     await choose('TextColor', 'style:WebColor');
     await until(() => ui.evaluate(`document.querySelector(${JSON.stringify(swatch)})?.value === '#ff6347'`), 'named 1C web color updated the swatch');
     await until(async () => (await read()).includes('>style:WebColor</TextColor>') && !view.editor.status.saving, 'named style reference persisted');

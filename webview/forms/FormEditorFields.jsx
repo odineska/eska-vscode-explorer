@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onCleanup } from 'solid-js';
+import { For, Show, createMemo, createSignal, onCleanup, onSettled } from 'solid-js';
 import { CORE_NS, XS_NS, addType, defaultLanguage, localized, property, scalar, targetKey } from './editor-model.mjs';
 import { StyleItemChoice } from './StyleItemChoice.jsx';
 import { FormFontEditor } from './FormFontEditor.jsx';
@@ -87,7 +87,17 @@ function colorSwatch(color) {
 
 export function ColorField(props) {
   const value = () => props.value ?? '';
+  const [themeRevision, setThemeRevision] = createSignal(0);
+  onSettled(() => {
+    // Theme changes do not change the XML reference; invalidate its resolved sample.
+    const observer = new MutationObserver(() => setThemeRevision(revision => revision + 1));
+    const shell = document.querySelector('.form-shell');
+    if (shell) observer.observe(shell, { attributes: true, attributeFilter: ['data-preview-profile', 'data-preview-theme'] });
+    observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+    return () => observer.disconnect();
+  });
   const swatch = createMemo(() => {
+    themeRevision();
     const text = value().trim();
     if (hexColor.test(text)) return text;
     if (!text.startsWith('style:')) return '#000000';
