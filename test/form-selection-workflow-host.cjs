@@ -67,6 +67,8 @@ exports.run = async () => {
     await ui.pointer(field,true);
     let saved;
     await until(async()=>{saved=await fs.readFile(file,'utf8');return saved!==original && !view.editor.status.saving},'batch saved');
+    assert.equal(view.identities.length,2,'both fields remain selected after saving');
+    assert.ok(await ui.evaluate(`document.activeElement.matches('${field}')`),'saved checkbox retains keyboard focus');
     assert.ok(await ui.evaluate(`(() => {
       const xml=new DOMParser().parseFromString(${JSON.stringify(saved)},'application/xml');
       return ${JSON.stringify(pair)}.every(({id})=>xml.querySelector('InputField[id="'+id+'"] > ReadOnly')?.textContent==='true')

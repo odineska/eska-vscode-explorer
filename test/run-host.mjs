@@ -387,7 +387,17 @@ try {
     const expected = process.env.ESKA_HOST_LOCALE;
     if (expected) assert.equal(vscode.env.language.split('-')[0], expected, 'native host locale');
     const bodyStarted = performance.now();
-    await require(${JSON.stringify(suite)}).run();
+    try { await require(${JSON.stringify(suite)}).run(); }
+    catch (error) {
+      const fs = require('node:fs/promises'), file = ${JSON.stringify(join(fixture.root, "host-result.json"))};
+      const existing = await fs.readFile(file, 'utf8').catch(() => '');
+      if (!existing) {
+        const temporary = file + '.' + process.pid;
+        await fs.writeFile(temporary, JSON.stringify({ passed: false, error: String(error.stack ?? error) }));
+        await fs.rename(temporary, file);
+      }
+      throw error;
+    }
     const suiteBodyMs = performance.now() - bodyStarted;
     const fs = require('node:fs/promises'), file = ${JSON.stringify(join(fixture.root, "host-result.json"))};
     const result = JSON.parse(await fs.readFile(file, 'utf8'));

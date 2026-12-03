@@ -12,7 +12,7 @@ export function openStructuralMenu(c, index, row, anchor, point) {
   const place = formAddPlacement(index.nodes, state.model.root, state.formLayout, row);
   const actions = [];
   const structuralEditing = c.writable() && (state.role === 'main' || state.formLayoutEdit);
-  if (structuralEditing && place) actions.push({id:'addElement',label:s.editAdd,icon:'add',run:()=>c.openEditor('addElement',target,undefined,place)});
+  if (structuralEditing && place) actions.push({id:'addElement',label:place.inside?s.editAddInside:s.editAdd,icon:'add',run:()=>c.openEditor('addElement',target,undefined,place)});
   const part = structuralEditing && target && state.editSchema?.nodes.find(node => targetKey(node.target) === targetKey(target));
   if (part?.tableParts?.length) actions.push({
     id: 'addTablePart', label: s.editAddTablePart, icon: 'add', run: () => c.openEditor('addTablePart', target),
