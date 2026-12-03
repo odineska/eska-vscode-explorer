@@ -1,0 +1,71 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const vscode = require('vscode');
+const {frame,until} = require('./webview-host.cjs');
+
+exports.run = async () => {
+  const fixture=JSON.parse(process.env.ESKA_HOST_FIXTURE),file=fixture.form.path;
+  const original=process.env.ESKA_ACCEPT_FORM ? await fs.readFile(process.env.ESKA_ACCEPT_FORM,'utf8')
+    : fixture.form.text.replace('<Button name="Action"', '<InputField name="OtherField" id="23"><ReadOnly>true</ReadOnly></InputField><Button name="Action"');
+  await fs.writeFile(file,original);
+  await fs.mkdir(path.join(fixture.source,'Ext'),{recursive:true});
+  await fs.writeFile(path.join(fixture.source,'Ext','ParentConfigurations.bin'),'{6,0,0,0,0,0}');
+  const explorer=await vscode.extensions.all.find(e=>e.packageJSON.name==='eska-explorer').activate();
+  await vscode.commands.executeCommand('eska.explorer.connect');
+  await vscode.commands.executeCommand('eska.explorer.previewForm',vscode.Uri.file(file));
+  const service=explorer.formPreview;
+  await until(()=>[...service.views.values()][0]?.editor?.schema?.writable,'editable fixture');
+  const view=[...service.views.values()][0];
+  const ui=await frame({state:{title:view.frames.get('main').panel.title}});
+  try {
+    const pair=await ui.evaluate(`(() => {
+      const xml=new DOMParser().parseFromString(${JSON.stringify(original)},'application/xml');
+      for(const parent of xml.querySelectorAll('ChildItems')) {
+        const fields=[...parent.children];
+        for(let i=1;i<fields.length;i++) {
+          const a=fields[i-1],b=fields[i];
+          if(a.localName==='InputField' && b.localName==='InputField' && !a.querySelector(':scope > ReadOnly')
+            && b.querySelector(':scope > ReadOnly')?.textContent==='true') return [a,b].map(el=>({name:el.getAttribute('name'),id:el.getAttribute('id')}));
+        }
+      }
+    })()`);
+    assert.ok(pair,'adjacent fields with different read-only settings');
+    const row = item => '.form-tree-row[id$=":current:'+item.id+'"]';
+    async function reveal(item) {
+      await ui.pointer('.form-global-search input',true);
+      await ui.typeText(item.name);
+      const result='#form-search-results [data-result-key$=":current:'+item.id+'"]:not([data-result-property])';
+      await until(()=>ui.evaluate(`!!document.querySelector('${result}')`),'matching element');
+      await ui.pointer(result,true);
+      await until(()=>view.selected?.key.value===item.id,'search selection');
+      await ui.pointer('.form-inspector-search button',true);
+    }
+    await reveal(pair[0]);
+    async function clickRow(item,modifiers=0) {
+      const point=await ui.evaluate(`(() => { const el=document.querySelector('${row(item)}');
+        el.scrollIntoView({block:'nearest'}); const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      await ui.mouse('mousePressed',point,true,modifiers);await ui.mouse('mouseReleased',point,false,modifiers);
+    }
+    await clickRow(pair[0]);await clickRow(pair[1],2);
+    await until(()=>view.identities?.length===2,'two elements selected');
+    const field='[data-edit-field=ReadOnly] input';
+    await until(()=>ui.evaluate(`document.querySelector('${field}')?.indeterminate===true`),'mixed checkbox');
+    await ui.evaluate(`document.querySelector('${field}').scrollIntoView({block:'nearest'})`);
+    await ui.pointer(field,true);
+    let saved;
+    await until(async()=>{saved=await fs.readFile(file,'utf8');return saved!==original && !view.editor.status.saving},'batch saved');
+    assert.ok(await ui.evaluate(`(() => {
+      const xml=new DOMParser().parseFromString(${JSON.stringify(saved)},'application/xml');
+      return ${JSON.stringify(pair)}.every(({id})=>xml.querySelector('InputField[id="'+id+'"] > ReadOnly')?.textContent==='true')
+    })()`));
+    async function replay(action,expected) {
+      const selector='[data-edit-action='+action+']:not(:disabled)';
+      await until(()=>ui.evaluate(`!!document.querySelector('${selector}')`),'available '+action);
+      await ui.pointer(selector,true);
+      await until(async()=>(await fs.readFile(file,'utf8'))===expected,'exact '+action);
+    }
+    await replay('undo',original);await replay('redo',saved);await replay('undo',original);
+  } finally {ui.close();await explorer.shutdown();}
+  await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:true}));
+};

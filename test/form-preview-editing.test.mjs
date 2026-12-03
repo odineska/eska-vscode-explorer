@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
 import { build } from 'esbuild';
-import { commonFormCatalogue } from '../webview/forms/editor-model.mjs';
+import { commonFormCatalogue, formCatalogueKey } from '../webview/forms/editor-model.mjs';
 import { formPaletteInsertion } from '../webview/forms/form-drag.mjs';
 
 const require = createRequire(import.meta.url);
@@ -178,7 +178,7 @@ test('group catalogue intersects property identifiers and editors once per kind'
   ], definitionKinds: [{ kind: 'InputField', catalog: [{ id: 'Visible', editor: 'text' }] }] };
   const node = (kind, target = 'element') => ({ kind, target: { kind: target } });
   const fields = commonFormCatalogue(schema, [...Array.from({ length: 1000 }, () => node('InputField')), node('Button')]);
-  assert.deepEqual([...fields], [JSON.stringify(['Visible', 'boolean'])]);
+  assert.deepEqual([...fields], [formCatalogueKey({id:'Visible',editor:'boolean'})]);
   assert.equal(reads, 1, 'many selected elements of one kind share a catalogue lookup');
   assert.equal(commonFormCatalogue(schema, [node('InputField'), node('InputField', 'attribute')]).size, 0);
   assert.equal(commonFormCatalogue(schema, [node('InputField'), node('Unknown')]).size, 0);
@@ -211,4 +211,11 @@ test('an obsolete preview request during save is deferred without invalidating t
     assert.equal(failed, Number(!deferred));
     assert.equal(view.phase, 'ready');
   }
+});
+
+test('bulk edit requires matching XML targets and compatible enumeration values', () => {
+  const base = {id:'Mode',name:'Mode',source:'property',editor:'enum',values:['A','B']};
+  assert.equal(formCatalogueKey(base),formCatalogueKey({...base,values:['B','A']}));
+  for (const variant of [{source:'qualifier'},{name:'OtherMode'},{values:['A']}])
+    assert.notEqual(formCatalogueKey(base),formCatalogueKey({...base,...variant}));
 });

@@ -351,7 +351,8 @@ export function controller(api, listen = true) {
     return { changed };
   }
   function select(node, reveal = false, event, ordered) {
-    const previous = [...state.selectedKeys], anchor = state.selected;
+    const anchor = state.selected;
+    const previous = state.selectedKeys.length ? [...state.selectedKeys] : anchor ? [anchor] : [];
     if (event?.shiftKey && !ordered) {
       const visible = event.target?.closest?.('.form-preview-surface')?.querySelectorAll('[data-element]');
       if (visible) ordered = [...visible].filter(element=>element.getClientRects().length).map(element=>({key:element.dataset.element})).filter((item,index,items)=>items.findIndex(other=>other.key===item.key)===index);

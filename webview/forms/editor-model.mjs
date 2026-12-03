@@ -32,7 +32,7 @@ export function formCatalogue(schema, node) {
 }
 
 export function formCatalogueKey(field) {
-  return JSON.stringify([field.id, field.editor]);
+  return JSON.stringify([field.id, field.name, field.source, field.editor, field.editor === 'enum' ? [...(field.values ?? [])].sort() : null]);
 }
 
 /** Catalogue compatibility depends on kind, while editability remains per node. */
