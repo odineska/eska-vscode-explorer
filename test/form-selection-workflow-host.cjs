@@ -78,6 +78,29 @@ exports.run = async () => {
       await until(async()=>(await fs.readFile(file,'utf8'))===expected,'exact '+action);
     }
     await replay('undo',original);await replay('redo',saved);await replay('undo',original);
+    await reveal(pair[0]);await clickRow(pair[0]);await clickRow(pair[1],2);
+    await until(()=>view.identities?.length===2,'reselect both fields');
+    await ui.key('F10','F10',121,8);
+    const groupAction='[role=menuitem][data-edit-action=group]';
+    await until(()=>ui.evaluate(`!!document.querySelector('${groupAction}')`),'group command');
+    await ui.pointer(groupAction,true);
+    const groupName='#form-edit-draft input[maxlength="80"]';
+    await until(()=>ui.evaluate(`!!document.querySelector('${groupName}')`),'group dialog');
+    const proposed=await ui.evaluate(`document.querySelector('${groupName}').value`);
+    assert.ok(proposed);
+    await ui.pointer(groupName,true);await ui.key('a','KeyA',65,2);await ui.typeText(pair[0].name);
+    assert.equal(await ui.evaluate(`document.querySelector('${groupName}').checkValidity()`),false);
+    await ui.key('a','KeyA',65,2);await ui.typeText(proposed);
+    await ui.pointer('button[type=submit][form=form-edit-draft]',true);
+    let grouped;
+    await until(async()=>{grouped=await fs.readFile(file,'utf8');return grouped!==original && !view.editor.status.saving},'group created');
+    const members=await ui.evaluate(`(() => {
+      const xml=new DOMParser().parseFromString(${JSON.stringify(grouped)},'application/xml');
+      const group=[...xml.querySelectorAll('UsualGroup')].find(el=>el.getAttribute('name')===${JSON.stringify(proposed)});
+      return [...group.querySelector(':scope > ChildItems').children].map(el=>el.getAttribute('id'));
+    })()`);
+    assert.deepEqual(members,pair.map(item=>item.id));
+    await replay('undo',original);await replay('redo',grouped);await replay('undo',original);
   } finally {ui.close();await explorer.shutdown();}
   await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:true}));
 };
