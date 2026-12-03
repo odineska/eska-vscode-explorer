@@ -663,6 +663,24 @@ exports.run = async () => {
     await until(() => namedRow(ui, 'Name'), 'field after dirty alias conflict');
     await until(() => setValue(ui, title, 'Saved after alias'), 'edit after dirty alias conflict');
     await until(async () => (await read()).includes('Saved after alias') && !restored.editor.dirty, 'automatic save resumes after dirty alias conflict');
+    const files = vscode.workspace.getConfiguration('files', vscode.Uri.file(file));
+    const userRules = files.inspect('readonlyInclude')?.globalValue;
+    const protectedXml = await read();
+    try {
+      await files.update('readonlyInclude', { ...userRules, '**/Form.xml': true }, vscode.ConfigurationTarget.Global);
+      await until(() => vscode.workspace.getConfiguration('files', vscode.Uri.file(file))
+        .get('readonlyInclude')?.['**/Form.xml'] === true, 'user XML write restriction');
+      let blocked;
+      await restored.editor.receive({ action: 'change', id: 903, operations: [{
+        kind: 'setProperty', target: { kind: 'root' }, property: {
+          key: { name: 'Width', namespace: 'http://v8.1c.ru/8.3/xcf/logform' }, qualifiers: [], value: { Text: '75' },
+        },
+      }] }, result => { blocked = result; });
+      assert.equal(blocked?.message, 'editLocked', JSON.stringify(blocked));
+      assert.equal(await read(), protectedXml);
+    } finally {
+      await files.update('readonlyInclude', userRules, vscode.ConfigurationTarget.Global);
+    }
     restored.frames.get('main').panel.dispose();
     await until(() => service.views.size === 0, 'close ordinary fixture before testing long form');
     await checkLongForm(fixture, service);
