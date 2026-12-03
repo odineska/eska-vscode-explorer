@@ -5,7 +5,7 @@ import { property } from './editor-model.mjs';
 import { defaultInspectorUi, parseInspectorState } from '../../src/form-preview/inspector-state.js';
 
 /** Only UI state is persisted. Models and backend session handles are refreshed after reload. */
-export function controller(api) {
+export function controller(api, listen = true) {
   const saved = api.getState(), navigation = parsePreviewNavigation(saved?.ui) ?? {pages:{},collapsed:{}};
   const [presentation, set] = createStore({ role: 'main', phase: 'loading', sequence: 0, modelSequence: 0, locale: 'en-US', culture: 'en-US', os: 'linux', strings: {}, revision: null, formSessionId: null, detached: false, handlerNavigation: false, handlerAuthoring: false, referenceData: false,
     notice: '', restore: null, selectedKeys: [], selected: '', copiedType: false, authoring: false, formAttributeRename: false, formLayout: null, draftStatus: null, propertySearch: false, propertyMatches: null,
@@ -326,7 +326,7 @@ export function controller(api) {
       flush();
     }
   }
-  window.addEventListener('message', receive);
+  if (listen) window.addEventListener('message', receive);
   function revealInInspector(draft, selected, model = state.model) {
     if (draft.role !== 'main') return;
     const path = formElementPath(model?.root, selected);
@@ -399,7 +399,7 @@ export function controller(api) {
     flush();
   };
   post({ type: 'ready', ...(Object.keys(navigation.pages).length||Object.keys(navigation.collapsed).length?{previewNavigation:navigation}:{}) });
-  return { state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
+  return { receive, revealInPreview, state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
     busy, history, replaying, replayForm, historyKey, registerTitleEditor, registerClipboard, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
     fieldPending, scheduleField, flushField, discardField, nextFieldId: () => fieldPrefix + ++fieldId,
     dispose: () => {

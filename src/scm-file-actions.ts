@@ -20,6 +20,7 @@ export interface ScmFileActionsContext {
   readonly entries: readonly ScmFileEntry[];
   readonly text: (key: MessageKey, ...values: string[]) => string;
   readonly validate: () => void;
+  readonly formDiff?: {executable:string; extension:vscode.Uri} | undefined;
   readonly statusFresh?: boolean;
 }
 
@@ -273,6 +274,7 @@ async function open(action: "open" | "diff" | "head" | "revealOs" | "revealExplo
       context.api.toGitUri(uri, "~3"), entry.label);
     return;
   }
+  if (action === "diff" && context.formDiff && entry.group !== "merge" && /\/Ext\/Form\.xml$/i.test(uri.path) && await (await import("./form-preview/scm-diff.js")).openFormDiff(entry, context, context.formDiff.executable, context.formDiff.extension)) return;
   let { left, right } = diffUris(entry, context);
   if (action === "diff" && context.repository.scmProvider === "eska" && context.repository.lineStagingAvailable) {
     if (status === Status.Deleted) {
