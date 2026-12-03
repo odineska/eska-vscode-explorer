@@ -120,6 +120,8 @@ exports.run = async () => {
       assert.equal(await fs.readFile(file,'utf8'),original);
     }
     if(preview!==ui) {
+      await until(()=>preview.evaluate(`![...document.querySelectorAll('[data-element]')].some(el=>el.dataset.element.split(':').at(-1)===${JSON.stringify(newId)})`),'detached preview renders final undo');
+      await preview.focusWorkbench();
       const location=await point(preview,target);
       const chosen=await preview.evaluate(`document.elementFromPoint(${location.x},${location.y}).closest('[data-element]').dataset.element.split(':').at(-1)`);
       await preview.mouse('mousePressed',location,true);await preview.mouse('mouseReleased',location);
