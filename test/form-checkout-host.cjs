@@ -68,6 +68,11 @@ exports.run = async () => {
   assert.equal(view.snapshot.revision,revision);
 
   // Checkout after the draft was prepared but before its automatic save reaches the backend.
+  const rebasePending = process.env.ESKA_ACCEPT_DIRTY_REBASE === '1';
+  if (rebasePending) {
+    await fs.writeFile(path.join(fixture.root,'marker.txt'),'unrelated commit');
+    git('add','--','marker.txt');git('commit','-qm','unrelated feature');
+  }
   const tree=view.tree, request=tree.request.bind(tree);
   let resume, response;
   tree.request=async (...args)=>{
@@ -78,7 +83,8 @@ exports.run = async () => {
     property:{key:{namespace:'http://v8.1c.ru/8.3/xcf/logform',name:'Width'},qualifiers:[],value:{Text:'73'}}}]},value=>{response=value;});
   await until(()=>{ if(response) throw Error('save preflight: '+JSON.stringify(response)); return resume; },'unsaved form edit prepared');
   const draft=view.editor.overlay.text;
-  git('switch','-q','feature');
+  if (rebasePending) git('rebase','feature');
+  else git('switch','-q','feature');
   resume();await change;
   tree.request=request;
   await until(()=>view.editor.status.conflict,'checkout conflicts with pending save');

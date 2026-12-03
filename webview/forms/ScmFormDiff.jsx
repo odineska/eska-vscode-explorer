@@ -54,7 +54,7 @@ export function ScmFormDiff({payload, xml, nativeText, scheduleInputBorderPaint}
         {row.mark} {(row.after ?? row.before).name || (ru ? 'Форма' : 'Form')}
       </button>}</For>
       <Show when={payload.incomplete || !rows.length}>
-        <p>{ru ? 'Есть изменения XML вне визуальной модели.' : 'Some XML changes fall outside the visual model.'}</p>
+        <p>{payload.identical ? (ru ? 'Содержимое XML совпадает.' : 'XML contents are identical.') : ru ? 'Есть изменения XML вне визуальной модели.' : 'Some XML changes fall outside the visual model.'}</p>
       </Show>
     </aside>
     <section class="diff-previews"><For each={[0,1]}>{i =>

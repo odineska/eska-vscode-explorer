@@ -115,7 +115,7 @@ async function frame(tab) {
         if(!owner||owner.targetId===workbenchTarget.id)continue;
       }
       try {
-        const result = await send('Runtime.evaluate', { contextId: candidate.id, expression: `(document.querySelector('.form-shell')?.dataset.formTitle ?? document.getElementById('title')?.textContent) === ${JSON.stringify(tab.state.title)}`, returnByValue: true }, candidate.sessionId, 500);
+        const result = await send('Runtime.evaluate', { contextId: candidate.id, expression: tab.selector ? `!!document.querySelector(${JSON.stringify(tab.selector)})` : `(document.querySelector('.form-shell')?.dataset.formTitle ?? document.getElementById('title')?.textContent) === ${JSON.stringify(tab.state.title)}`, returnByValue: true }, candidate.sessionId, 500);
         if (result.result?.value) { context = candidate; return true; }
       } catch {}
     }
