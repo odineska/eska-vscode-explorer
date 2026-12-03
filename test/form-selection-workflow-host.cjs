@@ -103,6 +103,43 @@ exports.run = async () => {
     })()`);
     assert.deepEqual(members,pair.map(item=>item.id));
     await replay('undo',original);await replay('redo',grouped);await replay('undo',original);
+    await reveal(pair[0]);
+    await clickRow(pair[0]);
+    await ui.key('F10','F10',121,8);
+    const copyCommand='[role=menuitem][data-edit-action=copy]';
+    await until(()=>ui.evaluate(`!!document.querySelector('${copyCommand}')`),'copy command');
+    await ui.pointer(copyCommand,true);
+    const copyName='#form-edit-draft input[required]';
+    await until(()=>ui.evaluate(`!!document.querySelector('${copyName}')`),'copy dialog');
+    const proposedCopy=await ui.evaluate(`document.querySelector('${copyName}').value`);
+    assert.equal(await ui.evaluate("document.querySelector('#form-edit-draft label:last-child select').value"),pair[1].id,'copy immediately follows source by default');
+    await ui.pointer('button[type=submit][form=form-edit-draft]',true);
+    let copied;
+    await until(async()=>{copied=await fs.readFile(file,'utf8');return copied!==original && !view.editor.status.saving},'copy saved');
+    assert.ok(await ui.evaluate(`(() => {
+      const xml=new DOMParser().parseFromString(${JSON.stringify(copied)},'application/xml');
+      const a=xml.querySelector('InputField[id="'+${JSON.stringify(pair[0].id)}+'"]'), b=a.nextElementSibling;
+      const path=el=>el.querySelector(':scope > DataPath')?.textContent;
+      return b.localName===a.localName && b.nextElementSibling.id===${JSON.stringify(pair[1].id)}
+        && path(a) && path(b)===path(a) && a.id!==b.id && a.getAttribute('name')!==b.getAttribute('name');
+    })()`));
+    await replay('undo',original);await replay('redo',copied);await replay('undo',original);
+    await reveal(pair[0]);await clickRow(pair[0]);
+    await until(()=>ui.evaluate(`![...document.querySelectorAll('.form-tree-row .form-truncate')].some(label=>label.textContent===${JSON.stringify(proposedCopy)})`),'tree renders removal of duplicate');
+    await ui.pointer(row(pair[0])+' [data-edit-action=moveDown]',true);
+    let moved;
+    await until(async()=>{moved=await fs.readFile(file,'utf8');return moved!==original && !view.editor.status.saving},'moved field down');
+    const order=xml=>ui.evaluate(`(() => {
+      const field = [...new DOMParser().parseFromString(${JSON.stringify(xml)},'application/xml').querySelectorAll('InputField')].find(el=>el.getAttribute('name')===${JSON.stringify(pair[0].name)});
+      return [...field.parentElement.children].map(el=>el.getAttribute('id'));
+    })()`);
+    const expected=await order(original), at=expected.indexOf(pair[0].id);
+    [expected[at],expected[at+1]]=[expected[at+1],expected[at]];
+    assert.deepEqual(await order(moved),expected,'move down changes one sibling position');
+    await clickRow(pair[0]);
+    await ui.pointer(row(pair[0])+' [data-edit-action=moveUp]',true);
+    await until(async()=>JSON.stringify(await order(await fs.readFile(file,'utf8')))===JSON.stringify(await order(original)),'move up restores original sibling order');
+    await replay('undo',moved);await replay('undo',original);
     if(process.env.ESKA_ACCEPT_MENU_FORM) {
       const dense=await fs.readFile(process.env.ESKA_ACCEPT_MENU_FORM,'utf8');
       const revision=view.snapshot.revision;

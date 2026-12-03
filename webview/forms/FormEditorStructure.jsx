@@ -33,15 +33,14 @@ export function FormStructureEditor(props) {
   const parents = isAdd ? containers : containers.filter(candidate =>
     selected.every(item => children.get(candidate.kind).includes(item.kind)) && (isCopy || !ownSubtree(candidate)));
   const [parent, setParent] = createSignal(parents.includes(defaultParent) ? defaultParent : parents[0]);
-  const usedNames = new Set(intent === 'group' ? schema.nodes.filter(item=>item.target.kind==='element')
+  const usedNames = new Set(intent === 'group' || isCopy ? schema.nodes.filter(item=>item.target.kind==='element')
     .map(item=>item.name?.toLowerCase()) : []);
-  function groupName() {
-    const base = props.scriptVariant === 'english' ? 'Group' : 'Группа';
+  function availableName(base) {
     let candidate = base;
-    for (let i = 1; usedNames.has(candidate.toLowerCase()); i++) candidate = base + i;
+    for (let i = 1; usedNames.has(candidate.toLowerCase()); i++) candidate = base.slice(0, 80 - String(i).length) + i;
     return candidate;
   }
-  const [name, setName] = createSignal(intent === 'group' ? groupName() : isRename ? node.name : isCopy && node?.name ? node.name + 'Copy' : '');
+  const [name, setName] = createSignal(intent === 'group' ? availableName(props.scriptVariant === 'english' ? 'Group' : 'Группа') : isRename ? node.name : isCopy && node?.name ? availableName(node.name.slice(0, 76) + 'Copy') : '');
   const [kind, setKind] = createSignal('');
   const [before, setBefore] = createSignal(props.placement?.before == null ? '' : String(props.placement.before));
   const [confirm, setConfirm] = createSignal(false);
@@ -55,7 +54,7 @@ export function FormStructureEditor(props) {
     : parents.length && (isAdd || node?.layoutChild);
   function nameValidity(input) {
     const value = input.value.trim();
-    const collision = intent === 'group' ? usedNames.has(value.toLowerCase()) : schema.nodes.some(candidate => candidate.target.kind === 'attribute' && !candidate.target.name.includes('.')
+    const collision = intent === 'group' || isCopy ? usedNames.has(value.toLowerCase()) : schema.nodes.some(candidate => candidate.target.kind === 'attribute' && !candidate.target.name.includes('.')
       && candidate.target.name.toLowerCase() === value.toLowerCase() && candidate.target.name !== node.target.name);
     input.setCustomValidity(value && (/^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(value) && !/[\u{10000}-\u{10FFFF}]/u.test(value)) && value.length <= 80 && !collision ? '' : s.editInvalidName);
   }
@@ -104,7 +103,7 @@ export function FormStructureEditor(props) {
           </select></label>
         </Show>
         <Show when={isAdd || isCopy}>
-          <label>{s.editName}<input type="text" required value={name()} onInput={event => setName(event.currentTarget.value)}/></label>
+          <label>{s.editName}<input type="text" required value={name()} onInput={event => { setName(event.currentTarget.value); if (isCopy) nameValidity(event.currentTarget); }}/></label>
         </Show>
         <label>{s.editPosition}<select disabled={props.placement?.fixed} value={before()} onChange={event => setBefore(event.currentTarget.value)}>
           <option value="">{s.editAtEnd}</option>
@@ -150,7 +149,7 @@ export function FormDefinitionEditor(props) {
   const [column, setColumn] = createSignal(!!props.table);
   function nameValidity(input) {
     const value = input.value.trim();
-    const collision = intent === 'group' ? usedNames.has(value.toLowerCase()) : schema.nodes.some(candidate => candidate.target.kind === 'attribute' && !candidate.target.name.includes('.')
+    const collision = intent === 'group' || isCopy ? usedNames.has(value.toLowerCase()) : schema.nodes.some(candidate => candidate.target.kind === 'attribute' && !candidate.target.name.includes('.')
       && candidate.target.name.toLowerCase() === value.toLowerCase() && candidate.target.name !== node.target.name);
     input.setCustomValidity(value && (/^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(value) && !/[\u{10000}-\u{10FFFF}]/u.test(value)) && value.length <= 80 && !collision ? '' : s.editInvalidName);
   }
@@ -166,7 +165,7 @@ export function FormDefinitionEditor(props) {
         <option value="attribute">{s.editAttribute}</option><option value="column">{s.editColumn} · {props.table ?? props.node.name}</option>
       </select></label>
     </Show>
-    <label>{s.editName}<input type="text" required value={name()} onInput={event => setName(event.currentTarget.value)}/></label>
+    <label>{s.editName}<input type="text" required value={name()} onInput={event => { setName(event.currentTarget.value); if (isCopy) nameValidity(event.currentTarget); }}/></label>
     <Show when={section !== 'command'}><Show when={props.options} fallback={<label>{s.editType}<TypeChoice
       value={type()?.Record[0]?.value.QualifiedText?.key} change={key => setType(key ? addType(key).value : undefined)} strings={s}/></label>}>
       <FormTypeEditor strings={s} locale={props.locale} options={props.options} value={type()} change={setType}/>
