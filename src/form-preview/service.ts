@@ -245,8 +245,24 @@ export class FormPreviewService implements vscode.Disposable {
       async () => await reviewPasteBindings(bindings, strings) && this.clipboard === clipboard && this.canEdit(view));
   }
 
+  private readonly attributeGestures = new WeakMap<View, {key: string, snapshot: View["snapshot"]}>();
+
   private async receive(view: View, frame: Frame, value: unknown): Promise<void> {
     if (view.closed || this.disposed || !isRecord(value)) return;
+    if (view.frames.get(frame.role) === frame && value.type === "attributeGesture" && frame.role === "main") {
+      this.attributeGestures.delete(view);
+      if (typeof value.key === "string" && this.canEdit(view)) this.attributeGestures.set(view, {key:value.key, snapshot:view.snapshot});
+      void view.frames.get("preview")?.panel.webview.postMessage({type:"attributeGesture", key:this.attributeGestures.get(view)?.key});
+      return;
+    }
+    if (view.frames.get(frame.role) === frame && value.type === "placeAttribute" && frame.role === "preview") {
+      const gesture = this.attributeGestures.get(view);
+      this.attributeGestures.delete(view);
+      if (gesture && gesture.key === value.key && gesture.snapshot === view.snapshot && this.canEdit(view)) {
+        void view.frames.get("main")?.panel.webview.postMessage({type:"placeAttribute", key:gesture.key, parent:value.parent, before:value.before});
+      }
+      return;
+    }
     if (value.type === "formDraft" && view.frames.get(frame.role) === frame) {
       const action = value.action;
       const operations = value.operations;

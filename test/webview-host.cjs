@@ -202,6 +202,13 @@ async function frame(tab) {
       if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
       return result.result?.value;
     },
+    async typeText(text) {
+      await send('Input.insertText',{text},context.sessionId);
+    },
+    async mouse(type, point, pressed = false, modifiers = 0) {
+      await send('Input.dispatchMouseEvent',{type,...point,button:type==='mouseMoved'&&!pressed?'none':'left',
+        buttons:pressed?1:0,clickCount:type==='mouseMoved'?0:1,modifiers},context.sessionId);
+    },
     /** Send trusted pointer events through this isolated webview's debugging session. */
     async dragHorizontally(selector, distance) {
       const {result} = await send('Runtime.evaluate', {contextId:context.id, expression:`(() => {

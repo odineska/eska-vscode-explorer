@@ -300,3 +300,5 @@
 .form-frequent .form-edit-localized-row { display: flex; align-items: center; gap: 5px; }
 .form-frequent .form-edit-localized-row > span { flex: 0 0 2ch; color: var(--inspector-muted); }
 .form-frequent .form-edit-localized-row > input { min-width: 0; }
+
+.taxi-preview [data-form-drop-parent] { outline: 1px dashed var(--vscode-focusBorder); outline-offset: -2px; }

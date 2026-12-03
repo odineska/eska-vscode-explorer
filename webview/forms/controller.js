@@ -109,7 +109,16 @@ export function controller(api, listen = true) {
     try { await draftAction(action); }
     finally { setReplaying(false); }
   }
-  let titleEditor, apiClipboard;
+  let titleEditor, apiClipboard, insertedId;
+  const dragMessages = {};
+  function focusInsertedTitle(id) {
+    insertedId = id;
+    if (selection()?.key.value === String(id) && state.editSchema?.nodes.some(node=>node.target.kind==='element' && node.target.id===id)) {
+      insertedId = undefined;
+      ui('inspectedData', '');
+      revealProperty('Title');
+    }
+  }
   function registerClipboard(action) { apiClipboard = action; }
   function registerTitleEditor(action) {
     titleEditor = action;
@@ -225,6 +234,8 @@ export function controller(api, listen = true) {
     if (!value || typeof value !== 'object') return;
 
     try {
+      if (value.type === 'attributeGesture') { dragMessages.remoteGesture?.(value.key); return; }
+      if (value.type === 'placeAttribute') { void dragMessages.placeAttribute?.(value.key, value); return; }
       if (value.type === 'previewTheme' && ['vscode', 'light', 'dark'].includes(value.previewTheme)) {
         set(draft => { draft.ui.previewTheme = value.previewTheme; });
         persist();
@@ -319,6 +330,7 @@ export function controller(api, listen = true) {
         }
       });
       if (value.selection) setSelection(value.selection);
+      if (insertedId !== undefined) focusInsertedTitle(insertedId);
       if (Array.isArray(value.identities)) set(draft => { draft.selectedKeys = value.identities.map(identity => key({identity})); });
       if (reveal) setTreeReveal(reveal);
       persist();
@@ -399,7 +411,7 @@ export function controller(api, listen = true) {
     flush();
   };
   post({ type: 'ready', ...(Object.keys(navigation.pages).length||Object.keys(navigation.collapsed).length?{previewNavigation:navigation}:{}) });
-  return { receive, revealInPreview, state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
+  return { receive, dragMessages, focusInsertedTitle, revealInPreview, state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
     busy, history, replaying, replayForm, historyKey, registerTitleEditor, registerClipboard, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
     fieldPending, scheduleField, flushField, discardField, nextFieldId: () => fieldPrefix + ++fieldId,
     dispose: () => {

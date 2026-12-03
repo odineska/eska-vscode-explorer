@@ -30,6 +30,7 @@ export function App(props) {
     openStructuralMenu(c, index(), row, element, clicked ? { x: event.clientX, y: event.clientY } : undefined);
   };
   const drag = c.drag = createFormDrag(c, index);
+  Object.assign(c.dragMessages, {remoteGesture:drag.remoteGesture, placeAttribute:drag.placeAttribute});
   createEffect(() => [state.revision, state.formSessionId, state.model, state.detached, c.writable(), c.edit()],
     drag.clear, { defer: true });
   c.menu = createFormMenu();
