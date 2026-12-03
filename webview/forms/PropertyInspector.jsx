@@ -208,16 +208,24 @@ export function PropertyInspector(props) {
   const paletteFields = createMemo(() => new Set((palette()?.rows ?? [])
     .filter(row => row.available !== false)
     .map(row => row.id.replace(/^platform:/, ''))));
+  const frequent = createMemo(() => {
+    if (data() || !state.authoring) return [];
+    const kind = node().kind;
+    const byKind = kind === 'Table' ? ['DataPath', 'ReadOnly', 'CommandBarLocation']
+      : kind?.endsWith('Group') ? ['Group', 'ShowTitle']
+      : kind?.endsWith('Field') ? ['DataPath', 'ReadOnly'] : [];
+    return ['Name', 'Title', ...byKind, 'Visible'].filter(id => fields().has(id));
+  });
+  const included = id => !overridden() || selectedEdits().some(node => !!declaredFormProperty(node, fields().get(id)));
   const commandSetField = () => !data() ? fields().get('CommandSet') : undefined;
-  const additionalField = field => field.name !== 'CommandSet' && !paletteFields().has(field.id);
+  const additionalField = field => field.name !== 'CommandSet' && !frequent().includes(field.id) && !paletteFields().has(field.id);
   const hasAdditionalFields = () => [...fields().values()].some(additionalField);
   const sidebarForm = (visible = () => true) => <Show when={fields().size}>
     <For each={editCategories}>{category => {
-      const items = () => catalog().filter(field => field.name !== 'CommandSet' && field.category === category && fields().has(field.id) && visible(field) && (!overridden() || selectedEdits().some(node=>!!declaredFormProperty(node,field))));
-      return <Show when={items().length}><table class="form-properties"><tbody>
-        <tr class="form-property-category"><th colspan="2">{state.strings['edit.category.' + category]}</th></tr>
+      const items = () => catalog().filter(field => field.name !== 'CommandSet' && field.category === category && !frequent().includes(field.id) && fields().has(field.id) && visible(field) && (!overridden() || selectedEdits().some(node=>!!declaredFormProperty(node,field))));
+      return <Show when={items().length}><details class="form-property-section"><summary>{state.strings['edit.category.' + category]}</summary><table class="form-properties"><tbody>
         <For each={items()}>{field => <tr><th>{formPropertyLabel(field, preferences())}</th><td>{control(field)}</td></tr>}</For>
-      </tbody></table></Show>;
+      </tbody></table></details></Show>;
     }}</For>
   </Show>;
   let scroll;
@@ -236,8 +244,9 @@ export function PropertyInspector(props) {
       const row = scroll.querySelector('[data-edit-field="' + escaped + '"], [data-palette-id="platform:' + escaped
         + '"], [data-property-name="' + escaped + '"]');
       if (!row) return;
-      const additional = row.closest('details.form-extra-properties');
-      if (additional) additional.open = true;
+      for (let section = row.parentElement; section; section = section.parentElement) {
+        if (section.tagName === 'DETAILS') section.open = true;
+      }
       const edit = row.matches('[data-edit-field]') ? row : row.querySelector('[data-edit-field]');
       const field = edit?.querySelector('input, select, summary') ?? row;
       field.scrollIntoView({ block: 'nearest' });
@@ -253,9 +262,10 @@ export function PropertyInspector(props) {
   const canLocate = () => state.phase === 'ready' && (!data() || props.canLocateData(data()));
 
   return <section class="form-pane form-pane--properties" aria-label={state.strings.properties}>
-    <header class="form-pane-heading"><h2>{state.strings.properties}</h2></header>
+    <header class="form-pane-heading"><h2>{state.strings.properties}</h2>
+      <Show when={state.authoring}><label class="form-overrides"><input type="checkbox" checked={overridden()} onChange={event=>setOverridden(event.currentTarget.checked)}/>{state.strings.editOverridden}</label></Show>
+    </header>
     <div ref={scroll} class="form-table-scroll form-property-scroll">
-      <Show when={state.authoring}><label><input type="checkbox" checked={overridden()} onChange={event=>setOverridden(event.currentTarget.checked)}/>{state.strings.editOverridden}</label></Show>
       <div class="form-property-context">
         <div class="form-context-kind"><InspectorIcon name={data() ? dataGlyph(data(), props.index) : nodeGlyph(node().kind)}/>{kind()}</div>
         <h3 title={path() ?? data()?.name ?? label()}>{label()}</h3>
@@ -267,17 +277,6 @@ export function PropertyInspector(props) {
           <Show when={canLocate()}><InspectorIconButton icon="xml" label={state.strings.source} onClick={() => data() ? props.locateData(data()) : locate({ kind: 'element' })}/></Show>
           <Show when={!data() && !related() && node().presentation.binding}><InspectorIconButton icon="link" label={state.strings.binding} onClick={() => locate({ kind: 'binding' })}/></Show>
         </div>
-        <Show when={!data() && props.selected?.binding}><dl class="form-context-facts"><div>
-          <dt>{state.strings.dataPath}</dt>
-          <dd><Show when={related()} fallback={<code>{props.selected.binding}</code>}>
-            <button type="button" class="form-handler" title={`${state.strings.showInData} · ${props.selected.binding}`} onClick={() => props.showData(related())}>{related().displayPath}</button>
-          </Show></dd>
-        </div></dl></Show>
-        <Show when={!data() && props.selected?.command && related()}><button type="button" class="form-handler" onClick={() => props.showData(related())}>{related().name}</button></Show>
-        <Show when={data()?.action}><dl class="form-context-facts"><div><dt>{state.strings.action}</dt><dd>{data().action}</dd></div></dl></Show>
-        <Show when={type()}><dl class="form-context-facts"><div><dt>{state.strings.type}</dt><dd><DataTypeLabel type={type()} pluralRules={props.pluralRules} strings={state.strings}/></dd></div></dl>
-          <TypeDetails state={state} field={typeSource()?.typeField} valueType={typeSource()?.valueType ?? (!data() ? node().presentation.valueType : undefined)} copy={props.copy}/>
-        </Show>
       </div>
       <Show when={usages().length}><section class="form-usage-list" aria-label={state.strings.usages}>
         <h4>{state.strings.usages} <span>{usages().length}</span></h4>
@@ -292,6 +291,13 @@ export function PropertyInspector(props) {
       </section></Show>
       <Show when={data()?.id ?? node().key} keyed>{_selection =>
       <PropertyGroups wide={props.detached}>
+        <Show when={frequent().some(included)}>
+          <section class="form-frequent"><h4>{state.strings.propertyFrequent}</h4>
+            <table class="form-properties"><tbody><For each={frequent().filter(included)}>{id =>
+              <tr><th>{formPropertyLabel(fields().get(id), preferences())}</th><td><PropertyControl field={fields().get(id)}/></td></tr>
+            }</For></tbody></table>
+          </section>
+        </Show>
         {/* Schema controls stay mounted while the asynchronous native palette is refreshed. */}
         <Show when={commandSetField() && (!overridden() || selectedEdits().some(node => !!declaredFormProperty(node, commandSetField())))}>
           <table class="form-properties"><tbody><tr>
@@ -304,7 +310,7 @@ export function PropertyInspector(props) {
             state={state} locate={data() ? undefined : locate}/></Show>
         </>}>
           <PropertyPalette palette={palette()} node={node()} state={state} locate={locate}
-            exclude={row => !!commandSetField() && row.id === 'platform:CommandSet'}
+            exclude={row => frequent().includes(row.id.replace(/^platform:/, '')) || !!commandSetField() && row.id === 'platform:CommandSet'}
             field={editField} control={control} handlers={paletteHandlers()} openHandler={openHandler} editableHandler={editableHandler}/>
           <Show when={hasAdditionalFields()}><details class="form-property-record form-extra-properties">
             <summary>{state.strings.editAdditionalSettings}</summary>
@@ -322,6 +328,19 @@ export function PropertyInspector(props) {
         </tbody></table></Show>
       </PropertyGroups>
       }</Show>
+      <div class="form-property-facts">
+        <Show when={!data() && props.selected?.binding}><dl class="form-context-facts"><div>
+          <dt>{state.strings.dataPath}</dt>
+          <dd><Show when={related()} fallback={<code>{props.selected.binding}</code>}>
+            <button type="button" class="form-handler" title={`${state.strings.showInData} · ${props.selected.binding}`} onClick={() => props.showData(related())}>{related().displayPath}</button>
+          </Show></dd>
+        </div></dl></Show>
+        <Show when={!data() && props.selected?.command && related()}><button type="button" class="form-handler" onClick={() => props.showData(related())}>{related().name}</button></Show>
+        <Show when={data()?.action}><dl class="form-context-facts"><div><dt>{state.strings.action}</dt><dd>{data().action}</dd></div></dl></Show>
+        <Show when={type()}><dl class="form-context-facts"><div><dt>{state.strings.type}</dt><dd><DataTypeLabel type={type()} pluralRules={props.pluralRules} strings={state.strings}/></dd></div></dl>
+          <TypeDetails state={state} field={typeSource()?.typeField} valueType={typeSource()?.valueType ?? (!data() ? node().presentation.valueType : undefined)} copy={props.copy}/>
+        </Show>
+      </div>
       <Show when={state.authoring && schema()}><FormPropertyChoices schema={schema()} paths={dataPaths()}/></Show>
     </div>
   </section>;

@@ -266,3 +266,32 @@
 .form-command-set-option { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); align-items: center; gap: 3px 6px; min-width: 0; }
 .form-command-set-option > span { overflow-wrap: anywhere; }
 .form-command-set-option > select { width: 100%; min-width: 0; }
+
+.form-property-section, .form-frequent { min-width: 0; }
+.form-frequent { grid-column: 1 / -1; }
+.form-frequent h4, .form-property-section > summary {
+  margin: 0;
+  padding: 5px 6px;
+  font-size: inherit;
+  font-weight: 600;
+  background: var(--vscode-sideBarSectionHeader-background);
+  color: var(--vscode-sideBarSectionHeader-foreground);
+}
+.form-property-section > summary { cursor: pointer; }
+.form-property-scroll :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.form-property-scroll { container-type: inline-size; }
+@media (hover: hover) {
+  .form-property-scroll tr:not(:hover, :focus-within) .form-inline-reset { opacity: 0; }
+}
+@container (max-width: 270px) {
+  .form-properties tr { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .form-properties th, .form-properties td { width: auto; overflow-wrap: anywhere; }
+  .form-properties tr > th { padding-bottom: 1px; }
+}
+
+.form-overrides { display: inline-flex; align-items: center; margin-inline-start: auto; font-size: .9em; }
+.form-property-context { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; }
+.form-context-kind, .form-context-path { grid-column: 1 / -1; }
+.form-property-context h3 { grid-area: 2 / 1; }
+.form-property-actions { grid-area: 2 / 2; margin-block: 0; }
+.form-property-facts:not(:empty) { padding: 4px 8px; }

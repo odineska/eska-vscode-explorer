@@ -69,7 +69,11 @@ export function PropertyPalette(props) {
   const rows = category => props.palette.rows.filter(row => row.category === category && row.available !== false && !props.exclude?.(row));
   const render = row => <Row row={row} node={props.node} state={props.state} locate={props.locate}
     field={props.field} control={props.control} handlers={props.handlers} openHandler={props.openHandler} editableHandler={props.editableHandler}/>;
-  const group = (label, entries) => <table class="form-properties"><tbody>
+  const group = (label, entries) => props.state.authoring
+    ? <details class="form-property-section"><summary>{label()}</summary>
+        <table class="form-properties"><tbody><For each={entries()}>{render}</For></tbody></table>
+      </details>
+    : <table class="form-properties"><tbody>
     <tr class="form-property-category"><th colspan="2">{label()}</th></tr><For each={entries()}>{render}</For>
   </tbody></table>;
   return <>

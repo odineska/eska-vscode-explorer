@@ -16,7 +16,7 @@ const rendered = build({
     export const render=(locale,label,path,commands=false,readyPalette=false)=>{
       const node={key:'field',kind:commands?'Table':'InputField',name:label,identity:{source:'form',key:{kind:'xml',value:'1'}},properties:[],presentation:{displayed:true}};
       const edit={target:{kind:'element',id:1},kind:commands?'Table':'InputField',properties:[]};
-      const state={revision:1,locale,strings:formStrings(locale),authoring:true,phase:'ready',model:{root:node},editSchema:{propertyCaptions:{},nodes:[edit],elementKinds:[{kind:commands?'Table':'InputField',catalog:[{id:'Title',name:'Title',source:'property',editor:'localized'},...(commands?[{id:'CommandSet',name:'CommandSet',source:'property',editor:'dialog',default:{kind:'empty'},values:['MoveUp','MoveDown']}]:[])]}],definitionKinds:[]}};
+      const state={revision:1,locale,strings:formStrings(locale),authoring:true,phase:'ready',model:{root:node},editSchema:{propertyCaptions:{},nodes:[edit],elementKinds:[{kind:commands?'Table':'InputField',catalog:[{id:'Title',name:'Title',source:'property',editor:'localized',default:{kind:'empty'}},...(commands?[{id:'CommandSet',name:'CommandSet',source:'property',editor:'dialog',default:{kind:'empty'},values:['MoveUp','MoveDown']}]:[])]}],definitionKinds:[]}};
       if(readyPalette)state.palette={revision:1,identity:node.identity,categories:[{id:'usage',caption:{'ru-RU':'Использование','en-US':'Usage'}}],rows:[{id:'platform:CommandSet',category:'usage',value:{kind:'absent',default:{kind:'empty'}}}]};
       const controller={state,flushField:()=>{},selectedNodes:()=>[node],registerTitleEditor:()=>()=>{},propertyReveal:()=>'',writable:()=>true,edit:()=>false};
       const index={handlers:new Map(),byData:new Map()};

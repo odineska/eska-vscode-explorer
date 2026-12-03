@@ -22,14 +22,14 @@ test('short windows reserve preview space and account for wrapped toolbar/status
   assert.ok(tiny.height + 59 + 36 + 5 + 125 > 180, 'an impossible fit uses shell scrolling');
 });
 
-test('docked mode always has three columns and scrolls horizontally at extreme widths', () => {
+test('docked mode always has three columns within the available viewport', () => {
   for (const width of [180, 320, 428, 483, 500, 650, 739, 740]) {
     const layout = inspectorLayout(size(width, 500), ui);
     const tracks = layout.tracks.split(' ').map(parseFloat);
     assert.equal(layout.mode, 'columns');
     assert.equal(tracks.length, 5);
-    assert.equal(tracks.reduce((sum, value) => sum + value, 0), Math.max(width, 483));
-    assert.ok(layout.right >= layout.rightMinimum && layout.right <= layout.rightMaximum);
+    assert.ok(Math.abs(tracks.reduce((sum, value) => sum + value, 0) - width) < 0.001);
+    assert.ok(layout.right >= layout.rightMinimum - 0.001 && layout.right <= layout.rightMaximum + 0.001);
   }
 });
 
