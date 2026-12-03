@@ -98,7 +98,7 @@ export class FormEditor {
   private recovery: Recovery | undefined;
   private history = { undo: false, redo: false };
   private closed = false;
-  private conflict = false;
+  private conflict: "source" | "readonly" | undefined;
   private saving = false;
   private notice = "";
   private lastUnavailable = "";
@@ -124,7 +124,7 @@ export class FormEditor {
   get schema(): RecordValue | undefined { return this.plan?.schema ?? this.base?.schema; }
   get status(): RecordValue {
     return {
-      dirty: this.dirty, saving: this.saving, conflict: this.conflict, notice: this.notice || this.lastUnavailable,
+      dirty: this.dirty, saving: this.saving, conflict: !!this.conflict, notice: this.notice || this.lastUnavailable,
       undo: !this.saving && !this.conflict && (this.steps.length ? this.cursor > 0 : this.history.undo),
       redo: !this.saving && !this.conflict && (this.steps.length ? this.cursor < this.steps.length : this.history.redo),
     };
@@ -144,13 +144,21 @@ export class FormEditor {
       && base.context.snapshot.contextFingerprint === context.snapshot.contextFingerprint;
   }
 
-  synchronize(): Promise<void> {
+  synchronize({ readonlyChanged = false } = {}): Promise<void> {
     return this.enqueue(async () => {
       const context = this.current();
       if (this.plan) {
         // Check external changes even while the last valid draft remains visible.
-        try { if (this.base) await this.checkBase(this.base, this.plan.inputs); }
-        catch (error) { this.fail(error, true); }
+        try {
+          if (this.base) {
+            await this.checkBase(this.base, this.plan.inputs);
+            if (readonlyChanged && this.conflict === "readonly") {
+              this.conflict = undefined;
+              this.notice = "";
+              this.changed(false);
+            }
+          }
+        } catch (error) { this.fail(error, true); }
         return;
       }
       const snapshot = context && diskSnapshot(context);
@@ -166,9 +174,18 @@ export class FormEditor {
         }
         return;
       }
-      if (!this.conflict && this.base && this.base.snapshot === snapshot && this.catalogCurrent(this.base, context)) return;
-      if (this.steps.length) this.reset();
       try {
+        if (!this.conflict && this.base && this.base.snapshot === snapshot && this.catalogCurrent(this.base, context)) {
+          if (readonlyChanged) {
+            await this.checkSourceBuffers(context, [context.path]);
+            if (this.notice === "editLocked") {
+              this.notice = "";
+              this.changed(false);
+            }
+          }
+          return;
+        }
+        if (this.steps.length) this.reset();
         const base = await this.loadBase(context);
         if (this.recovery) {
           if (this.recovery.snapshot !== base.snapshot) throw new ExplorerError("sourceChanged");
@@ -182,7 +199,7 @@ export class FormEditor {
         } else this.changed(false);
       } catch (error) {
         this.lastUnavailable = this.message(error);
-        if (this.recovery) this.conflict = true;
+        if (this.recovery) this.conflict = "source";
         else if (this.lastUnavailable === "editLocked") this.clearLockedBase();
         this.changed(false);
       }
@@ -225,8 +242,9 @@ export class FormEditor {
     const base = { context, form, snapshot, schema, styleItemsRevision };
     await this.checkBase(base);
     this.base = base;
-    this.conflict = false;
+    this.conflict = undefined;
     this.history = { undo: history.undo === true, redo: history.redo === true };
+    if (writable && (this.notice === "editLocked" || this.notice === "editSavedRefresh")) this.notice = "";
     this.lastUnavailable = writable ? "" : "editLocked";
     return base;
   }
@@ -334,7 +352,7 @@ export class FormEditor {
     this.cursor = 0;
     this.plan = undefined;
     this.recovery = undefined;
-    this.conflict = false;
+    this.conflict = undefined;
     this.history = { undo: false, redo: false };
     this.lastUnavailable = "";
   }
@@ -369,6 +387,7 @@ export class FormEditor {
   }
 
   private writable(): Base {
+    if (this.conflict === "readonly") throw new ExplorerError("requestFailed", "property_read_only");
     if (this.conflict) throw new ExplorerError("sourceChanged");
     if (!this.base?.schema.writable) throw new ExplorerError("requestFailed", "property_read_only");
     return this.base;
@@ -441,13 +460,13 @@ export class FormEditor {
   private clearLockedBase(): void {
     this.base = undefined;
     this.history = { undo: false, redo: false };
-    this.conflict = false;
+    this.conflict = undefined;
     this.lastUnavailable = "editLocked";
   }
 
   private committedRefreshError(error: unknown): ExplorerError {
     if (this.message(error) === "editLocked") this.clearLockedBase();
-    else this.conflict = true;
+    else this.conflict = "source";
     return new ExplorerError("requestFailed", "form_committed_refresh_required");
   }
 
@@ -476,7 +495,7 @@ export class FormEditor {
     } catch (error) {
       const failure = committed ? this.committedRefreshError(error) : error;
       this.notice = this.message(failure, true);
-      if (!committed) this.conflict = true;
+      if (!committed) this.conflict = "source";
       throw failure;
     } finally {
       this.saving = false;
@@ -515,7 +534,10 @@ export class FormEditor {
 
   private fail(error: unknown, checkOnly: boolean): void {
     const message = this.message(error);
-    if (this.dirty && (message === "editConflict" || message === "editDirty" || message === "editLocked")) this.conflict = true;
+    if (this.dirty && (message === "editConflict" || message === "editDirty" || message === "editLocked")) {
+      if (error instanceof ExplorerError && error.domain === "property_read_only") this.conflict ??= "readonly";
+      else this.conflict = "source";
+    }
     if (checkOnly && this.notice === message) return;
     this.notice = message;
     this.changed(false);

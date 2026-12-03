@@ -690,6 +690,38 @@ exports.run = async () => {
       }] }, result => { blocked = result; });
       assert.equal(blocked?.message, 'editLocked', JSON.stringify(blocked));
       assert.equal(await read(), protectedXml);
+      await until(() => !restored.editor.schema?.writable, 'the open designer observes the user rule');
+
+      // Open a fresh designer while the rule is already active. Removing the rule
+      // must enable this same panel without Refresh or another source edit.
+      restored.frames.get('main').panel.dispose();
+      ui.close();
+      await until(() => service.views.size === 0, 'close the restricted designer');
+      await vscode.window.showTextDocument(document, { preview: false });
+      await vscode.commands.executeCommand('eska.explorer.previewForm');
+      await until(() => {
+        restored = [...service.views.values()][0];
+        return restored?.phase === 'ready' && restored.editor?.status.notice === 'editLocked';
+      }, 'open designer under an existing write restriction');
+      assert.ok(!restored.editor.schema?.writable);
+      ui = await frame({ state: { title: restored.frames.get('main').panel.title } });
+      await files.update('readonlyInclude', userRules, vscode.ConfigurationTarget.Global);
+      await until(() => restored.editor.schema?.writable, 'authoring resumes on removal of a pre-existing restriction');
+      await files.update('readonlyInclude', { ...userRules, '**/Form.xml': true }, vscode.ConfigurationTarget.Global);
+      await files.update('readonlyInclude', userRules, vscode.ConfigurationTarget.Global);
+      assert.equal(await read(), protectedXml);
+      await until(() => namedRow(ui, 'Name'), 'field in the unlocked panel');
+      await until(() => dom(ui, selector => {
+        const input = document.querySelector(selector);
+        if (!input || input.disabled || input.readOnly) return false;
+        input.scrollIntoView({ block: 'nearest' });
+        return true;
+      }, title), 'title input is enabled after rapid rule changes');
+      await ui.pointer(title, true);
+      await until(() => dom(ui, selector => document.activeElement === document.querySelector(selector), title), 'unlocked title has focus');
+      await ui.key('a', 'KeyA', 65, 2);
+      await ui.typeText('Saved after unlock');
+      await until(async () => (await read()).includes('Saved after unlock') && !restored.editor.status.saving, 'unlocked editor autosaves');
     } finally {
       await files.update('readonlyInclude', userRules, vscode.ConfigurationTarget.Global);
     }
@@ -699,7 +731,7 @@ exports.run = async () => {
     await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({
       passed: true, locale: vscode.env.language, nativeWindow: true, automaticSave: true, localizedDefaultRoundtrip: true, packedProperties: true,
       exactSave: true, savedUndoRedo: true, propertySearch: true, attributeDrop: ['inside', 'before'],
-      savedReopen: true, dirtySourceAlias: true, conditionalAppearance: true, previewAutoScroll: [75, 125],
+      savedReopen: true, dirtySourceAlias: true, userReadonlyUnlock: true, conditionalAppearance: true, previewAutoScroll: [75, 125],
     }));
   } finally { ui.close(); floating?.close(); }
 };

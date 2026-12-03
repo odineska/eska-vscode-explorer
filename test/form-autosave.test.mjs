@@ -217,6 +217,29 @@ test('a user lock acquired during post-commit refresh survives retries and relea
   assert.equal(h.applied, 2);
 });
 
+for (const blocker of ['none', 'disk', 'dirty buffer']) test(`unlocking a draft rechecks its sources: ${blocker}`, async t => {
+  const options = {};
+  const h = await harness(t, options);
+  options.persistDraft = () => { options.locked = true; };
+  await h.change('Title', 'Protected draft');
+  assert.equal(h.responses.at(-1).message, 'editLocked');
+  assert.ok(h.recovery);
+  assert.equal(h.applied, 0);
+  const disk = blocker === 'disk' ? initial + '<!-- external -->' : initial;
+  if (blocker === 'disk') await writeFile(h.path, disk);
+  if (blocker === 'dirty buffer') h.documents.push({ uri: { scheme: 'file', fsPath: h.path }, isDirty: true });
+  options.locked = false;
+  await h.editor.synchronize({ readonlyChanged: true });
+  assert.equal(await readFile(h.path, 'utf8'), disk);
+  assert.equal(h.editor.dirty, true);
+  assert.equal(h.editor.status.conflict, blocker !== 'none');
+  assert.ok(h.editor.overlay.text.includes('Protected draft'));
+  await h.send('save');
+  assert.equal(h.responses.at(-1).message, blocker === 'none' ? undefined : 'editConflict');
+  assert.equal(h.applied, blocker === 'none' ? 1 : 0);
+  assert.equal(await readFile(h.path, 'utf8'), blocker === 'none' ? initial.replace('Initial', 'Protected draft') : disk);
+});
+
 test('automatic writes retain the schema during refresh and while the preview still contains the editor overlay', async t => {
   let h;
   h = await harness(t, { beforeRefresh: () => assert.equal(h.editor.schema?.writable, true, 'fields must not disappear during post-commit reload') });

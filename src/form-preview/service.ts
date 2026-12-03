@@ -89,7 +89,15 @@ export class FormPreviewService implements vscode.Disposable {
     private readonly settleReadonlyRule: (uri: vscode.Uri) => Promise<string | undefined>, private readonly log: (value: string) => void) {
     const changed = (document: vscode.TextDocument) => { void this.documentChanged(document).catch(error => this.log(String(error))); };
     this.disposables.push(vscode.workspace.onDidChangeTextDocument(event => changed(event.document)), vscode.workspace.onDidSaveTextDocument(changed),
-      vscode.workspace.onDidCloseTextDocument(changed), connection.beforeStop(() => this.suspend()),
+      vscode.workspace.onDidCloseTextDocument(changed),
+      vscode.workspace.onDidChangeConfiguration(event => {
+        for (const view of this.views.values()) {
+          if (!view.editor || !this.canEdit(view)) continue;
+          const uri = vscode.Uri.file(view.path);
+          if (event.affectsConfiguration("files.readonlyInclude", uri) || event.affectsConfiguration("files.readonlyExclude", uri))
+            void view.editor.synchronize({ readonlyChanged: true }).catch(error => this.log("form_edit_policy " + String(error)));
+        }
+      }), connection.beforeStop(() => this.suspend()),
       vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, { deserializeWebviewPanel: (panel, state) => this.restore(panel, state) }));
   }
   private strings(): Record<string, string> { return formStrings(this.locale()); }
