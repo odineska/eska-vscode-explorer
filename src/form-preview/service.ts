@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import { createHash, randomBytes } from "node:crypto";
 import { clipboardFragment, choosePasteBindings, reviewPasteBindings } from "./clipboard.js";
 import type { ClipboardFragment } from "./clipboard.js";
-import { readFile, realpath } from "node:fs/promises";
+import { watchFile, unwatchFile, type Stats } from "node:fs";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, extname, basename } from "node:path";
 import { ExplorerError, isRecord, projectEnabled, type WirePath } from "../protocol.js";
 import { existingSource, nativePath, resolveSource, isForm, sourceKey } from "../source.js";
@@ -585,13 +586,49 @@ export class FormPreviewService implements vscode.Disposable {
     this.clearWatchers(view);
     view.inputs = inputs;
     view.watchKey = key;
+    const formChanges = new Map<string, () => void>();
+    for (const [file, source] of view.formInputs) {
+      if (watched.has(file)) formChanges.set(file, this.watchFormInput(view, file, source));
+    }
     for (const root of roots.values()) {
       this.watchFiles(view, new vscode.RelativePattern(root, "**/*"), uri => {
         const path = sourceKey(uri.fsPath);
         if (/[\\/](?:StyleItems|Styles)[\\/]/.test(uri.fsPath)) view.editor?.invalidateStyleItems();
-        if (watched.has(path) || isResourceCandidate(uri.fsPath)) this.schedule(view);
+        const formChanged = formChanges.get(path);
+        if (formChanged) formChanged();
+        else if (watched.has(path) || isResourceCandidate(uri.fsPath)) this.schedule(view);
       });
     }
+  }
+  /** Git replaces files by pathname. A recursive workspace watcher can coalesce those
+   * events or skip an excluded directory. Keep an exact watch for each open form input. */
+  private watchFormInput(view: View, file: string, source: FormInputSource): () => void {
+    let active = true;
+    let sequence = 0;
+    const check = async () => {
+      const token = ++sequence;
+      const snapshot = view.snapshot;
+      const dependency = snapshot?.dependencies.find(input => input.id === source.id);
+      if (dependency?.version === null) {
+        try {
+          const path = await existingSource(source.root, source.path);
+          if ((await stat(path)).size <= 16 * 1024 * 1024) {
+            const hash = createHash("sha256").update(await readFile(path)).digest("hex");
+            // A pending refresh may already have read an intermediate checkout.
+            if (hash === dependency.snapshot && snapshot === view.snapshot && !view.running && view.phase === "ready") return;
+          }
+        } catch { /* A removed or unreadable input also goes through the normal refresh. */ }
+      }
+      if (active && token === sequence) this.schedule(view);
+    };
+    const changed = () => { void check(); };
+    const onStat = (current: Stats, previous: Stats) => {
+      if (current.mtimeMs !== previous.mtimeMs || current.ctimeMs !== previous.ctimeMs || current.size !== previous.size
+        || current.ino !== previous.ino || current.nlink !== previous.nlink) changed();
+    };
+    watchFile(file, { persistent: false, interval: 500 }, onStat);
+    view.watchers.push({ dispose: () => { active = false; unwatchFile(file, onStat); } });
+    return changed;
   }
   private async readPalette(client: FormSession, snapshot: FormSnapshot, node: FormNode): Promise<FormPalette | undefined> {
     if (!client.limits.propertyPalette || snapshot.status !== "ready") return;
