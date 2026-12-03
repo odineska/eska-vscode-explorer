@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Status } from "./git-status.js";
 import { SCM_EMPTY } from "./scm-actions.js";
-import type { GitRepository } from "./git-api.js";
+import type { GitChange, GitRepository } from "./git-api.js";
 import { parseCommitMessage, parseHistoryPage, type HistoryPage } from "./scm-history-page.js";
 import { parseScmSnapshot, type ScmMonitorSnapshot } from "./scm-monitor.js";
 import { isRecord, MAX_RESPONSE } from "./protocol.js";
@@ -84,6 +84,20 @@ export async function discoverScmRoot(projectRoot: string, projectExecutable: st
       branchActionsAvailable: data.branch_actions_available === true, safeSwitchAvailable: data.safe_switch_available === true,
       historyAvailable: data.history_available === true, historyMessageAvailable: data.history_message_available === true };
   } catch { return; }
+}
+
+// Both snapshots have already been validated for this repository. Compare file
+// paths exactly, including both ends of renames and the order shown in SCM.
+function sameSnapshot(left: ScmMonitorSnapshot, right: ScmMonitorSnapshot): boolean {
+  const sameChanges = (a: readonly GitChange[], b: readonly GitChange[]): boolean =>
+    a.length === b.length && a.every((item, i) => {
+      const other = b[i]!;
+      return item.status === other.status && item.uri.fsPath === other.uri.fsPath
+        && item.originalUri.fsPath === other.originalUri.fsPath && item.renameUri?.fsPath === other.renameUri?.fsPath;
+    });
+  return left.head === right.head && left.commit === right.commit && left.branch === right.branch
+    && sameChanges(left.indexChanges, right.indexChanges) && sameChanges(left.workingTreeChanges, right.workingTreeChanges)
+    && sameChanges(left.mergeChanges, right.mergeChanges) && sameChanges(left.untrackedChanges, right.untrackedChanges);
 }
 
 export class EskaRepository implements GitRepository, vscode.Disposable {
@@ -279,14 +293,15 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   }
   private refreshStatus(): Promise<void> {
     if (this.pending) return this.pending;
-    // A resident update received while a request is in flight must not disappear.
-    // Reconcile once after that event, never loop under continuous file activity.
     this.deferred = undefined;
     const request = async (): Promise<void> => {
       try {
         let snapshot = parseScmSnapshot(await this.request("scm-status"), this.rootUri.fsPath);
-        if (this.deferred) {
-          this.deferred = undefined;
+        const resident = this.deferred;
+        this.deferred = undefined;
+        // A matching resident observation confirms the requested state. Still
+        // publish it: blob bytes can change without changing a row's status.
+        if (resident && !sameSnapshot(resident, snapshot)) {
           snapshot = parseScmSnapshot(await this.request("scm-status"), this.rootUri.fsPath);
         }
         this.publish(this.deferred ?? snapshot);

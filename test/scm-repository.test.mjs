@@ -174,6 +174,49 @@ test('later batch failure reports localized partial completion and refreshes onc
   assert.equal(writes, 2); assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1); assert.equal(repo.state.HEAD.commit, 'b'.repeat(40));
   repo.dispose();
 });
+test('matching resident and explicit status publish once and refresh same-status index bytes', async () => {
+  const reads = [];
+  let content = 'before';
+  const { EskaRepository, vscode, calls } = load(false, '', args => args[3] === 'scm-blob'
+    ? { content: Buffer.from(content).toString('base64') }
+    : new Promise(resolve => reads.push(resolve)));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const state = () => {
+    const uri = vscode.Uri.file(resolve(root, 'file'));
+    return { ...snapshot('a'), indexChanges: [{ uri, originalUri: uri, status: 0 }] };
+  };
+  repo.accept(state());
+  assert.equal(Buffer.from(await repo.readBlob(vscode.Uri.file(resolve(root, 'file')), 'index')).toString(), 'before');
+  let events = 0;
+  repo.state.onDidChange(() => events++);
+  content = 'after';
+  const pending = repo.status();
+  repo.accept(state());
+  reads.shift()(state());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 0);
+  await pending;
+  assert.equal(events, 1);
+  assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1);
+  assert.equal(Buffer.from(await repo.readBlob(vscode.Uri.file(resolve(root, 'file')), 'index')).toString(), 'after');
+  repo.dispose();
+});
+
+test('same rename destination with a different source still reconciles', async () => {
+  const reads = [];
+  const { EskaRepository, vscode } = load(false, '', () => new Promise(resolve => reads.push(resolve)));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const uri = vscode.Uri.file(resolve(root, 'dest'));
+  const state = source => ({ ...snapshot('a'), indexChanges: [{ uri, originalUri: vscode.Uri.file(resolve(root, source)), renameUri: uri, status: 3 }] });
+  const pending = repo.status();
+  repo.accept(state('first'));
+  reads.shift()(state('second'));
+  await until(() => reads.length === 1);
+  reads.shift()(state('final'));
+  await pending;
+  assert.equal(repo.state.indexChanges[0].originalUri.fsPath, resolve(root, 'final'));
+  repo.dispose();
+});
 test('monitor events during status reconcile once and continuous updates never loop', async () => {
   const releases = [];
   const { EskaRepository, calls } = load(false, '', args => new Promise(resolve => releases.push(resolve)));
