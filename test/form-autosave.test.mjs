@@ -101,7 +101,8 @@ async function harness(t, options = {}) {
     // Deliberately retain the old preview while edits and their history are committed.
     snapshot: { dependencies: [{ id: 'own', role: 'form', version: null, snapshot: sha(initial) }] } };
   let recovery;
-  const editor = new module.exports.FormEditor(() => context, async () => ({ scheme: 'file', fsPath: path }), () => {}, options.recovery,
+  const editor = new module.exports.FormEditor(() => context, async () => ({ scheme: 'file', fsPath: path }),
+    async () => assert.fail('the unrestricted fixture has no read-only rule to settle'), () => {}, options.recovery,
     async value => { recovery = value; saved.push(value); if (value) await options.persistDraft?.(path); });
   await editor.synchronize();
   assert.equal(editor.schema?.writable, true, JSON.stringify(editor.status));
