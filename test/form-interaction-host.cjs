@@ -43,7 +43,7 @@ exports.run = async () => {
   const ui=await frame({state:{title:main.panel.title}});
   try {
     const source='[data-form-attribute][draggable=true]';
-    const target='.taxi-element[data-element] .taxi-input';
+    const target='.taxi-element[data-kind=UsualGroup] .taxi-element[data-element] .taxi-input';
     await until(()=>point(ui,source),'visible attribute');
     await until(()=>point(ui,target),'visible input');
     await ui.evaluate("window.gestureTypes=[]; for(const type of ['dragstart','dragover','drop','dragend']) document.addEventListener(type,e=>{if(!gestureTypes.includes(type))gestureTypes.push(type);window.lastHit=type==='dragover'?{cls:e.target.className,tree:!!e.target.closest('.form-tree'),preview:!!e.target.closest('.taxi-preview'),mark:document.querySelector('[data-form-drop]')?.dataset.formDrop,types:[...e.dataTransfer.types]}:window.lastHit},true)");
@@ -61,6 +61,16 @@ exports.run = async () => {
       await preview.nativeWindow({detached:true});
       await run('python3',[path.join(__dirname,'drag-native-workbench.py'),process.env.VSCODE_PID,'arrange']);
     }
+    if(mode==='detached'){
+      // Zoom is presentation state. The gesture below always uses the OS pointer.
+      await preview.evaluate("const zoom=document.querySelector('.form-zoom select');zoom.value='125';zoom.dispatchEvent(new Event('change',{bubbles:true}))");
+      await until(()=>preview.evaluate("Number(document.querySelector('.taxi-preview').style.zoom)===1.25"),'125% preview');
+    }
+    await preview.evaluate(`document.addEventListener('drop',()=>{
+      const marked=document.querySelector('[data-form-drop]'),parent=document.querySelector('[data-form-drop-parent]');
+      window.dropMark={position:marked?.dataset.formDrop,element:marked?.dataset.element?.split(':').at(-1),
+        parent:parent?.dataset.element?.split(':').at(-1)};
+    },true)`);
     await preview.evaluate("window.previewDrag=[];for(const t of ['dragenter','dragover','drop'])document.addEventListener(t,e=>{window.previewDrag=[t,e.target.className,document.querySelector('[data-form-drop]')?.dataset.formDrop,e.defaultPrevented]},false)");
     await until(()=>point(preview,target),'target in '+mode);
     const start=await point(ui,source),dest=await point(preview,target);
@@ -71,6 +81,18 @@ exports.run = async () => {
     const saved=await fs.readFile(file,'utf8');
     assert.ok(saved.split('<DataPath>'+binding+'</DataPath>').length>original.split('<DataPath>'+binding+'</DataPath>').length);
     await until(()=>ui.evaluate("document.activeElement?.closest('[data-edit-field=Title]')!==null && document.activeElement?.tagName==='INPUT'"),'new field title focus');
+    const mark=await preview.evaluate('window.dropMark');
+    const newId=view.selected.key.value;
+    const placed=await ui.evaluate(`(() => {
+      const xml=new DOMParser().parseFromString(${JSON.stringify(saved)},'application/xml');
+      const field=[...xml.querySelectorAll('ChildItems > [id]')].find(el=>el.getAttribute('id')===${JSON.stringify(newId)});
+      return {parent:field?.parentElement.parentElement.getAttribute('id'),previous:field?.previousElementSibling?.getAttribute('id'),
+        next:field?.nextElementSibling?.getAttribute('id'),binding:field?.querySelector(':scope > DataPath')?.textContent};
+    })()`);
+    assert.equal(placed.binding,binding);
+    assert.equal(placed.parent,mark.parent);
+    if(mark.position.startsWith('after')) assert.equal(placed.previous,mark.element);
+    if(mark.position.startsWith('before')) assert.equal(placed.next,mark.element);
     async function replay(action,expected) {
       const selector='[data-edit-action='+action+']:not(:disabled)';
       await until(()=>point(ui,selector),'history button');
@@ -99,7 +121,9 @@ exports.run = async () => {
     }
     if(preview!==ui) {
       const location=await point(preview,target);
+      const chosen=await preview.evaluate(`document.elementFromPoint(${location.x},${location.y}).closest('[data-element]').dataset.element.split(':').at(-1)`);
       await preview.mouse('mousePressed',location,true);await preview.mouse('mouseReleased',location);
+      await until(()=>view.selected?.key.value===chosen && view.palette?.identity.key.value===chosen,'clicked field selected');
       await until(()=>ui.evaluate("!!document.querySelector('[data-edit-field=Title] input')"),'selected title ready');
       await preview.key('F2','F2',113);
       await until(()=>ui.evaluate("document.activeElement?.matches('[data-edit-field=Title] input')"),'floating F2 focuses title in main window');
@@ -107,6 +131,24 @@ exports.run = async () => {
       await until(()=>preview.evaluate("document.activeElement?.matches('.form-preview-surface')"),'Escape focuses floating preview');
       preview.close();
     }
+    }
+    if(process.env.ESKA_ACCEPT_PAGED_FORM) {
+      await service.receive(view,main,{type:'dock'});
+      const paged=await fs.readFile(process.env.ESKA_ACCEPT_PAGED_FORM,'utf8');
+      await fs.writeFile(file,paged);
+      const tabs='.taxi-tabs [role=tab]';
+      await until(()=>ui.evaluate(`document.querySelectorAll('${tabs}').length>1`),'paged form refreshed');
+      const second=await ui.evaluate(`document.querySelectorAll('${tabs}')[1].getAttribute('aria-controls')`);
+      const tab=tabs+'[aria-controls="'+second+'"]';
+      await ui.evaluate(`document.querySelector('${tab}').scrollIntoView({block:'nearest'})`);
+      await ui.pointer(tab,true);
+      await until(()=>ui.evaluate(`document.querySelector('${tab}').ariaSelected==='true'`),'second page active');
+      await service.receive(view,main,{type:'detach'});
+      await until(()=>view.frames.get('preview')?.ready,'detach paged form');
+      const floating=await frame({detached:true,state:{title:view.frames.get('preview').panel.title}});
+      try {await until(()=>floating.evaluate(`document.querySelector('${tab}')?.ariaSelected==='true'`),'page retained');}
+      finally {floating.close();}
+      assert.equal(await fs.readFile(file,'utf8'),paged);
     }
   } finally {ui.close();await explorer.shutdown();}
   await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:true}));

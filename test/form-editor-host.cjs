@@ -442,10 +442,12 @@ exports.run = async () => {
         const { left, right, top, bottom, width, height } = table.getBoundingClientRect();
         return { left, right, top, bottom, width, height, title: table.querySelector('th')?.textContent };
       });
-      const firstRow = tables.filter(table => Math.abs(table.top - tables[0].top) < 1);
+      // Frequently used properties span the pane above the responsive columns.
+      const columnTop = tables.find(table => table.width < container.clientWidth * .8).top;
+      const firstRow = tables.filter(table => Math.abs(table.top - columnTop) < 1);
       const highestBottom = Math.max(...firstRow.map(table => table.bottom));
       return { columns: getComputedStyle(container).gridTemplateColumns.split(' ').length, tables,
-        fillsGap: tables.some(table => table.top > tables[0].top + 1 && table.top < highestBottom - 1) };
+        fillsGap: tables.some(table => table.top > columnTop + 1 && table.top < highestBottom - 1) };
     });
     assert.ok(packed.columns >= 2, 'whole categories use multiple columns');
     assert.ok(packed.fillsGap, 'next category fills the space below a shorter first-row category: ' + JSON.stringify(packed.tables));
@@ -533,16 +535,18 @@ exports.run = async () => {
     await until(async () => /name="EditorLeaf"[^]*?name="Name"/.test(await read()) && !view.editor.dirty, 'move within siblings');
     await until(() => dom(ui, () => document.querySelector('[data-edit-action=moveUp]')?.disabled), 'up disabled at first child');
     assert.equal(await drag(ui, '[data-form-attribute="attributes:Name"]', group, 0.5), 'inside');
+    await submit(ui);
     await until(async () => /name="EditorGroup"[^]*?<DataPath>Name<\/DataPath>/.test(await read()) && !view.editor.dirty, 'attribute drop creates a bound child');
     assert.match(await read(), /<Attribute name="Name"/);
     assert.equal(await drag(ui, '[data-form-attribute="attributes:Name"]', 'Action', 0.05), 'before');
-    await until(async () => /name="Name2"[^]*?<DataPath>Name<\/DataPath>[^]*?name="Action"/.test(await read()) && !view.editor.dirty, 'attribute drop uses line insertion');
+    await submit(ui);
+    await until(async () => /name="Name3"[^]*?<DataPath>Name<\/DataPath>[^]*?name="Action"/.test(await read()) && !view.editor.dirty, 'attribute drop uses line insertion');
     const beforeRemoval = await read();
     await until(() => namedRow(ui, group, 'contextmenu'), 'delete nested group');
     assert.ok(await click(ui, action('remove')));
     assert.ok(await click(ui, 'dialog input[type=checkbox][required]'));
     await submit(ui);
-    await until(async () => { const xml = await read(); return !xml.includes('name="EditorGroup"') && !xml.includes('name="Name1"') && !view.editor.dirty; }, 'entire deleted subtree disappears');
+    await until(async () => { const xml = await read(); return !xml.includes('name="EditorGroup"') && !xml.includes('name="Name2"') && !view.editor.dirty; }, 'entire deleted subtree disappears');
     assert.match(await read(), /<Attribute name="Name"/);
     await until(() => click(ui, action('undo')), 'saved undo command available');
     await until(async () => await read() === beforeRemoval && !view.editor.status.saving, 'undo restores complete subtree bytes on disk');
@@ -552,7 +556,7 @@ exports.run = async () => {
     assert.ok((await read()).includes('<!-- keep this -->\r\n'));
     await until(() => dom(ui, () => !document.querySelector('[data-edit-action=undo]')?.disabled), 'saved undo available');
     await until(() => click(ui, action('undo')), 'saved undo command available');
-    await until(async () => !(await read()).includes('name="Name2"'), 'saved undo affects only last action');
+    await until(async () => !(await read()).includes('name="Name3"'), 'saved undo affects only last action');
     await until(() => dom(ui, () => !document.querySelector('[data-edit-action=redo]')?.disabled), 'saved redo available');
     await until(() => click(ui, action('redo')), 'saved redo command available');
     await until(async () => await read() === current, 'saved redo restores exact XML');

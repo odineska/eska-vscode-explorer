@@ -101,6 +101,26 @@ exports.run = async () => {
     })()`);
     assert.deepEqual(members,pair.map(item=>item.id));
     await replay('undo',original);await replay('redo',grouped);await replay('undo',original);
+    if(process.env.ESKA_ACCEPT_MENU_FORM) {
+      const dense=await fs.readFile(process.env.ESKA_ACCEPT_MENU_FORM,'utf8');
+      const revision=view.snapshot.revision;
+      await fs.writeFile(file,dense);
+      await until(()=>view.phase==='ready' && view.snapshot.revision!==revision,'dense menu form refreshed');
+      const trigger='.taxi-popup[data-root-menu] > button';
+      await until(()=>ui.evaluate(`!!document.querySelector('${trigger}')`),'menu on dense form');
+      await ui.evaluate(`document.querySelector('${trigger}').scrollIntoView({block:'nearest',inline:'nearest'})`);
+      await ui.pointer(trigger,true);
+      await until(()=>ui.evaluate("document.activeElement.getAttribute('role')==='menuitem'"),'native menu keyboard focus');
+      const first=await ui.evaluate("document.activeElement.dataset.menuIndex");
+      await ui.key('End','End',35);
+      const last=await ui.evaluate("document.activeElement.dataset.menuIndex");
+      assert.notEqual(last,first);
+      await ui.key('Home','Home',36);
+      assert.equal(await ui.evaluate("document.activeElement.dataset.menuIndex"),first);
+      await ui.key('Escape','Escape',27);
+      assert.ok(await ui.evaluate(`document.activeElement.matches('${trigger}')`));
+      assert.equal(await fs.readFile(file,'utf8'),dense);
+    }
   } finally {ui.close();await explorer.shutdown();}
   await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:true}));
 };
