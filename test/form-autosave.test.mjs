@@ -23,7 +23,8 @@ async function harness(t, options = {}) {
   const path = join(root, 'Form.xml');
   await writeFile(path, initial);
   const documents = [];
-  const api = { workspace: { textDocuments: documents, getConfiguration: () => ({ get: (_, fallback) => fallback }), getWorkspaceFolder: () => undefined } };
+  const api = { workspace: { textDocuments: documents, getConfiguration: () => ({ get: (key, fallback) => key === 'readonlyInclude' && options.locked ? { '**/Form.xml': true } : fallback }), getWorkspaceFolder: () => undefined } };
+  api.languages = { match: ({ pattern }) => pattern === '**/Form.xml' ? 10 : 0 };
   if (options.rename) {
     api.env = { language: options.locale ?? 'en' };
     api.Uri = { from: value => value };
@@ -102,7 +103,7 @@ async function harness(t, options = {}) {
     snapshot: { dependencies: [{ id: 'own', role: 'form', version: null, snapshot: sha(initial) }] } };
   let recovery;
   const editor = new module.exports.FormEditor(() => context, async () => ({ scheme: 'file', fsPath: path }),
-    async () => assert.fail('the unrestricted fixture has no read-only rule to settle'), () => {}, options.recovery,
+    async () => { assert.equal(options.locked, true); return undefined; }, () => {}, options.recovery,
     async value => { recovery = value; saved.push(value); if (value) await options.persistDraft?.(path); });
   await editor.synchronize();
   assert.equal(editor.schema?.writable, true, JSON.stringify(editor.status));
@@ -190,6 +191,31 @@ test('a refresh failure after commit reports the completed write and never repea
   h.editor.dispose();
 });
 
+
+test('a user lock acquired during post-commit refresh survives retries and releases cleanly', async t => {
+  const options = {};
+  const h = await harness(t, options);
+  // Native buffer closed and the designer is saving again. The user changes
+  // policy after the committed XML is visible but before the base reload ends.
+  options.beforeRefresh = () => { options.locked = true; };
+  await h.change('Title', 'Saved after alias');
+  assert.equal(h.responses.at(-1).message, 'editSavedRefresh');
+  assert.equal(h.editor.dirty, false);
+  h.context.snapshot.dependencies[0].snapshot = sha(await readFile(h.path));
+  for (let retry = 0; retry < 2; retry++) {
+    await h.editor.synchronize();
+    await h.change('Width', '75');
+    assert.equal(h.responses.at(-1).message, 'editLocked');
+    assert.equal(h.applied, 1);
+    assert.equal(await readFile(h.path, 'utf8'), initial.replace('Initial', 'Saved after alias'));
+  }
+  options.locked = false;
+  delete options.beforeRefresh;
+  await h.editor.synchronize();
+  await h.change('Width', '75');
+  assert.equal(h.responses.at(-1).message, undefined);
+  assert.equal(h.applied, 2);
+});
 
 test('automatic writes retain the schema during refresh and while the preview still contains the editor overlay', async t => {
   let h;

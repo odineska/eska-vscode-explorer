@@ -166,7 +166,7 @@ export class FormEditor {
         }
         return;
       }
-      if (this.base && this.base.snapshot === snapshot && this.catalogCurrent(this.base, context)) return;
+      if (!this.conflict && this.base && this.base.snapshot === snapshot && this.catalogCurrent(this.base, context)) return;
       if (this.steps.length) this.reset();
       try {
         const base = await this.loadBase(context);
@@ -183,6 +183,7 @@ export class FormEditor {
       } catch (error) {
         this.lastUnavailable = this.message(error);
         if (this.recovery) this.conflict = true;
+        else if (this.lastUnavailable === "editLocked") this.clearLockedBase();
         this.changed(false);
       }
     });
@@ -437,6 +438,19 @@ export class FormEditor {
     return selected;
   }
 
+  private clearLockedBase(): void {
+    this.base = undefined;
+    this.history = { undo: false, redo: false };
+    this.conflict = false;
+    this.lastUnavailable = "editLocked";
+  }
+
+  private committedRefreshError(error: unknown): ExplorerError {
+    if (this.message(error) === "editLocked") this.clearLockedBase();
+    else this.conflict = true;
+    return new ExplorerError("requestFailed", "form_committed_refresh_required");
+  }
+
   private async save(): Promise<void> {
     const base = this.writable(), plan = this.plan;
     if (!plan || !this.dirty) return;
@@ -460,9 +474,9 @@ export class FormEditor {
       await this.loadBase(base.context);
       this.notice = "editSaved";
     } catch (error) {
-      const failure = committed ? new ExplorerError("requestFailed", "form_committed_refresh_required") : error;
+      const failure = committed ? this.committedRefreshError(error) : error;
       this.notice = this.message(failure, true);
-      this.conflict = true;
+      if (!committed) this.conflict = true;
       throw failure;
     } finally {
       this.saving = false;
@@ -491,10 +505,7 @@ export class FormEditor {
       this.base = { ...base, snapshot: result.snapshot };
       this.history = { undo: false, redo: false };
       try { await this.loadBase(base.context); }
-      catch {
-        this.conflict = true;
-        throw new ExplorerError("requestFailed", "form_committed_refresh_required");
-      }
+      catch (error) { throw this.committedRefreshError(error); }
       this.notice = action === "undo" ? "editUndone" : "editRedone";
     } finally {
       this.saving = false;
