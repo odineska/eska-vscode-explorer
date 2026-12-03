@@ -195,7 +195,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     this.language.attachQueries(new QueryLanguage(this.queries, value => this.output.warn(value)));
     this.queryDesigner = new QueryDesigner(context, this.queries, value => this.output.warn(value));
     this.formPreview = new FormPreviewService(context, this.connection, () => this.tree, async () => { if (!this.tree) await this.connect(false); return this.tree; },
-      () => this.language.selectedApplication, () => this.treeLanguage, path => this.support.resolveUri(path), value => this.output.warn(value));
+      () => this.language.selectedApplication, () => this.treeLanguage, path => this.support.resolveUri(path),
+      uri => this.support.settleWorkspaceReadonlyRule(uri), value => this.output.warn(value));
     this.setup = new BackendSetup(context, (text, level) => { if (!this.disposed) this.output[level ?? "info"](text); },
       () => this.connection.disconnect(), () => this.connect(false));
     this.disposables.push(this.setup);

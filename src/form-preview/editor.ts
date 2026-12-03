@@ -108,6 +108,7 @@ export class FormEditor {
 
   constructor(private readonly current: () => Context | undefined,
     private readonly uri: (path: string) => Promise<vscode.Uri>,
+    private readonly settleReadonlyRule: (uri: vscode.Uri) => Promise<string | undefined>,
     private readonly changed: (render: boolean, selected?: AssignedTarget) => void,
     stored: unknown,
     private readonly persist: (value: Recovery | undefined) => Thenable<void>,
@@ -349,7 +350,9 @@ export class FormEditor {
     this.checkContext(context);
     const uri = await this.uri(context.path);
     this.checkContext(context);
-    if (uri.scheme !== "file" || configuredReadOnlyResource(uri, "xml")) throw new ExplorerError("requestFailed", "property_read_only");
+    const ownedRule = uri.scheme === "file" && configuredReadOnlyResource(uri, "xml") ? await this.settleReadonlyRule(uri) : undefined;
+    this.checkContext(context);
+    if (uri.scheme !== "file" || configuredReadOnlyResource(uri, "xml", ownedRule)) throw new ExplorerError("requestFailed", "property_read_only");
     if (await hasDirtySource(paths, vscode.workspace.textDocuments))
       throw new ExplorerError("requestFailed", "creation_dirty_source");
     this.checkContext(context);

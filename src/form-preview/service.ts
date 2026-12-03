@@ -85,7 +85,8 @@ export class FormPreviewService implements vscode.Disposable {
   constructor(private readonly context: vscode.ExtensionContext, private readonly connection: Connection,
     private readonly tree: () => MetadataTree | undefined, private readonly ensureTree: () => Promise<MetadataTree | undefined>,
     private readonly application: () => string | undefined, private readonly locale: () => string,
-    private readonly sourceUri: (path: string) => Promise<vscode.Uri>, private readonly log: (value: string) => void) {
+    private readonly sourceUri: (path: string) => Promise<vscode.Uri>,
+    private readonly settleReadonlyRule: (uri: vscode.Uri) => Promise<string | undefined>, private readonly log: (value: string) => void) {
     const changed = (document: vscode.TextDocument) => { void this.documentChanged(document).catch(error => this.log(String(error))); };
     this.disposables.push(vscode.workspace.onDidChangeTextDocument(event => changed(event.document)), vscode.workspace.onDidSaveTextDocument(changed),
       vscode.workspace.onDidCloseTextDocument(changed), connection.beforeStop(() => this.suspend()),
@@ -191,7 +192,7 @@ export class FormPreviewService implements vscode.Disposable {
       const origin = view.inputs.get(sourceKey(view.path));
       if (!origin || origin !== view.snapshot.model.root.identity.source) return undefined;
       return { tree: view.tree, entry: view.entry, path: view.path, snapshot: view.snapshot, origin };
-    }, this.sourceUri, (render, selected) => {
+    }, this.sourceUri, this.settleReadonlyRule, (render, selected) => {
       if (selected?.kind === "element" && view.snapshot) {
         view.identities = [];
         view.selected = { ...view.snapshot.model.root.identity, key: { kind: "xml", value: String(selected.id) } };
