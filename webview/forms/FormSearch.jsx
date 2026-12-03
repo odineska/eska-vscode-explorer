@@ -19,7 +19,10 @@ export function FormSearch(props) {
   });
   function choose(item) {
     if (!item) return;
-    if (item.kind === 'element') c.select(item.row.node, true);
+    if (item.kind === 'element') {
+      c.select(item.row.node, true);
+      c.revealInPreview(item.row.node.identity);
+    }
     else c.revealData(item.row);
     if (item.property) c.revealProperty(item.property);
     setOpen(false);
