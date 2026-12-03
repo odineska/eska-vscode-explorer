@@ -69,17 +69,18 @@ export function PropertyPalette(props) {
   const rows = category => props.palette.rows.filter(row => row.category === category && row.available !== false && !props.exclude?.(row));
   const render = row => <Row row={row} node={props.node} state={props.state} locate={props.locate}
     field={props.field} control={props.control} handlers={props.handlers} openHandler={props.openHandler} editableHandler={props.editableHandler}/>;
-  const group = (label, entries) => props.state.authoring
+  const group = (id, label, entries) => props.state.authoring
+    && ['appearance', 'layout', 'events'].includes(id) && entries().length > 1
     ? <details class="form-property-section"><summary>{label()}</summary>
         <table class="form-properties"><tbody><For each={entries()}>{render}</For></tbody></table>
       </details>
     : <table class="form-properties"><tbody>
-    <tr class="form-property-category"><th colspan="2">{label()}</th></tr><For each={entries()}>{render}</For>
+    <Show when={!props.state.authoring}><tr class="form-property-category"><th colspan="2">{label()}</th></tr></Show><For each={entries()}>{render}</For>
   </tbody></table>;
   return <>
     <For each={props.palette.categories}>{category => <Show when={rows(category.id).length}>
-      {group(() => caption(category.caption, props.state), () => rows(category.id))}
+      {group(category.id, () => caption(category.caption, props.state), () => rows(category.id))}
     </Show>}</For>
-    <Show when={rows(null).length}>{group(() => props.state.strings.paletteXml, () => rows(null))}</Show>
+    <Show when={rows(null).length}>{group(null, () => props.state.strings.paletteXml, () => rows(null))}</Show>
   </>;
 }

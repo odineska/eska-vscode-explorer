@@ -269,7 +269,7 @@
 
 .form-property-section, .form-frequent { min-width: 0; }
 .form-frequent { grid-column: 1 / -1; }
-.form-frequent h4, .form-property-section > summary {
+.form-property-section > summary {
   margin: 0;
   padding: 5px 6px;
   font-size: inherit;
@@ -295,3 +295,8 @@
 .form-property-context h3 { grid-area: 2 / 1; }
 .form-property-actions { grid-area: 2 / 2; margin-block: 0; }
 .form-property-facts:not(:empty) { padding: 4px 8px; }
+
+.form-frequent :is(th, td) { padding-block: 1px; }
+.form-frequent .form-edit-localized-row { display: flex; align-items: center; gap: 5px; }
+.form-frequent .form-edit-localized-row > span { flex: 0 0 2ch; color: var(--inspector-muted); }
+.form-frequent .form-edit-localized-row > input { min-width: 0; }

@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'so
 import { PropertyPalette } from './PropertyPalette.jsx';
 import { PropertyGroups } from './PropertyGroups.jsx';
 import { PropertyValue } from './PropertyValue.jsx';
-import { FormPropertyChoices, InlineFormProperty, canEditFormProperty, declaredFormProperty, mixedFormProperty, editCategories, formPropertyLabel } from './FormEditorFields.jsx';
+import { FormPropertyChoices, InlineFormProperty, canEditFormProperty, declaredFormProperty, mixedFormProperty, formPropertyLabel } from './FormEditorFields.jsx';
 import { elementTarget, formCatalogue, formCatalogueKey, commonFormCatalogue, formEditIndex, targetKey } from './editor-model.mjs';
 import { DataTypeLabel } from './InspectorLists.jsx';
 import { InspectorIcon, InspectorIconButton, dataGlyph, nodeGlyph } from './InspectorIcon.jsx';
@@ -44,7 +44,7 @@ function DeclaredProperties(props) {
   return <For each={['propertyMain', 'propertyLayout', 'propertyBehavior', 'propertyData', 'events', 'propertyAdditional']}>{group =>
     <Show when={groups().get(group)?.length}>
       <table class="form-properties"><tbody>
-      <tr class="form-declared-category"><th colspan="2">{state.strings[group]}</th></tr>
+      <Show when={!state.authoring}><tr class="form-declared-category"><th colspan="2">{state.strings[group]}</th></tr></Show>
       <For each={groups().get(group)}>{field => <tr tabindex={props.locate ? 0 : undefined}
         data-property-name={field.key.name} data-property-namespace={field.key.namespace ?? ''} data-palette-source="declared"
         title={`{${field.key.namespace ?? ''}}${field.key.name}`}
@@ -219,15 +219,13 @@ export function PropertyInspector(props) {
   const included = id => !overridden() || selectedEdits().some(node => !!declaredFormProperty(node, fields().get(id)));
   const commandSetField = () => !data() ? fields().get('CommandSet') : undefined;
   const additionalField = field => field.name !== 'CommandSet' && !frequent().includes(field.id) && !paletteFields().has(field.id);
-  const hasAdditionalFields = () => [...fields().values()].some(additionalField);
-  const sidebarForm = (visible = () => true) => <Show when={fields().size}>
-    <For each={editCategories}>{category => {
-      const items = () => catalog().filter(field => field.name !== 'CommandSet' && field.category === category && !frequent().includes(field.id) && fields().has(field.id) && visible(field) && (!overridden() || selectedEdits().some(node=>!!declaredFormProperty(node,field))));
-      return <Show when={items().length}><details class="form-property-section"><summary>{state.strings['edit.category.' + category]}</summary><table class="form-properties"><tbody>
-        <For each={items()}>{field => <tr><th>{formPropertyLabel(field, preferences())}</th><td>{control(field)}</td></tr>}</For>
-      </tbody></table></details></Show>;
-    }}</For>
-  </Show>;
+  const sidebarForm = (visible = () => true) => {
+    const items = () => catalog().filter(field => field.name !== 'CommandSet' && !frequent().includes(field.id)
+      && fields().has(field.id) && visible(field) && included(field.id));
+    return <Show when={items().length}><table class="form-properties"><tbody>
+      <For each={items()}>{field => <tr><th>{formPropertyLabel(field, preferences())}</th><td>{control(field)}</td></tr>}</For>
+    </tbody></table></Show>;
+  };
   let scroll;
   createEffect(() => {
     const id = c.propertyReveal();
@@ -292,11 +290,9 @@ export function PropertyInspector(props) {
       <Show when={data()?.id ?? node().key} keyed>{_selection =>
       <PropertyGroups wide={props.detached}>
         <Show when={frequent().some(included)}>
-          <section class="form-frequent"><h4>{state.strings.propertyFrequent}</h4>
-            <table class="form-properties"><tbody><For each={frequent().filter(included)}>{id =>
+          <table class="form-frequent form-properties"><tbody><For each={frequent().filter(included)}>{id =>
               <tr><th>{formPropertyLabel(fields().get(id), preferences())}</th><td><PropertyControl field={fields().get(id)}/></td></tr>
             }</For></tbody></table>
-          </section>
         </Show>
         {/* Schema controls stay mounted while the asynchronous native palette is refreshed. */}
         <Show when={commandSetField() && (!overridden() || selectedEdits().some(node => !!declaredFormProperty(node, commandSetField())))}>
@@ -312,13 +308,10 @@ export function PropertyInspector(props) {
           <PropertyPalette palette={palette()} node={node()} state={state} locate={locate}
             exclude={row => frequent().includes(row.id.replace(/^platform:/, '')) || !!commandSetField() && row.id === 'platform:CommandSet'}
             field={editField} control={control} handlers={paletteHandlers()} openHandler={openHandler} editableHandler={editableHandler}/>
-          <Show when={hasAdditionalFields()}><details class="form-property-record form-extra-properties">
-            <summary>{state.strings.editAdditionalSettings}</summary>
-            {sidebarForm(additionalField)}
-          </details></Show>
+          {sidebarForm(additionalField)}
         </Show>
         <Show when={extraHandlers().length}><table class="form-properties"><tbody>
-          <tr class="form-declared-category"><th colspan="2">{state.strings.events}</th></tr>
+          <Show when={!state.authoring}><tr class="form-declared-category"><th colspan="2">{state.strings.events}</th></tr></Show>
           <For each={extraHandlers()}>{entry =>
             <tr class="form-event"><th>{entry.handler.caption?.[locale()] ?? state.editSchema?.propertyCaptions?.[entry.handler.event]?.[locale()] ?? entry.handler.event}</th><td><button class="form-handler" type="button"
               title={state.strings[canAuthorExtra(entry) ? 'editHandler' : 'handler']}

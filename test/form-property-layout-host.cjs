@@ -20,6 +20,7 @@ exports.run = async () => {
   const theme = vscode.workspace.getConfiguration('workbench');
   const original = theme.get('colorTheme');
   try {
+    const density = [];
     for (const mode of ['embedded','detached']) {
       if (mode === 'detached') {
         await service.receive(view,main,{type:'detach'});
@@ -36,7 +37,12 @@ exports.run = async () => {
           await until(()=>ui.evaluate("!!document.querySelector('[data-edit-field=Title]')"),'title control');
           await until(()=>ui.evaluate("!!document.querySelector('.form-frequent [data-edit-field=Title] input')"),'frequent title');
           assert.equal(await ui.evaluate("document.querySelectorAll('[data-edit-field=Title]').length"),1);
-          assert.ok(await ui.evaluate("!!document.querySelector('.form-property-section:not([open])')"));
+          const sections = await ui.evaluate(`Array.from(document.querySelectorAll('.form-property-section'), section => ({
+            title:section.querySelector('summary').textContent,count:section.querySelectorAll('tbody > tr').length
+          }))`);
+          assert.ok(sections.every(({count}) => count > 1));
+          assert.ok(sections.every(({title}) => !/^(General|Use|Основные|Использование)$/iu.test(title)));
+          assert.equal(await ui.evaluate("!!document.querySelector('.form-property-section .form-property-section,.form-extra-properties,.form-frequent h4')"),false);
           assert.ok(await ui.evaluate("(() => {const pane=document.querySelector('.form-property-scroll');return pane.scrollWidth<=pane.clientWidth+1})()"));
           if (label === 'field' && kind === 'dark') {
             const value = 'Saved ' + mode;
@@ -61,6 +67,15 @@ exports.run = async () => {
             await replay('undo');
             await until(async ()=>(await fs.readFile(file,'utf8'))===source,'restore fixture');
           }
+          if (mode === 'detached' && kind === 'light' && label === 'field') {
+            density.push(await ui.evaluate(`(() => {
+              const pane=document.querySelector('.form-property-scroll'), bounds=pane.getBoundingClientRect();
+              const rows=[...pane.querySelectorAll('.form-properties tr')].filter(row=>row.querySelector(':scope > td'));
+              return {width:pane.clientWidth,height:pane.clientHeight,total:rows.length,visible:rows.filter(row=>{
+                const r=row.getBoundingClientRect();return !row.closest('details:not([open])') && r.height>0 && r.top>=bounds.top && r.bottom<=bounds.bottom;
+              }).length};
+            })()`));
+          }
           await ui.screenshot(mode+'-'+kind+'-'+label+'.png');
         }
       }
@@ -71,6 +86,7 @@ exports.run = async () => {
     assert.ok(await ui.evaluate("getComputedStyle(document.querySelector('.form-property-groups')).gridTemplateColumns.split(' ').length===1"));
     assert.ok(await ui.evaluate("(() => {const p=document.querySelector('.form-property-scroll');return p.scrollWidth<=p.clientWidth+1})()"));
     await ui.screenshot('detached-narrow.png');
+    if (process.env.ESKA_SCREENSHOT_DIR) await fs.writeFile(path.join(process.env.ESKA_SCREENSHOT_DIR,'density.json'),JSON.stringify(density));
     assert.equal(await fs.readFile(file,'utf8'),source);
   } finally {
     await theme.update('colorTheme',original,vscode.ConfigurationTarget.Global);
