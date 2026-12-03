@@ -35,7 +35,7 @@ function clipboardElement(value: unknown): value is ClipboardElement {
 type InputPath = Pick<FormInput, "root" | "path">;
 type InputLocation = Pick<FormDependency, "id" | "root" | "path" | "role">;
 type InputRoot = { wire: WirePath; path: string };
-interface Frame { panel: vscode.WebviewPanel; role: Role; ready: boolean; pendingReveal?: ElementIdentity; editSchema?: Record<string, unknown> | undefined }
+interface Frame { panel: vscode.WebviewPanel; role: Role; ready: boolean; pendingReveal?: { identity: ElementIdentity; preserveFocus: boolean }; editSchema?: Record<string, unknown> | undefined }
 interface View {
   key: string; path: string; entry: TreeEntry; tree: MetadataTree; application: string | undefined; title: string; frames: Map<Role, Frame>;
   client: FormSession | undefined; snapshot: FormSnapshot | undefined; nodes: Map<string, FormNode>; selected: ElementIdentity | undefined; identities?: ElementIdentity[];
@@ -300,7 +300,7 @@ export class FormPreviewService implements vscode.Disposable {
       frame.ready = true;
       view.previewNavigation ??= parsePreviewNavigation(value.previewNavigation) ?? { pages: {}, collapsed: {} };
       this.publish(view, true, frame);
-      if (frame.pendingReveal) this.showOnForm(view, frame.pendingReveal);
+      if (frame.pendingReveal) this.showOnForm(view, frame.pendingReveal.identity, frame.pendingReveal.preserveFocus);
       return;
     }
     if (value.type === "inspectorState" && frame.role === "main" && view.frames.get("main") === frame) {
@@ -368,7 +368,7 @@ export class FormPreviewService implements vscode.Disposable {
       return;
     }
     if (value.type === "showOnForm" && isIdentity(value.identity)) {
-      this.showOnForm(view, value.identity);
+      this.showOnForm(view, value.identity, value.preserveFocus === true);
       return;
     }
     if (value.type === "copyInspectorType" && frame.role === "main" && typeof value.value === "string" && value.value.length <= 262_144) {
@@ -419,12 +419,12 @@ export class FormPreviewService implements vscode.Disposable {
       await this.locate(view, value.target as unknown as FormTarget);
     }
   }
-  private showOnForm(view: View, identity: ElementIdentity): void {
+  private showOnForm(view: View, identity: ElementIdentity, preserveFocus = false): void {
     const target = view.frames.get("preview") ?? view.frames.get("main");
     if (!target || view.selected === undefined || identityKey(view.selected) !== identityKey(identity)) return;
-    if (!target.ready) { target.pendingReveal = identity; return; }
+    if (!target.ready) { target.pendingReveal = { identity, preserveFocus }; return; }
     delete target.pendingReveal;
-    target.panel.reveal(undefined, false);
+    if (!preserveFocus) target.panel.reveal(undefined, false);
     void target.panel.webview.postMessage({ type: "showOnForm", identity });
   }
 

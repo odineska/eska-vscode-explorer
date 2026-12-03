@@ -64,7 +64,7 @@ function Footer(props) {
 
 function Header(props) {
   const state = props.controller.state, model = () => props.model, node = () => model().node;
-  const select = (event, item = node()) => { event.stopPropagation(); props.controller.select(item); };
+  const select = (event, item = node()) => { event.stopPropagation(); props.controller.select(item, true, event); };
   const cell = (item, extra = {}) => ({ ...bandTextStyle(item.presentation.titleFont, item.presentation.titleColor,
     item.presentation.tableColumnAppearance?.headerBackground, scalar(item, 'HeaderHorizontalAlign', 'Left').toLowerCase(), state),
     'font-weight': usesVersion85Layout(state) && !item.presentation.titleFont?.origins?.length
@@ -73,17 +73,17 @@ function Header(props) {
   return <Switch>
     <Match when={model().mode === 'field'}><div role="columnheader" data-column={node().key} class={{ 'taxi-table-header-cell': true, selected: state.selected === node().key }} style={cell(node(), { height: `${props.height}px` })} onClick={select}><TableCaption node={node()} controller={props.controller} text={title(node())}/></div></Match>
     <Match when={model().mode === 'horizontal'}><div class="taxi-table-header-horizontal" style={{ 'grid-column': `span ${model().columns.length}`, height: `${props.height}px`, 'grid-template-rows': model().show ? `${model().captionHeight}px minmax(0, 1fr)` : 'minmax(0, 1fr)' }}>
-      <Show when={model().show}><div role="columnheader" data-column={node().key} class="taxi-table-header-cell taxi-table-header-title" style={cell(node())} onClick={select}><TableCaption node={node()} controller={props.controller} text={caption(node(),state)}/></div></Show>
+      <Show when={model().show}><div role="columnheader" data-column={node().key} class={{ "taxi-table-header-cell taxi-table-header-title":true, selected:state.selected === node().key }} style={cell(node())} onClick={select}><TableCaption node={node()} controller={props.controller} text={caption(node(),state)}/></div></Show>
       <div class="taxi-table-header-children"><For each={model().children}>{child => <Header model={child} controller={props.controller} height={props.height - model().captionHeight}/>}</For></div>
     </div></Match>
     <Match when={model().mode === 'vertical' || model().mode === 'inCell'}><div class="taxi-table-header-vertical" style={{ height: `${props.height}px` }}>
-      <Show when={model().show}><div role="columnheader" data-column={node().key} class="taxi-table-header-cell" style={cell(node(), { height: `${model().captionHeight}px` })} onClick={select}><TableCaption node={node()} controller={props.controller} text={caption(node(),state)}/></div></Show>
+      <Show when={model().show}><div role="columnheader" data-column={node().key} class={{ "taxi-table-header-cell":true, selected:state.selected === node().key }} style={cell(node(), { height: `${model().captionHeight}px` })} onClick={select}><TableCaption node={node()} controller={props.controller} text={caption(node(),state)}/></div></Show>
       <Show when={model().mode === 'vertical'} fallback={<div role="columnheader" class="taxi-table-header-cell" style={cell(node(), { flex: 1 })}>
         <Show when={model().groupCaptionInCell} fallback={<TableCaption node={node()} controller={props.controller}
           text={model().columns[0].fields.map(title).join(', ')} segments={model().columns[0].fields.flatMap((item,index)=>index?[', ',title(item)]:[title(item)])} interactive>
-          <For each={model().columns[0].fields}>{(item, index) => <><Show when={index() > 0}>, </Show><span data-column={item.key} onClick={event => select(event, item)}>{title(item)}</span></>}</For>
+          <For each={model().columns[0].fields}>{(item, index) => <><Show when={index() > 0}>, </Show><span data-column={item.key} class={{selected:state.selected === item.key}} onClick={event => select(event, item)}>{title(item)}</span></>}</For>
         </TableCaption>}>
-          <span data-column={node().key} onClick={select}>{caption(node(), state)}</span>
+          <span data-column={node().key} class={{selected:state.selected === node().key}} onClick={select}>{caption(node(), state)}</span>
         </Show>
       </div>}>
         <For each={model().children}>{(child, index) => <Header model={child} controller={props.controller} height={child.height + (index() === model().children.length - 1 ? props.height - model().height : 0)}/>}</For>

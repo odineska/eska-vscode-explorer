@@ -53,7 +53,7 @@ export function App(props) {
       const viewport = shell.querySelector('.preview-scroll');
       if (!viewport) return;
       const target = request.endsWith(':root') ? viewport.querySelector('.taxi-form-frame')
-        : viewport.querySelector(`[data-element="${CSS.escape(request)}"]`);
+        : viewport.querySelector(`[data-element="${CSS.escape(request)}"], [data-column="${CSS.escape(request)}"]`);
       if (target?.getClientRects().length) target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
     return () => cancelAnimationFrame(frame);

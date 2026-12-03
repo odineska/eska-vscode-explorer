@@ -182,7 +182,17 @@ exports.run = async function () {
     }
     if (form.kind === 'MetadataTable') assert.deepEqual(geometry.columns.map(column => column.width), [97, 177, 176, 54]);
     if (form.kind === 'DynamicList') assert.deepEqual(geometry.columns.map(column => column.width), [108, english ? 344 : 308]);
-    if (form.kind === 'ColumnHidden') assert.deepEqual(geometry.columns.map(column => column.label),['Amount','Active']);
+    if (form.kind === 'ColumnHidden') {
+      assert.deepEqual(geometry.columns.map(column => column.label),['Amount','Active']);
+      await ui.pointer('.form-global-search input',true);
+      await ui.typeText('Text');
+      const result='[data-result-key$=":current:3"]:not([data-result-property])';
+      await until(()=>ui.evaluate(`!!document.querySelector('${result}')`),'hidden column is searchable');
+      await ui.pointer(result,true);
+      await until(()=>view.palette?.identity.key.value==='3','hidden column properties');
+      assert.ok(await ui.evaluate(`!!document.querySelector('.form-tree-row[aria-selected=true][id$=":current:3"]')`));
+      assert.equal(await ui.evaluate("document.querySelectorAll('.taxi-table-head [data-column].selected').length"),0);
+    }
     if (form.kind === 'GridFooter') assert.equal(geometry.footer, 'Total');
     if (['Default', 'ReadOnly', 'Marked'].includes(form.kind)) {
       assert.equal(geometry.columns[1].width, form.kind === 'ReadOnly' ? 108 : 129);
@@ -385,6 +395,7 @@ async function verifyGeometryIdentity(document, view, ui, kind) {
   assert.equal(retained.footer, captured.footer, `${kind}: Width retains all footer DOM nodes`);
   await ui.evaluate("document.querySelector('.taxi-table-head [data-column$=\":4\"]').click()");
   await until(() => view.selected?.key?.value === '4', 'retained header selects its original source column');
+  assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.taxi-table-head [data-column].selected')].map(el=>[el.dataset.column.split(':').at(-1),getComputedStyle(el).outlineStyle])"),[['4','solid']],'only the selected header or InCell caption is outlined');
   await replace(original);
   await until(async () => await ui.evaluate("document.querySelector('.taxi-table-head').style.gridTemplateColumns === __tableIdentity.tracks"), 'width restored');
   if (process.platform === 'linux') await until(() => ui.evaluate("!document.querySelector('.taxi-table-horizontal-scrollbar')"), 'restoring Width removes overflow');

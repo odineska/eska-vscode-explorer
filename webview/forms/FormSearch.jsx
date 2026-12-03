@@ -21,7 +21,8 @@ export function FormSearch(props) {
     if (!item) return;
     if (item.kind === 'element') {
       c.select(item.row.node, true);
-      c.revealInPreview(item.row.node.identity);
+      if (c.state.detached) c.post({type:'showOnForm', identity:item.row.node.identity, preserveFocus:true});
+      else c.revealInPreview(item.row.node.identity);
     }
     else c.revealData(item.row);
     if (item.property) c.revealProperty(item.property);

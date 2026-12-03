@@ -18,6 +18,17 @@ exports.run = async () => {
   const ui=await frame({state:{title:view.frames.get('main').panel.title}});
   let floating;
   try {
+    if(process.env.ESKA_ACCEPT_TABLE_COLUMN) {
+      await verifyColumn(ui,view,original);
+    } else {
+      floating=await verifyField(ui,view,original);
+    }
+    assert.equal(await fs.readFile(file,'utf8'),original);
+  } finally {floating?.close();ui.close();await explorer.shutdown();}
+  await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:true}));
+};
+
+async function verifyField(ui,view,original) {
     const item=await ui.evaluate(`(() => {
       const xml=new DOMParser().parseFromString(${JSON.stringify(original)},'application/xml');
       for(const page of xml.querySelectorAll('Pages > ChildItems > Page:not(:first-child)'))
@@ -48,7 +59,7 @@ exports.run = async () => {
     await until(()=>visible(ui,visual+'.taxi-selected'),'preview selection');
     await ui.pointer('[data-edit-action=detachPreview]',true);
     await until(()=>view.frames.get('preview')?.ready,'detached ready');
-    floating=await frame({detached:true,state:{title:view.frames.get('preview').panel.title}});
+    const floating=await frame({detached:true,state:{title:view.frames.get('preview').panel.title}});
     await until(()=>visible(floating,visual+'.taxi-selected'),'detached keeps selected field');
     await floating.pointer(otherTab,true);
     await until(()=>visible(floating,targetTab+'[aria-selected=false]'),'switch away in detached preview');
@@ -62,7 +73,55 @@ exports.run = async () => {
     await floating.pointer(visual,true);
     await until(()=>visible(ui,tree),'preview selection in tree');
     assert.equal(view.palette.identity.key.value,item.id);
-    assert.equal(await fs.readFile(file,'utf8'),original);
-  } finally {floating?.close();ui.close();await explorer.shutdown();}
-  await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:true}));
-};
+    return floating;
+}
+
+async function verifyColumn(ui,view,original) {
+  const tabs='.taxi-tabs [role=tab]';
+  await until(()=>ui.evaluate(`document.querySelectorAll('${tabs}').length>1`),'multiple pages');
+  const pages=await ui.evaluate(`Array.from(document.querySelectorAll('${tabs}'),tab=>tab.getAttribute('aria-controls'))`);
+  let target;
+  for(const page of pages.slice(1)){
+    await ui.pointer('[aria-controls="'+page+'"]',true);
+    target=await ui.evaluate(`(() => {
+      const xml=new DOMParser().parseFromString(${JSON.stringify(original)},'application/xml');
+      for(const header of [...document.querySelectorAll('[role=columnheader][data-column]')].reverse()){
+        const area=header.closest('.taxi-table-content'),r=header.getBoundingClientRect(),bounds=area.getBoundingClientRect();
+        if(r.width<5 || r.left<bounds.right || r.top<0 || area.scrollWidth<=area.clientWidth)continue;
+        const id=header.dataset.column.split(':').at(-1),field=xml.querySelector('Table InputField[id="'+id+'"]');
+        if(field && field.closest('Page')?.id===${JSON.stringify(page)}.split(':').at(-1))return {id,name:field.getAttribute('name'),page:${JSON.stringify(page)}};
+      }
+    })()`);
+    if(target)break;
+  }
+  assert.ok(target,'offscreen column on a secondary page');
+  await ui.pointer('[aria-controls="'+pages[0]+'"]',true);
+  const selector='[role=columnheader][data-column$=":current:'+target.id+'"]';
+  await ui.pointer('.form-global-search input',true);await ui.typeText(target.name);
+  const result='[data-result-key$=":current:'+target.id+'"]:not([data-result-property])';
+  await until(()=>ui.evaluate(`!!document.querySelector('${result}')`),'column result');await ui.pointer(result,true);
+  await until(()=>view.palette?.identity.key.value===target.id,'column properties');
+  await until(()=>ui.evaluate(`(() => {
+    const h=document.querySelector('${selector}'),a=h?.closest('.taxi-table-content');
+    if(!h || !h.classList.contains('selected'))return false;
+    const r=h.getBoundingClientRect(),b=a.getBoundingClientRect();
+    return r.left<b.right && r.right>b.left && a.scrollLeft>0 && a.querySelectorAll('[data-column].selected').length===1;
+  })()`),'exact selected column scrolled into view');
+  const adjacent=await ui.evaluate(`(() => {
+    const h=document.querySelector('${selector}'),a=h.closest('.taxi-table-content'),b=a.getBoundingClientRect();
+    const sibling=[...a.querySelectorAll('[role=columnheader][data-column]')].find(el=>{
+      const r=el.getBoundingClientRect();return el!==h && r.width>0 && r.left>=b.left && r.right<=b.right;
+    });return {key:sibling.dataset.column,scroll:a.scrollLeft};
+  })()`);
+  const neighbor='[role=columnheader][data-column="'+adjacent.key+'"]';
+  await ui.pointer(neighbor,true);
+  await until(()=>view.palette?.identity.key.value===adjacent.key.split(':').at(-1),'header click updates properties');
+  assert.ok(await ui.evaluate(`document.querySelector('${neighbor}').classList.contains('selected') && !document.querySelector('${selector}').classList.contains('selected') && document.querySelector('${neighbor}').closest('.taxi-table-content').scrollLeft===${adjacent.scroll}`));
+  await until(()=>ui.evaluate(`!!document.querySelector('.form-tree-row[aria-selected=true][id$=":current:${adjacent.key.split(':').at(-1)}"]')`),'header click reveals tree selection');
+  const tree='[data-form-tree-node$=":current:'+target.id+'"]';
+  await ui.evaluate(`document.querySelector('${tree}').scrollIntoView({block:'nearest'})`);
+  await ui.pointer(tree,true);
+  await until(()=>view.palette?.identity.key.value===target.id,'tree selects original column');
+  assert.ok(await ui.evaluate(`document.querySelector('${selector}').classList.contains('selected') && !document.querySelector('${neighbor}').classList.contains('selected')`));
+
+}
