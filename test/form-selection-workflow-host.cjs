@@ -47,6 +47,18 @@ exports.run = async () => {
         el.scrollIntoView({block:'nearest'}); const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
       await ui.mouse('mousePressed',point,true,modifiers);await ui.mouse('mouseReleased',point,false,modifiers);
     }
+    await clickRow(pair[0]);
+    await ui.key('F2','F2',113);
+    const titleFocused = "document.activeElement?.matches('[data-edit-field=Title] input')";
+    await until(()=>ui.evaluate(titleFocused),'F2 enters title');
+    await ui.key('a','KeyA',65,2);
+    assert.ok(await ui.evaluate("document.activeElement.selectionStart===0 && document.activeElement.selectionEnd===document.activeElement.value.length"));
+    await ui.key('Escape','Escape',27);
+    await until(()=>ui.evaluate("document.activeElement?.matches('.form-tree')"),'Escape returns to tree');
+    await ui.key('F10','F10',121,8);
+    await until(()=>ui.evaluate("!!document.activeElement.closest('[role=menu]')"),'context menu keyboard focus');
+    await ui.key('Escape','Escape',27);
+    await until(()=>ui.evaluate("document.activeElement?.matches('.form-tree')"),'menu restores tree focus');
     await clickRow(pair[0]);await clickRow(pair[1],2);
     await until(()=>view.identities?.length===2,'two elements selected');
     const field='[data-edit-field=ReadOnly] input';

@@ -231,8 +231,8 @@ export function PropertyInspector(props) {
     const id = c.propertyReveal();
     // Retry after the selected node's asynchronous palette is published.
     const resolvedPalette = palette();
-    fields();
-    return id && (!state.authoring || data() || resolvedPalette) ? id : undefined;
+    const frequentReady = frequent().includes(id);
+    return id && (!state.authoring || data() || frequentReady || resolvedPalette) ? id : undefined;
   }, id => {
     if (!id || !scroll) return;
     let current = true;

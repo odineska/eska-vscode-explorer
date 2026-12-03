@@ -49,7 +49,7 @@ exports.run = async () => {
     await ui.evaluate("window.gestureTypes=[]; for(const type of ['dragstart','dragover','drop','dragend']) document.addEventListener(type,e=>{if(!gestureTypes.includes(type))gestureTypes.push(type);window.lastHit=type==='dragover'?{cls:e.target.className,tree:!!e.target.closest('.form-tree'),preview:!!e.target.closest('.taxi-preview'),mark:document.querySelector('[data-form-drop]')?.dataset.formDrop,types:[...e.dataTransfer.types]}:window.lastHit},true)");
     const trace=[];
     const receive=service.receive.bind(service);
-    service.receive=(view,frame,value)=>{if(['attributeGesture','placeAttribute','formDraft'].includes(value.type))trace.push([frame.role,value.type,!!value.key]);return receive(view,frame,value)};
+    service.receive=(view,frame,value)=>{if(['attributeGesture','placeAttribute','formDraft','editSelectedTitle','returnPreviewFocus'].includes(value.type))trace.push([frame.role,value.type,!!value.key]);return receive(view,frame,value)};
     for (const mode of ['embedded','detached']) {
     let preview = ui;
     if (mode==='detached') {
@@ -97,7 +97,16 @@ exports.run = async () => {
       await ui.pointer('.form-edit-secondary',true);
       assert.equal(await fs.readFile(file,'utf8'),original);
     }
-    if(preview!==ui)preview.close();
+    if(preview!==ui) {
+      const location=await point(preview,target);
+      await preview.mouse('mousePressed',location,true);await preview.mouse('mouseReleased',location);
+      await until(()=>ui.evaluate("!!document.querySelector('[data-edit-field=Title] input')"),'selected title ready');
+      await preview.key('F2','F2',113);
+      await until(()=>ui.evaluate("document.activeElement?.matches('[data-edit-field=Title] input')"),'floating F2 focuses title in main window');
+      await ui.key('Escape','Escape',27);
+      await until(()=>preview.evaluate("document.activeElement?.matches('.form-preview-surface')"),'Escape focuses floating preview');
+      preview.close();
+    }
     }
   } finally {ui.close();await explorer.shutdown();}
   await fs.writeFile(path.join(fixture.root,'host-result.json'),JSON.stringify({passed:true}));

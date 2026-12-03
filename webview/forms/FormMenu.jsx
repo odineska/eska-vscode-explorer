@@ -6,7 +6,10 @@ export function createFormMenu() {
   function close(restore = true) {
     const anchor = menu()?.anchor;
     setMenu(null);
-    if (restore && anchor?.isConnected) anchor.focus({ preventScroll: true });
+    if (restore && anchor?.isConnected) {
+      const target = anchor.closest('button, [tabindex], .form-tree, .form-preview-surface');
+      target?.focus({preventScroll:true});
+    }
   }
   function open({ anchor, x, y, label, actions }) {
     const bounds = anchor.getBoundingClientRect();

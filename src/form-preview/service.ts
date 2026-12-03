@@ -377,6 +377,15 @@ export class FormPreviewService implements vscode.Disposable {
       return;
     }
     if (value.type === "detach") { await this.detach(view); return; }
+    if (view.frames.get(frame.role) === frame && this.canEdit(view) &&
+      (value.type === "editSelectedTitle" && frame.role === "preview" || value.type === "returnPreviewFocus" && frame.role === "main")) {
+      const target = view.frames.get(frame.role === "preview" ? "main" : "preview");
+      const id = view.selected?.key.kind === "xml" ? Number(view.selected.key.value) : undefined;
+      if (!target || (value.type === "editSelectedTitle" && !Number.isSafeInteger(id))) return;
+      target.panel.reveal(undefined, false);
+      void target.panel.webview.postMessage({type:value.type, id});
+      return;
+    }
     if (value.type === "revealPreview") { view.frames.get("preview")?.panel.reveal(); return; }
     if (value.type === "dock") { const main = view.frames.get("main") ?? this.frame(view, "main"); view.frames.get("preview")?.panel.dispose(); main.panel.reveal(); this.publish(view); return; }
     if (value.type === "source") { view.navigation++; await vscode.window.showTextDocument(await this.openSource(view.path), { preview: false }); return; }

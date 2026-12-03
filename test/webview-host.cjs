@@ -324,8 +324,8 @@ async function frame(tab) {
       }
     },
     /** Deliver native key events to this webview without synthesizing DOM handlers. */
-    async key(key, code, virtualKey) {
-      const event = { key, code, windowsVirtualKeyCode: virtualKey, ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) };
+    async key(key, code, virtualKey, modifiers = 0) {
+      const event = { key, code, modifiers, windowsVirtualKeyCode: virtualKey, ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) };
       await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event }, context.sessionId);
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, context.sessionId);
     },

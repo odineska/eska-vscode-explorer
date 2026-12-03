@@ -350,7 +350,7 @@ export function createFormDrag(controller, index) {
     const operation = fieldAdditions(state.editSchema, [attribute], placement.parent, placement.before)[0];
     if (!operation) return;
     const result = await controller.change([operation]);
-    if (result?.target?.kind === 'element') controller.focusInsertedTitle(result.target.id);
+    if (result?.target?.kind === 'element') controller.focusElementTitle(result.target.id);
   }
   function remoteGesture(id) {
     clear();

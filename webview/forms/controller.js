@@ -109,12 +109,12 @@ export function controller(api, listen = true) {
     try { await draftAction(action); }
     finally { setReplaying(false); }
   }
-  let titleEditor, apiClipboard, insertedId;
+  let titleEditor, apiClipboard, titleTargetId, titleOrigin;
   const dragMessages = {};
-  function focusInsertedTitle(id) {
-    insertedId = id;
+  function focusElementTitle(id) {
+    titleTargetId = id;
     if (selection()?.key.value === String(id) && state.editSchema?.nodes.some(node=>node.target.kind==='element' && node.target.id===id)) {
-      insertedId = undefined;
+      titleTargetId = undefined;
       ui('inspectedData', '');
       revealProperty('Title');
     }
@@ -125,10 +125,21 @@ export function controller(api, listen = true) {
     return () => { if (titleEditor === action) titleEditor = undefined; };
   }
   function historyKey(event) {
-    if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing
-      && !event.target?.closest?.('input:not([readonly]), textarea:not([readonly]), select, [contenteditable="true"], dialog')
-      && event.target?.closest?.('.form-tree, .form-preview-surface')
-      && writable() && !edit() && titleEditor?.()) {
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing;
+    const surface = event.target?.closest?.('.form-tree, .form-preview-surface');
+    if (plain && event.key === 'Escape' && titleOrigin && event.target?.closest?.('[data-edit-field="Title"] input')) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (titleOrigin === 'detached') post({type:'returnPreviewFocus'});
+      else titleOrigin.focus({preventScroll:true});
+      titleOrigin = undefined;
+      return;
+    }
+    if (plain && event.key === 'F2' && surface && writable() && !edit()
+      && !event.target?.closest?.('input:not([readonly]), textarea, select, [contenteditable="true"], dialog')) {
+      if (state.role === 'preview') post({type:'editSelectedTitle'});
+      else if (titleEditor?.()) titleOrigin = surface;
+      else return;
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -234,6 +245,11 @@ export function controller(api, listen = true) {
     if (!value || typeof value !== 'object') return;
 
     try {
+      if (value.type === 'editSelectedTitle') {
+        if (value.id !== undefined) { titleOrigin = 'detached'; focusElementTitle(value.id); }
+        return;
+      }
+      if (value.type === 'returnPreviewFocus') { document.querySelector('.form-preview-surface')?.focus(); return; }
       if (value.type === 'attributeGesture') { dragMessages.remoteGesture?.(value.key); return; }
       if (value.type === 'placeAttribute') { void dragMessages.placeAttribute?.(value.key, value); return; }
       if (value.type === 'previewTheme' && ['vscode', 'light', 'dark'].includes(value.previewTheme)) {
@@ -330,7 +346,7 @@ export function controller(api, listen = true) {
         }
       });
       if (value.selection) setSelection(value.selection);
-      if (insertedId !== undefined) focusInsertedTitle(insertedId);
+      if (titleTargetId !== undefined) focusElementTitle(titleTargetId);
       if (Array.isArray(value.identities)) set(draft => { draft.selectedKeys = value.identities.map(identity => key({identity})); });
       if (reveal) setTreeReveal(reveal);
       persist();
@@ -412,7 +428,7 @@ export function controller(api, listen = true) {
     flush();
   };
   post({ type: 'ready', ...(Object.keys(navigation.pages).length||Object.keys(navigation.collapsed).length?{previewNavigation:navigation}:{}) });
-  return { receive, dragMessages, focusInsertedTitle, revealInPreview, state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
+  return { receive, dragMessages, focusElementTitle, revealInPreview, state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
     busy, history, replaying, replayForm, historyKey, registerTitleEditor, registerClipboard, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
     fieldPending, scheduleField, flushField, discardField, nextFieldId: () => fieldPrefix + ++fieldId,
     dispose: () => {
