@@ -558,6 +558,15 @@ exports.run = async () => {
     await until(() => click(ui, action('undo')), 'saved undo command available');
     await until(async () => !(await read()).includes('name="Name3"'), 'saved undo affects only last action');
     await until(() => dom(ui, () => !document.querySelector('[data-edit-action=redo]')?.disabled), 'saved redo available');
+    // Hold only the real Redo reply, so a fast host can exercise the same
+    // open-menu transition as a slow one. The editor and its publication run normally.
+    let finishRedo;
+    const receive = view.editor.receive;
+    view.editor.receive = function (message, respond) {
+      if (message.action !== 'redo') return receive.call(this, message, respond);
+      delete this.receive;
+      return receive.call(this, message, result => { finishRedo = () => respond(result); });
+    };
     await until(() => click(ui, action('redo')), 'saved redo command available');
     await until(async () => await read() === current, 'saved redo restores exact XML');
 
@@ -594,7 +603,10 @@ exports.run = async () => {
       return true;
     }, ru ? ruLabel : en, scope);
     await until(() => click(ui, action('formMenu')), 'form menu opens');
-    await until(() => click(ui, action('appearance')), 'open conditional appearance for the form');
+    await until(() => typeof finishRedo === 'function', 'committed Redo reply');
+    assert.equal(await dom(ui, () => document.querySelector('[data-edit-action=appearance]')?.disabled), true);
+    finishRedo();
+    await until(() => click(ui, action('appearance')), 'same open menu enables conditional appearance after Redo');
     assert.ok(await appearanceButton('Add rule', 'Добавить правило'));
     assert.ok(await setValue(ui, 'dialog .form-edit-settings select', 'background', 'change'));
     assert.ok(await appearanceButton('Add', 'Добавить', '.form-edit-settings'));
