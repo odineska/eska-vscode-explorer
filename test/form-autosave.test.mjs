@@ -54,7 +54,7 @@ async function harness(t, options = {}) {
     if (method === 'metadata/formEditSchema') {
       if (applied) await options.beforeRefresh?.();
       if (applied && options.failRefresh) throw Error('backend unavailable after commit');
-      return { ...draft, schemaVersion: 1, form: 'form-id', snapshot: sha(input), path: wire('Form.xml'),
+      return { ...draft, ...options.catalog?.(args), schemaVersion: 1, form: 'form-id', snapshot: sha(input), path: wire('Form.xml'),
         elementKinds: [], definitionKinds: [], propertyCaptions: {}, choiceCaptions: {}, writable: true };
     }
     if (method === 'metadata/formEditHistory') return { undo: cursor > 0, redo: cursor < history.length };
@@ -113,6 +113,24 @@ async function harness(t, options = {}) {
     property: { key: { name, namespace: 'http://v8.1c.ru/8.3/xcf/logform' }, qualifiers: [], value: { Text: value } } }] });
   return { editor, context, change, send, documents, responses, path, calls, saved, get recovery() { return recovery; }, get applied() { return applied; } };
 }
+
+test('catalog reuse requires the backend to confirm the precise retained hash', async t => {
+  const first = { choices: ['a'] }, next = { choices: ['b'] };
+  const hashA = 'a'.repeat(64), hashB = 'b'.repeat(64), calls = [];
+  const replies = [{ typeOptions: first, typeOptionsHash: hashA }, { typeOptionsHash: hashA },
+    { typeOptions: next, typeOptionsHash: hashB }, { typeOptions: first }, { typeOptions: next }];
+  const h = await harness(t, { catalog: args => { calls.push(args.ifTypeOptionsHash); return replies.shift(); } });
+  let n = 0;
+  for (const options of [first, next, first, next]) {
+    const xml = initial + ' '.repeat(++n);
+    await writeFile(h.path, xml);
+    h.context.snapshot.dependencies[0].snapshot = sha(xml);
+    await h.editor.synchronize();
+    assert.equal(h.editor.schema.typeOptions, options);
+  }
+  assert.deepEqual(calls, [null, hashA, hashA, hashB, null]);
+  h.editor.dispose();
+});
 
 test('form changes are persisted immediately and history survives a delayed preview refresh', async t => {
   const h = await harness(t);

@@ -691,6 +691,7 @@ export class FormPreviewService implements vscode.Disposable {
       const showSchema = frame.role === "main" || this.connection.state.kind === "ready" && this.connection.state.formLayoutEdit;
       const schema = showSchema ? view.editor?.schema : undefined;
       const updateSchema = showSchema && frame === initializeNavigation || frame.editSchema !== schema;
+      const reuseTypeOptions = frame !== initializeNavigation && schema?.typeOptions !== undefined && schema.typeOptions === frame.editSchema?.typeOptions;
       frame.editSchema = schema;
       void frame.panel.webview.postMessage({ type: "state", sequence: ++view.sequence, title: frame.panel.title,
       previewTheme: view.inspectorState?.ui.previewTheme ?? "vscode", role: frame.role, phase: view.phase, notice: view.notice, locale: this.locale(), culture: Intl.DateTimeFormat().resolvedOptions().locale, os: process.platform, strings: this.strings(), detached: view.frames.has("preview"), handlerNavigation: view.client?.limits.handlerNavigation === true, handlerAuthoring: view.client?.limits.handlerAuthoring === true, referenceData: view.client?.limits.referenceData === true,
@@ -699,7 +700,8 @@ export class FormPreviewService implements vscode.Disposable {
       restore: { path: view.path, application: view.application ?? view.snapshot?.application ?? undefined, role: frame.role },
       draftStatus: view.editor?.status ?? null,
       propertySearch: view.client?.limits.propertySearch === true,
-      ...(updateSchema ? { editSchema: schema ?? null } : {}),
+      ...(updateSchema ? reuseTypeOptions ? { editSchema: { ...schema, typeOptions: undefined }, reuseTypeOptions: true }
+        : { editSchema: schema ?? null } : {}),
       authoring: !!view.editor?.schema?.writable && this.canEdit(view),
       formAttributeRename: this.connection.state.kind === "ready" && this.connection.state.formAttributeRename === true,
       formLayoutEdit: this.connection.state.kind === "ready" && this.connection.state.formLayoutEdit === true,

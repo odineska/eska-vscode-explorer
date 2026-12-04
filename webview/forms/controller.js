@@ -320,7 +320,8 @@ export function controller(api, listen = true) {
       const model = newModel ? prepare(value.model) : undefined;
       if (model) setModel(model);
       if (value.editSchema !== undefined || value.palette !== undefined) setSchema(previous => ({
-        editSchema: value.editSchema === undefined ? previous.editSchema : value.editSchema,
+        editSchema: value.editSchema === undefined ? previous.editSchema
+          : value.reuseTypeOptions === true && value.editSchema ? { ...value.editSchema, typeOptions: previous.editSchema?.typeOptions } : value.editSchema,
         palette: value.palette === undefined ? previous.palette : value.palette,
       }));
       let reveal = '';

@@ -15,7 +15,7 @@ type AssignedTarget = { kind: "element"; id: number } | { kind: "attribute" | "c
 type Context = { tree: MetadataTree; entry: TreeEntry; path: string; snapshot: FormSnapshot; origin: string };
 type Request = { form: string; snapshot: string; operations: RecordValue[] };
 type Step = { operations: RecordValue[]; merge?: string };
-type Base = { context: Context; form: string; snapshot: string; schema: RecordValue; styleItemsRevision: number };
+type Base = { context: Context; form: string; snapshot: string; schema: RecordValue; styleItemsRevision: number; typeOptionsHash?: string | undefined };
 type Plan = { prepared: RecordValue; inputs: string[]; text: string; schema: RecordValue; targets: (AssignedTarget | undefined)[] };
 type Recovery = { snapshot: string; steps: Step[] };
 
@@ -225,7 +225,9 @@ export class FormEditor {
     const cached = this.base && this.catalogCurrent(this.base, context) ? this.base.schema : undefined;
     const styleItemsRevision = this.styleItemsRevision;
     const application = context.snapshot.application;
-    const schemaParams = { form, includeTypes: true };
+    const previous = this.base?.context.tree === context.tree && this.base.context.entry.project === context.entry.project
+      ? this.base : undefined;
+    const schemaParams = { form, includeTypes: true, ifTypeOptionsHash: previous?.typeOptionsHash ?? null };
     const requestSchema = () => context.tree.request(context.entry.project, "metadata/formEditSchema", schemaParams);
     const [value, history] = await Promise.all([
       cached ? requestSchema() : context.tree.request(context.entry.project, "metadata/formEditSchema", {
@@ -244,10 +246,16 @@ export class FormEditor {
       throw new ExplorerError("protocolInvalid");
     const source = await existingSource(context.entry.project.info.sourcePath, value.path);
     if (sourceKey(context.path) !== sourceKey(source)) throw new ExplorerError("protocolInvalid");
-    const { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions, conditionalAppearance, dynamicListAppearance, typeOptions, additionalColumns, writable } = value;
+    const { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions, conditionalAppearance, dynamicListAppearance, additionalColumns, writable, typeOptionsHash } = value;
+    let typeOptions = value.typeOptions;
+    if (typeOptionsHash !== undefined) {
+      if (!hash(typeOptionsHash)) throw new ExplorerError("protocolInvalid");
+      if (typeOptions === undefined && previous?.typeOptionsHash === typeOptionsHash) typeOptions = previous.schema.typeOptions;
+      if (!isRecord(typeOptions)) throw new ExplorerError("protocolInvalid");
+    }
     const schema = { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions,
       conditionalAppearance, dynamicListAppearance, typeOptions, additionalColumns, writable, styleItems: cached ? cached.styleItems : value.styleItems };
-    const base = { context, form, snapshot, schema, styleItemsRevision };
+    const base = { context, form, snapshot, schema, styleItemsRevision, typeOptionsHash };
     await this.checkBase(base);
     this.base = base;
     this.conflict = undefined;
