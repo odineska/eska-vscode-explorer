@@ -77,6 +77,22 @@ exports.run = async function () {
     await until(async () => await git('branch', '--show-current') === 'remote-source', 'remote checkout');
     assert.equal(await git('rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/remote-source');
     await expectBranch('remote-source'); checks.push('remote-tracking-checkout');
+    // Git executes post-checkout after changing HEAD. The command must still report failure.
+    const hooks = path.join(fixture.root, '.git', 'trial-hooks');
+    await fs.mkdir(hooks);
+    await fs.writeFile(path.join(hooks, 'post-checkout'), "#!/bin/sh\necho 'post-checkout fixture failed' >&2\nexit 23\n", { mode: 0o700 });
+    await git('config', 'core.hooksPath', '.git/trial-hooks');
+    try {
+      await open(); await pick('local-source');
+      await expectBranch('local-source');
+      assert.equal(await git('branch', '--show-current'), 'local-source');
+      const failed = ru ? 'Git сообщил об ошибке после смены HEAD' : 'Git reported an error after changing HEAD';
+      await until(() => ui.workbench("document.body.innerText.includes(" + JSON.stringify(failed) + ") && document.body.innerText.includes('HEAD — local-source')"), 'checkout failure and actual destination');
+    } finally {
+      await git('config', '--unset', 'core.hooksPath');
+    }
+    await open(); await pick('remote-source'); await expectBranch('remote-source');
+    checks.push('post-checkout-error-keeps-actual-destination');
     const document = await vscode.workspace.openTextDocument(vscode.Uri.file(fixture.module));
     await vscode.window.showTextDocument(document);
     const beforeEdit = document.getText();

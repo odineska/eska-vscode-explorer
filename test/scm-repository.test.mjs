@@ -320,7 +320,7 @@ test('selecting a local ref runs the public literal switch with an empty shelf r
 
 test('checkout domain failures retain localized explanations and refresh the previous state', async () => {
   for (const [code, message] of [['command', 'scmBranchCheckoutFailed'], ['branch-missing', 'scmBranchMissing'],
-    ['target-checked-out', 'scmBranchOccupied'], ['dirty', 'scmBranchPending'], ['source-changed', 'scmBranchChanged'], ['switch-needs-review', 'scmBranchReview']]) {
+    ['target-checked-out', 'scmBranchOccupied'], ['dirty', 'scmBranchPending'], ['source-changed', 'scmBranchChanged'], ['switch-needs-review', 'scmBranchReview'], ['command-after-switch', 'scmBranchCommandAfterSwitch HEAD — main.']]) {
     const { EskaRepository, calls } = load(false, '', args => args[2] === 'switch'
       ? { schema_version: 1, status: 'error', error: { code } } : snapshot('a'));
     const repo = new EskaRepository(resolve('repo'), '/eska-vcs', key => key, true, true, true, false, false, true);

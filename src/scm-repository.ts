@@ -40,6 +40,7 @@ const switchErrorMessages: Readonly<Record<string, MessageKey | undefined>> = {
   "branch-invalid": "scmBranchInvalid", "branch-missing": "scmBranchMissing",
   "target-checked-out": "scmBranchOccupied", command: "scmBranchCheckoutFailed", locked: "scmBranchLocked",
   "in-progress": "scmBranchOperation", dirty: "scmBranchPending", "source-changed": "scmBranchChanged",
+  "command-after-switch": "scmBranchCommandAfterSwitch",
   "switch-needs-review": "scmBranchReview", "unsupported-index": "scmBranchIndex",
 };
 const lineStageErrors: Readonly<Record<string, MessageKey | undefined>> = {
@@ -269,19 +270,31 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     if (this.writing || this.isDisposed) throw new Error(this.text("scmChanged"));
     validate?.();
     this.writing = true;
+    let observedHead: string | undefined;
     let outcome: BranchSwitchResult = { saved: false, restored: false };
     const task = async (): Promise<void> => {
       try {
         // Let the checkout finish even if the view closes.
         outcome = await run();
       } finally {
-        try { if (!this.isDisposed) await this.refreshStatus(); }
+        try {
+          if (!this.isDisposed) {
+            await this.refreshStatus();
+            observedHead = this.state.HEAD?.name ?? this.state.HEAD?.commit;
+          }
+        }
         catch { /* The resident monitor can refresh independently of the completed transaction. */ }
         this.writing = false; this.mutation = undefined;
       }
     };
     this.mutation = task();
-    await this.mutation;
+    try { await this.mutation; }
+    catch (error) {
+      if (observedHead && error instanceof Error && error.cause instanceof ScmBridgeError && error.cause.code === "command-after-switch") {
+        throw new Error(`${error.message} HEAD — ${observedHead}.`, { cause: error.cause });
+      }
+      throw error;
+    }
     return outcome;
   }
   private get untrackedMode(): string {
