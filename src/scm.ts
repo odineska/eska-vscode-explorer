@@ -756,7 +756,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         || !vscode.workspace.isTrusted || repository.state.mergeChanges.length) throw changed();
       this.validateRows([row], true);
     };
-    if (!await repository.unstageModified(row.change.uri, expected, validate)) throw changed();
+    if (!await repository.unstageModified(row.change.uri, expected, validate)) throw new Error(this.text("scmUnstageUnsupported"));
   }
 
   private async execute(action: ScmAction, value?: unknown, selected?: unknown): Promise<void> {
@@ -784,7 +784,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
           : action === "unstage" ? item.startsWith("unstage") : action === "discard" ? item.startsWith("discard") : action === "diff" ? item.startsWith("open") : false);
         if (!groupAction || !available.includes(groupAction)) throw new Error(this.text("scmChanged"));
         await repository.status();
-        const rows = this.reconcileRows(this.groupRows(root, entry.group, groupAction), groupAction.startsWith("discard"));
+        const rows = this.reconcileRows(this.groupRows(root, entry.group, groupAction), groupAction.startsWith("discard"), groupAction === "unstageAll" && repository.scmProvider === "eska");
         const expected = rows.map(row => changeIdentity(row.change, row.parent.group)).sort();
         const validate = () => {
           this.validRepository(root);
@@ -838,15 +838,22 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     for (const row of rows) { const repository = row.parent.parent.repository, list = repositories.get(repository) ?? []; list.push(row); repositories.set(repository, list); }
     const mutation = isFileMutation(action);
     for (const [repository, selected] of repositories) {
-      let refreshed = false;
-      const single = selected.length === 1 ? selected[0] : undefined;
-      if (action === "unstage" && !statusFresh && repository.scmProvider === "eska" && repository.unstageModified
-        && single?.parent.group === "index" && single.change.status === Status.IndexModified && single.change.indexEntry
-        && !repository.state.mergeChanges.length && !await hasDirtySource([single.change.uri.fsPath], vscode.workspace.textDocuments)) {
-        if (await repository.unstageModified(single.change.uri, single.change.indexEntry, () => this.validateRows(selected, true))) continue;
-        refreshed = true;
+      if (action === "unstage" && repository.scmProvider === "eska"
+        && selected.some(row => row.parent.group === "index" && row.change.status === Status.IndexModified)) {
+        const row = selected[0]!;
+        if (selected.length !== 1) throw new Error(this.text("scmUnstageSingle"));
+        const expected = ordinaryStagedVersion(row);
+        if (!expected || !repository.unstageModified) throw new Error(this.text("scmUnstageUpdate"));
+        const validate = async () => {
+          validateGroup?.();
+          if (!vscode.workspace.isTrusted || repository.state.mergeChanges.length
+            || await hasDirtySource([row.change.uri.fsPath], vscode.workspace.textDocuments)) throw new Error(this.text("scmChanged"));
+          this.validateRows(selected, true);
+        };
+        if (!await repository.unstageModified(row.change.uri, expected, validate)) throw new Error(this.text("scmUnstageUnsupported"));
+        continue;
       }
-      if (mutation && !statusFresh && !refreshed) await repository.status();
+      if (mutation && !statusFresh) await repository.status();
       const entries = mutation && !statusFresh ? this.reconcileRows(selected, action === "discard" || action === "ignore", action === "unstage" && repository.scmProvider === "eska") : selected;
       const project = this.projects.find(candidate => this.owns(repository, candidate.root));
       await executeFileAction(action, {
