@@ -23,6 +23,7 @@ export interface GitRepository {
   status(): Promise<void>;
   add(paths: string[]): Promise<void>;
   revert(paths: string[]): Promise<void>;
+  prepareIndexDiff?(uris: readonly vscode.Uri[]): void;
   unstageModified?(uri: vscode.Uri, expected: IndexEntryVersion, validate: () => void | Promise<void>): Promise<boolean>;
   clean(paths: string[]): Promise<void>;
 }
@@ -40,7 +41,7 @@ export type ScmMode = "eska" | "vscode" | "both";
 export interface ScmProject { root: string; projectExecutable: string; mode: ScmMode }
 interface ScmCheckout { root: string; executable: string; mutationsAvailable: boolean; branchesAvailable: boolean;
   lineStagingAvailable: boolean; branchActionsAvailable: boolean; safeSwitchAvailable: boolean; historyAvailable: boolean;
-  historyMessageAvailable: boolean; supported: boolean; projects: ScmProject[] }
+  indexBlobsAvailable: boolean; historyMessageAvailable: boolean; supported: boolean; projects: ScmProject[] }
 type Text = (key: MessageKey, ...values: string[]) => string;
 const branchPickerMessages: Readonly<Record<string, MessageKey | undefined>> = {
   create: "scmBranchCreate", createFrom: "scmBranchCreateFrom", checkoutDetached: "scmBranchCheckoutDetached", checkout: "scmBranchPickRef",
@@ -413,7 +414,7 @@ export class GitRepositories implements vscode.Disposable {
         mutationsAvailable: target?.mutationsAvailable ?? false, branchesAvailable: target?.branchesAvailable ?? false,
         lineStagingAvailable: target?.lineStagingAvailable ?? false, branchActionsAvailable: target?.branchActionsAvailable ?? false,
         safeSwitchAvailable: target?.safeSwitchAvailable ?? false, historyAvailable: target?.historyAvailable ?? false,
-        historyMessageAvailable: target?.historyMessageAvailable ?? false, supported: target !== undefined, projects: [project] });
+        indexBlobsAvailable: target?.indexBlobsAvailable ?? false, historyMessageAvailable: target?.historyMessageAvailable ?? false, supported: target !== undefined, projects: [project] });
     }
     return roots;
   }
@@ -474,6 +475,7 @@ export class GitRepositories implements vscode.Disposable {
         }
       }
       repository.historyAvailable = target.historyAvailable;
+      repository.indexBlobsAvailable = target.indexBlobsAvailable;
       repository.historyMessageAvailable = target.historyMessageAvailable;
       if (native?.kind) repository.kind = native.kind;
       desired.add(key);

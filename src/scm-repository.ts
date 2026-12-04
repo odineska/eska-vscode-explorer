@@ -1,3 +1,4 @@
+import { ScmIndexBlobs } from "./scm-index-blobs.js";
 import * as vscode from "vscode";
 import { realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -62,7 +63,7 @@ export async function scmBridge(executable: string, root: string, operation: str
 /** Discover the Git root through a read-only backend capability probe. */
 export async function discoverScmRoot(projectRoot: string, projectExecutable: string, signal?: AbortSignal): Promise<{
   root: string; executable: string; mutationsAvailable: boolean; branchesAvailable: boolean; lineStagingAvailable: boolean; branchActionsAvailable: boolean;
-  safeSwitchAvailable: boolean; historyAvailable: boolean; historyMessageAvailable: boolean;
+  safeSwitchAvailable: boolean; historyAvailable: boolean; historyMessageAvailable: boolean; indexBlobsAvailable: boolean;
 } | undefined> {
   try {
     const executable = await findTool("eska-vcs", "eska-vcs", dirname(projectExecutable));
@@ -82,7 +83,7 @@ export async function discoverScmRoot(projectRoot: string, projectExecutable: st
     return { root, executable, mutationsAvailable: data.mutations_available === true,
       branchesAvailable: data.branches_available === true, lineStagingAvailable: data.line_staging_available === true,
       branchActionsAvailable: data.branch_actions_available === true, safeSwitchAvailable: data.safe_switch_available === true,
-      historyAvailable: data.history_available === true, historyMessageAvailable: data.history_message_available === true };
+      historyAvailable: data.history_available === true, indexBlobsAvailable: data.index_blobs_available === true, historyMessageAvailable: data.history_message_available === true };
   } catch { return; }
 }
 
@@ -101,11 +102,21 @@ function sameSnapshot(left: ScmMonitorSnapshot, right: ScmMonitorSnapshot): bool
     && sameChanges(left.mergeChanges, right.mergeChanges) && sameChanges(left.untrackedChanges, right.untrackedChanges);
 }
 
+function decodeBlob(data: Record<string, unknown>, error: string): Buffer {
+  const encoded = data.content === null ? "" : data.content;
+  if (typeof encoded !== "string" || encoded.length > 44_739_244 || encoded.length % 4 !== 0) throw new Error(error);
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.length > 33_554_432 || bytes.toString("base64") !== encoded) throw new Error(error);
+  return bytes;
+}
+
 export class EskaRepository implements GitRepository, vscode.Disposable {
   readonly scmProvider = "eska";
   kind?: NonNullable<GitRepository["kind"]>;
   historyAvailable = false;
   historyMessageAvailable = false;
+  indexBlobsAvailable = false;
+  private indexDiff: ScmIndexBlobs | undefined;
   readonly rootUri: vscode.Uri;
   readonly inputBox: { value: string };
   private draft = "";
@@ -289,6 +300,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   }
   invalidateContent(): void {
     if (this.abort.signal.aborted) return;
+    this.indexDiff?.invalidate();
     this.readingBlobs.clear(); this.blobs.clear(); this.cachedBytes = 0;
     this.stamp = Math.max(Date.now(), this.stamp + 1); this.changed.fire();
   }
@@ -371,6 +383,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     return applied;
   }
   private invalidateIndex(paths: readonly string[]): void {
+    this.indexDiff?.invalidate();
     for (const path of paths) {
       const key = `index:${path}`;
       this.readingBlobs.delete(key);
@@ -465,9 +478,28 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     const revision = revisionForRef(ref);
     return uri.with({ scheme: SCM_SCHEME, query: JSON.stringify({ root: this.rootUri.fsPath, revision }), fragment: "" });
   }
+  prepareIndexDiff(uris: readonly vscode.Uri[]): void {
+    if (!this.cacheBlobs || this.isDisposed || !this.indexBlobsAvailable || uris.length < 16 || uris.length > 1024) return;
+    const paths = new Set(uris.map(uri => this.path(uri)));
+    if (this.indexDiff?.paths.size === paths.size && [...paths].every(path => this.indexDiff!.paths.has(path))) return;
+    this.indexDiff?.dispose();
+    this.indexDiff = new ScmIndexBlobs(paths, this.rootUri.fsPath,
+      (batch, signal) => scmBridge(this.executable, this.rootUri.fsPath, "scm-index-blobs", [], signal, batch),
+      async (path, signal) => decodeBlob(await scmBridge(this.executable, this.rootUri.fsPath, "scm-blob",
+        ["--revision", "index", "--", path], signal), this.text("scmFailed")));
+  }
   readBlob(uri: vscode.Uri, revision: Revision): Promise<Uint8Array> {
-    const path = this.path(uri), key = `${revision}:${path}`;
+    const path = this.path(uri);
     if (revision === "empty") return Promise.resolve(new Uint8Array());
+    if (revision === "index" && this.indexDiff?.paths.has(path)) return this.indexDiff.read(path);
+    if (revision === "head" && this.indexDiff?.paths.has(path)) {
+      return this.indexDiff.readHead(path,
+        (commit, identity) => this.readSnapshot(path, commit, `${identity}:${commit}:${path}`),
+        async () => decodeBlob(await this.request("scm-blob", ["--revision", "head", "--", path]), this.text("scmFailed")));
+    }
+    return this.readSnapshot(path, revision, `${revision}:${path}`);
+  }
+  private readSnapshot(path: string, revision: string, key: string): Promise<Uint8Array> {
     const cached = this.blobs.get(key);
     if (cached) return Promise.resolve(cached);
     const reading = this.readingBlobs.get(key);
@@ -475,13 +507,10 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     const request: Promise<Uint8Array> = this.request("scm-blob", ["--revision", revision, "--", path]).then(data => {
       if (this.isDisposed) throw new Error(this.text("scmChanged"));
       // A status update or an index write can invalidate this read before its reply arrives.
-      if (this.readingBlobs.get(key) !== request) return this.readBlob(uri, revision);
-      const encoded = data.content === null ? "" : data.content;
-      if (typeof encoded !== "string" || encoded.length > 44_739_244 || encoded.length % 4 !== 0) throw new Error(this.text("scmFailed"));
-      const bytes = Buffer.from(encoded, "base64");
-      if (bytes.length > 33_554_432 || bytes.toString("base64") !== encoded) throw new Error(this.text("scmFailed"));
+      if (this.readingBlobs.get(key) !== request) return this.readSnapshot(path, revision, key);
+      const bytes = decodeBlob(data, this.text("scmFailed"));
       this.readingBlobs.delete(key);
-      if (this.cacheBlobs) {
+      if (this.cacheBlobs && bytes.length <= 33_554_432) {
         // Eviction applies only to completed reads. Parallel stat/readFile calls still share pending work.
         if (this.blobs.size >= 64 || this.cachedBytes + bytes.length > 33_554_432) {
           this.blobs.clear(); this.cachedBytes = 0;
@@ -496,6 +525,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   }
   dispose(): void {
     this.setBranchStatus(false);
+    this.indexDiff?.dispose(); this.indexDiff = undefined;
     this.abort.abort(); this.readingBlobs.clear(); this.blobs.clear(); this.closed.fire(); this.closed.dispose();
     this.changed.dispose(); this.indexed.dispose(); this.inputChanged.dispose();
   }

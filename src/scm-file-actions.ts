@@ -203,6 +203,7 @@ async function ignore(context: ScmFileActionsContext): Promise<void> {
 
 /** Open a group in one changes editor, including one-sided additions and deletions. */
 export function openGroupChanges(entries: readonly ScmFileEntry[], api: GitApi, repository: GitRepository, title: string): Thenable<void> {
+  repository.prepareIndexDiff?.(entries.filter(entry => entry.group === "index" && entry.change.status === Status.IndexModified).map(entry => entry.change.uri));
   const resources = entries.map(entry => {
     const { uri, status } = entry.change;
     if (status === Status.Deleted || status === Status.IndexDeleted) {
