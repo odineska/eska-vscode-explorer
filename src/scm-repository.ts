@@ -92,7 +92,7 @@ function sameSnapshot(left: ScmMonitorSnapshot, right: ScmMonitorSnapshot): bool
   const sameChanges = (a: readonly GitChange[], b: readonly GitChange[]): boolean =>
     a.length === b.length && a.every((item, i) => {
       const other = b[i]!;
-      return item.indexEntry?.id === other.indexEntry?.id && item.indexEntry?.mode === other.indexEntry?.mode
+      return item.indexEntry?.id === other.indexEntry?.id && item.indexEntry?.headRef === other.indexEntry?.headRef && item.indexEntry?.mode === other.indexEntry?.mode
         && item.status === other.status && item.uri.fsPath === other.uri.fsPath
         && item.originalUri.fsPath === other.originalUri.fsPath && item.renameUri?.fsPath === other.renameUri?.fsPath;
     });
@@ -341,18 +341,18 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     this.mutation = task();
     await this.mutation;
   }
-  async unstageModified(uri: vscode.Uri, expected: IndexEntryVersion, validate: () => void): Promise<boolean> {
+  async unstageModified(uri: vscode.Uri, expected: IndexEntryVersion, validate: () => void | Promise<void>): Promise<boolean> {
     if (!this.mutationsAvailable) throw new Error(this.text("scmFailed"));
     const path = this.path(uri);
     if (this.pending) await this.pending;
     if (this.writing) throw new Error(this.text("scmChanged"));
-    validate();
     let applied = false;
     this.writing = true;
     const write = async (): Promise<void> => {
       try {
+        await validate();
         try {
-          const result = await this.request("scm-unstage-modified", ["--head", expected.head, "--blob", expected.id,
+          const result = await this.request("scm-unstage-modified", ["--head", expected.head, ...(expected.headRef ? ["--head-ref", expected.headRef] : []), "--blob", expected.id,
             "--mode", String(expected.mode), "--", path]);
           if (typeof result.applied !== "boolean") throw new Error(this.text("scmFailed"));
           applied = result.applied;

@@ -45,6 +45,10 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
     try { branch = nativePath({ value: repository.branch, encoding: repository.branch_encoding as "utf-8" | "percent" }); }
     catch (error) { if (!(error instanceof ExplorerError && error.code === "unsupportedPath")) throw error; }
   }
+  const headRef = value.index_head_ref;
+  if (headRef !== undefined && (typeof headRef !== "string" || headRef.includes("\0")
+    || !(repository.head === "detached" ? headRef === "HEAD" : repository.head === "attached" && headRef.startsWith("refs/")
+      && (headRef.startsWith("refs/heads/") ? headRef.slice("refs/heads/".length) : headRef) === branch))) return invalid();
   const commit = repository.commit === null ? undefined : repository.commit as string;
   if ((repository.head === "unborn") !== (commit === undefined)) return invalid();
   const pathOf = (value: Record<string, unknown>, field: string, encodingField: string): string | undefined => {
@@ -64,7 +68,7 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
         || entry.change_index < 0 || entry.change_index >= value.changes.length || versions.has(entry.change_index)
         || typeof entry.id !== "string" || entry.id.length !== commit.length || !/^[0-9a-f]+$/.test(entry.id)
         || entry.mode !== 0o100644 && entry.mode !== 0o100755) return invalid();
-      versions.set(entry.change_index, { head: commit, id: entry.id, mode: entry.mode });
+      versions.set(entry.change_index, { head: commit, ...(typeof headRef === "string" && { headRef }), id: entry.id, mode: entry.mode });
     }
   }
   for (const [position, change] of value.changes.entries()) {

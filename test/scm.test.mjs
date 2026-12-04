@@ -320,6 +320,72 @@ test('foreign files, forged contexts, stale revisions and removed rows cannot mu
   assert.equal(h.warnings.length, 0);
 });
 
+test('only an unchanged ordinary staged row can survive a view revision for Unstage', async t => {
+  const repo = repository(root, []);
+  repo.scmProvider = 'eska';
+  const version = { head: 'a'.repeat(40), headRef: 'refs/heads/main', id: 'b'.repeat(40), mode: 0o100644 };
+  const original = { ...change(file, Status.IndexModified), indexEntry: version };
+  repo.state.indexChanges = [original];
+  const writes = [];
+  let supported = true;
+  repo.unstageModified = async (uri, expected, validate) => {
+    await validate();
+    writes.push([uri.fsPath, expected]);
+    return supported;
+  };
+  const h = setup([repo]); t.after(() => h.provider.dispose());
+  await h.ready();
+  const [row] = h.rows(), old = { eskaScmRevision: h.snapshot().revision };
+  h.provider.invalidate();
+  await h.command('unstage', row, old);
+  assert.deepEqual(writes, [[original.uri.fsPath, version]]);
+  assert.deepEqual(h.errors, []);
+  for (const extra of [
+    { eskaScmSelection: [row.key, 'another'] }, { eskaScmSelectionRanges: [{ start: 0, end: 0 }] },
+    { eskaScmUnstageToken: 'invalid' }, { webview: 'another.view' },
+  ]) await h.command('unstage', row, { ...old, ...extra });
+  h.vscode.workspace.textDocuments = [{ uri: original.uri, isDirty: true }];
+  await h.command('unstage', row, old);
+  h.vscode.workspace.textDocuments = [];
+  assert.equal(writes.length, 1);
+  assert.equal(h.errors.length, 5);
+  supported = false;
+  await h.command('unstage', row, old);
+  assert.equal(writes.length, 2);
+  assert.equal(h.errors.length, 6);
+  assert.deepEqual(repo.calls, []); // Unsupported under lock must never fall back to a path-only write.
+});
+
+test('old Unstage tokens expire on blob, mode, HEAD, path, rename and removal, including a row that returns', async t => {
+  const repo = repository(root, []);
+  repo.scmProvider = 'eska';
+  let guardedCalls = 0;
+  repo.unstageModified = async () => { guardedCalls++; return false; };
+  const version = { head: 'a'.repeat(40), headRef: 'refs/heads/main', id: 'b'.repeat(40), mode: 0o100644 };
+  const original = { ...change(file, Status.IndexModified), indexEntry: version };
+  repo.state.indexChanges = [original];
+  const h = setup([repo]); t.after(() => h.provider.dispose()); await h.ready();
+  for (const edit of [
+    { indexEntry: { ...version, id: 'c'.repeat(40) } }, { indexEntry: { ...version, head: 'd'.repeat(40) } },
+    { indexEntry: { ...version, headRef: 'refs/heads/other' } }, { indexEntry: { ...version, mode: 0o100755 } }, change('other.bsl', Status.IndexModified),
+    { status: Status.IndexRenamed, renameUri: uri(join(source, 'moved.bsl')) }, undefined,
+  ]) {
+    const [row] = h.rows(), old = { eskaScmRevision: h.snapshot().revision };
+    repo.state.indexChanges = edit ? [{ ...original, ...edit }] : [];
+    h.provider.invalidate();
+    const before = h.errors.length;
+    await h.command('unstage', row, old);
+    assert.equal(h.errors.length, before + 1);
+    repo.state.indexChanges = [original];
+    h.provider.invalidate();
+    await h.command('unstage', row, old);
+    assert.equal(h.errors.length, before + 2);
+    assert.notEqual(h.rows()[0].context.eskaScmUnstageToken, row.context.eskaScmUnstageToken);
+    assert.equal(guardedCalls, 0);
+  }
+  assert.deepEqual(repo.calls, []);
+});
+
 test('commit selects the exact repository, shares the native draft and only acknowledges each attempt once', async t => {
   const second = resolve('another commit repository'), first = repository(), other = repository(second, []);
   first.inputBox.value = 'existing first draft';

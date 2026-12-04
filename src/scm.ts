@@ -25,7 +25,7 @@ import type { MetadataTree, ProjectTree } from "./tree.js";
 
 interface RepositoryEntry { kind: "repository"; key: string; repository: GitRepository; groups: GroupEntry[]; branch: string | undefined }
 interface GroupEntry { kind: "group"; key: string; parent: RepositoryEntry; group: ChangeGroup; entries: ChangeEntry[] }
-export interface ChangeEntry { kind: "change"; key: string; parent: GroupEntry; change: GitChange; label: string; fromMonitor: boolean }
+export interface ChangeEntry { kind: "change"; key: string; parent: GroupEntry; change: GitChange; label: string; fromMonitor: boolean; unstageToken?: string }
 type Entry = RepositoryEntry | GroupEntry | ChangeEntry;
 interface ProjectContext { tree: MetadataTree; project: ProjectTree; root: string; source: string }
 interface SaveScope extends ProjectCommandTarget { tree?: MetadataTree; name: string }
@@ -44,6 +44,13 @@ function rowsByGroup(rows: readonly ChangeEntry[]): Map<GroupEntry, ChangeEntry[
     else groups.set(row.parent, [row]);
   }
   return groups;
+}
+
+function ordinaryStagedVersion(row: ChangeEntry) {
+  const { change, parent } = row;
+  return parent.group === "index" && parent.parent.repository.scmProvider === "eska"
+    && change.indexEntry?.headRef !== undefined && change.status === Status.IndexModified && !change.renameUri && change.uri.scheme === "file"
+    && change.originalUri.toString() === change.uri.toString() ? change.indexEntry : undefined;
 }
 
 /** Present project changes from the SCM provider selected for each repository. */
@@ -213,8 +220,18 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
           const identity = changeIdentity(change, group);
           if (seen.has(identity)) continue;
           seen.add(identity);
-          parent.entries.push({ kind: "change", key: `${root.key}:${identity}`, parent, change,
-            label: basename(change.uri.fsPath), fromMonitor: monitorRows?.has(change) ?? false });
+          const row: ChangeEntry = { kind: "change", key: `${root.key}:${identity}`, parent, change,
+            label: basename(change.uri.fsPath), fromMonitor: monitorRows?.has(change) ?? false };
+          const after = ordinaryStagedVersion(row);
+          const previous = after && this.entries.get(row.key);
+          if (previous?.kind === "change" && previous.unstageToken && previous.parent.parent.repository === repository
+            && previous.change.uri.toString() === change.uri.toString()) {
+            const before = previous.change.indexEntry;
+            if (before && after && before.head === after.head && before.headRef === after.headRef && before.mode === after.mode && before.id === after.id) {
+              row.unstageToken = previous.unstageToken;
+            }
+          }
+          parent.entries.push(row);
         }
         if (parent.entries.length) root.groups.push(parent);
       }
@@ -341,11 +358,12 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       eskaScmCompare: options.worktree && (group.group === "index" || group.group === "working") };
     return rows.map(row => {
       const { uri, originalUri } = row.change, status = gitStatus(row.change.status);
+      if (ordinaryStagedVersion(row)) row.unstageToken ??= randomBytes(16).toString("hex");
       return { key: row.key, label: row.label, description: relativeFile(root, uri.fsPath) ?? "",
         title: [row.label, originalUri.fsPath !== uri.fsPath ? originalUri.fsPath : undefined,
           uri.fsPath, status && this.text(status.message)].filter(Boolean).join("\n"),
         statusLetter: status?.badge, color: status ? `var(--vscode-gitDecoration-${status.color})` : undefined,
-        actions, context: { ...context, eskaScmKey: row.key } };
+        actions, context: { ...context, eskaScmKey: row.key, ...(row.unstageToken && { eskaScmUnstageToken: row.unstageToken }) } };
     });
   }
 
@@ -615,7 +633,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       if (value.type === "action" && typeof value.action === "string") {
         const action = value.action;
         if (isFileAction(action) || isGroupAction(action) || action === "openChange" || action === "refresh") {
-          await this.execute(action, { eskaScmKey: value.key, eskaScmRevision: value.revision,
+          await this.execute(action, { eskaScmKey: value.key, eskaScmRevision: value.revision, eskaScmUnstageToken: value.unstageToken,
             eskaScmSelection: value.selection, eskaScmSelectionRanges: value.selectionRanges });
         }
         return;
@@ -717,8 +735,36 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     } finally { this.pendingActions.delete(pending); }
   }
 
+  /** A click can outlive the view revision. Only the guarded single-file write may recover it. */
+  private async unstagePreviousRow(value: Record<string, unknown>, selected: unknown): Promise<void> {
+    const changed = () => new Error(this.text("scmChanged"));
+    const key = value.eskaScmKey, revision = value.eskaScmRevision, token = value.eskaScmUnstageToken;
+    if (typeof key !== "string" || typeof token !== "string" || selected !== undefined || value.kind !== undefined
+      || (value.webview !== undefined && value.webview !== prefix) || typeof revision !== "number"
+      || !Number.isSafeInteger(revision) || revision < 0 || revision >= this.revision) throw changed();
+    const keys = value.eskaScmSelection, ranges = value.eskaScmSelectionRanges;
+    if (keys !== undefined && (!Array.isArray(keys) || keys.length > 1 || keys.length === 1 && keys[0] !== key)
+      || ranges !== undefined && (!Array.isArray(ranges) || ranges.length)) throw changed();
+    if (!vscode.workspace.isTrusted) throw new Error(this.text("scmUntrusted"));
+    await this.getChildren();
+    const row = this.entries.get(key);
+    if (!this.roots || row?.kind !== "change" || row.unstageToken !== token) throw changed();
+    const expected = ordinaryStagedVersion(row), repository = this.validRepository(row.parent.parent);
+    if (!expected || !repository.unstageModified) throw changed();
+    const validate = async () => {
+      if (await hasDirtySource([row.change.uri.fsPath], vscode.workspace.textDocuments)
+        || !vscode.workspace.isTrusted || repository.state.mergeChanges.length) throw changed();
+      this.validateRows([row], true);
+    };
+    if (!await repository.unstageModified(row.change.uri, expected, validate)) throw changed();
+  }
+
   private async execute(action: ScmAction, value?: unknown, selected?: unknown): Promise<void> {
     await this.runAction(async () => {
+      if (action === "unstage" && isRecord(value) && value.kind === undefined && value.eskaScmRevision !== this.revision) {
+        await this.unstagePreviousRow(value, selected);
+        return;
+      }
       const entry = this.resolve(value);
       const root = entry.kind === "repository" ? entry : entry.kind === "group" ? entry.parent : entry.parent.parent;
       const repository = this.validRepository(root);
@@ -835,7 +881,8 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         const selectedIdentity = changeIdentity(row.change, parent.group);
         const change = matches.get(selectedIdentity);
         if (!change || checkIndexEntry && row.change.indexEntry && (row.change.indexEntry.id !== change.indexEntry?.id
-          || row.change.indexEntry.mode !== change.indexEntry?.mode || row.change.indexEntry.head !== change.indexEntry?.head)) {
+          || row.change.indexEntry.mode !== change.indexEntry?.mode || row.change.indexEntry.head !== change.indexEntry?.head
+          || row.change.indexEntry.headRef !== change.indexEntry?.headRef)) {
           throw new Error(this.text("scmChanged"));
         }
         const identity = changeIdentity(change, parent.group);

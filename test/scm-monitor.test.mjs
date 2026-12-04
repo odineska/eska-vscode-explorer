@@ -49,7 +49,12 @@ test('only a regular modified staged row carries its verified blob, mode and HEA
   const { parseScmSnapshot } = load(), value = snapshot();
   value.changes = [{path: 'file', path_encoding: 'utf-8', index: 'modified', worktree: 'modified'}];
   value.index_entries = [{change_index: 0, id: 'b'.repeat(40), mode: 0o100755}];
+  assert.equal(parseScmSnapshot(value, root).indexChanges[0].indexEntry.headRef, undefined);
+  value.index_head_ref = 'refs/heads/other';
+  assert.throws(() => parseScmSnapshot(value, root));
+  value.index_head_ref = 'refs/heads/main';
   const parsed = parseScmSnapshot(value, root);
+  assert.equal(parsed.indexChanges[0].indexEntry.headRef, 'refs/heads/main');
   assert.equal(parsed.indexChanges[0].indexEntry.id, 'b'.repeat(40));
   assert.equal(parsed.indexChanges[0].indexEntry.mode, 0o100755);
   assert.equal(parsed.indexChanges[0].indexEntry.head, value.repository.commit);
