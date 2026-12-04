@@ -4,8 +4,10 @@ import { ApplyReview } from "./apply-review.js";
 import { ExplorerError, isRecord } from "./protocol.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry, NodeId } from "./tree.js";
-import { objectPlan, objectSchema, type ObjectOperation, type ObjectPlan, type ObjectRequest, type ObjectSchema, type InitialField } from "./metadata-object-protocol.js";
+import { objectPlan, objectSchema, type ObjectOperation, type ObjectPlan, type ObjectFile, type ObjectRequest, type ObjectSchema, type InitialField } from "./metadata-object-protocol.js";
 import { objectReview, verifyObjectSources } from "./metadata-object-review.js";
+
+export interface CommittedObject { node: NodeId; files: ObjectFile[] }
 
 type Language = "ru-RU" | "en-US";
 type Prompt = { language: Language; token: vscode.CancellationToken; check(): void };
@@ -25,7 +27,7 @@ export class MetadataObjects implements vscode.Disposable {
   dispose(): void { this.disposed = true; this.stale(); }
 
   async run(tree: MetadataTree, entry: TreeEntry, operation: ObjectOperation, current: () => MetadataTree | undefined,
-    language: Language): Promise<NodeId | undefined> {
+    language: Language): Promise<CommittedObject | undefined> {
     if (this.active) { void this.api.window.showInformationMessage(message(language, "creationBusy")); return; }
     if (!this.api.workspace.isTrusted || entry.node.id.kind === "module" || entry.node.id.kind === "standardAttribute"
       || entry.node.id.kind === "collection" && entry.node.id.collection.kind === "standardAttributes") return;
@@ -111,8 +113,9 @@ export class MetadataObjects implements vscode.Disposable {
         ? message(language, "objectModuleCreated") : message(language, operation === "delete" ? "objectDeleted" : "creationCreated",
           request.operation === "delete" ? this.label(entry, language) : request.name));
       if (operation === "delete" || !plan.objectId) return;
-      return request.operation === "create-module" ? { kind: "module", owner: plan.objectId, role: request.role }
+      const node: NodeId = request.operation === "create-module" ? { kind: "module", owner: plan.objectId, role: request.role }
         : { kind: "object", objectId: plan.objectId };
+      return { node, files: plan.files };
     } catch (error) {
       if (error instanceof ExplorerError && ["cancelled", "obsolete"].includes(error.code)) return;
       if (!this.disposed) void this.api.window.showErrorMessage(message(language, this.failure(error, committing)));

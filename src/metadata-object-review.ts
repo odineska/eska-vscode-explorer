@@ -2,9 +2,11 @@ import type * as vscode from "vscode";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { ExplorerError, type WirePath } from "./protocol.js";
+import { ExplorerError, isRecord, isWirePath, type WirePath } from "./protocol.js";
 import { hasDirtySource, existingSource, nativePath, resolveSourcePath } from "./source.js";
 import { message } from "./messages.js";
+import type { CommittedObject } from "./metadata-objects.js";
+import { nodeKey, type MetadataTree, type TreeEntry } from "./tree.js";
 import type { ObjectPlan } from "./metadata-object-protocol.js";
 
 /** Review remains bounded in memory even when a copied object owns large binary templates. */
@@ -27,14 +29,37 @@ export async function verifyObjectSources(api: typeof vscode, root: WirePath, pl
   for (const file of plan.files) {
     if (!file.before) continue;
     const path = await existingSource(root, file.path);
-    const metadata = await stat(path); current();
-    if (metadata.size !== file.before.bytes) throw new ExplorerError("sourceChanged");
-    const digest = createHash("sha256");
-    for await (const chunk of createReadStream(path)) { current(); digest.update(chunk); }
-    if (digest.digest("hex") !== file.before.snapshot) throw new ExplorerError("sourceChanged");
+    await verifySnapshot(path, file.before, current);
   }
   // Hashing yields to the editor; a buffer or read-only setting may have changed meanwhile.
   await checkBuffers();
+}
+
+async function verifySnapshot(path: string, expected: { bytes: number; snapshot: string }, current: () => void): Promise<void> {
+  const metadata = await stat(path); current();
+  if (metadata.size !== expected.bytes) throw new ExplorerError("sourceChanged");
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(path)) { current(); digest.update(chunk); }
+  if (digest.digest("hex") !== expected.snapshot) throw new ExplorerError("sourceChanged");
+}
+
+/** An opaque tree ID may be reused after an external replacement at the same name. */
+export async function verifyCommittedSource(tree: MetadataTree, entry: TreeEntry, receipt: CommittedObject, current: () => void): Promise<void> {
+  const id = receipt.node;
+  if (nodeKey(entry.node.id) !== nodeKey(id)) throw new ExplorerError("protocolInvalid");
+  // The owner supplies the source map for virtual form modules too.
+  const sourceNode = id.kind === "module" ? { kind: "object", objectId: id.owner } : id;
+  const result = await tree.request(entry.project, "metadata/source", { node: sourceNode });
+  current();
+  if (!Array.isArray(result.sources)) throw new ExplorerError("protocolInvalid");
+  const sources = result.sources.filter(source => isRecord(source) && isRecord(source.role)
+    && (id.kind === "module" ? source.role.kind === "module" && source.role.role === id.role : source.role.kind === "descriptor"));
+  if (sources.length !== 1 || !isWirePath(sources[0].path)) throw new ExplorerError("sourceMissing");
+  const root = entry.project.info.sourcePath, path = sources[0].path;
+  const expected = receipt.files.find(file => resolveSourcePath(root, file.path) === resolveSourcePath(root, path))?.after;
+  if (!expected) throw new ExplorerError("sourceMissing");
+  await verifySnapshot(await existingSource(root, path), expected, current);
+  current();
 }
 
 /** Use existing review tabs and translations; UUID allocations stay inspectable before acceptance. */

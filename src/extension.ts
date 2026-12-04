@@ -1,4 +1,5 @@
-import { MetadataObjects } from "./metadata-objects.js";
+import { verifyCommittedSource } from "./metadata-object-review.js";
+import { MetadataObjects, type CommittedObject } from "./metadata-objects.js";
 import type { ObjectOperation } from "./metadata-object-protocol.js";
 import { MetadataCreation } from "./metadata-creation.js";
 import { configuredReadOnly, configuredReadOnlyResource } from "./editor-policy.js";
@@ -729,7 +730,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   }
 
   /** Native lazy reads can temporarily hide either a root or one of its descendants. */
-  private async revealInView(tree: MetadataTree, entry: Element, options: { select: boolean; focus: boolean; expand?: boolean }): Promise<void> {
+  private async revealInView(tree: MetadataTree, entry: Element, options: { select: boolean; focus: boolean; expand?: boolean }, check?: () => void,
+    beforeSelect?: () => Promise<void>): Promise<void> {
     if (options.select && "node" in entry) {
       const ancestors: TreeEntry[] = [];
       for (let parent = tree.parent(entry); parent; parent = tree.parent(parent)) ancestors.unshift(parent);
@@ -737,13 +739,15 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       for (const parent of ancestors) {
         this.expanded.set(parent.key, true);
         await this.getChildren(parent);
-        await this.revealInView(tree, parent, { expand: true, select: false, focus: false });
+        await this.revealInView(tree, parent, { expand: true, select: false, focus: false }, check);
       }
     }
     const retryUntil = performance.now() + 5000;
     for (;;) {
       if (this.tree !== tree || this.disposed) throw new ExplorerError("obsolete");
       try {
+        if (options.select && beforeSelect) await beforeSelect();
+        check?.();
         await this.view.reveal(entry, options);
         return;
       } catch (error) {
@@ -1107,21 +1111,58 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       entry = await tree.root(project);
     }
     if (!("node" in entry) || entry.node.id.kind === "module" || !tree.projects.includes(entry.project)) return;
-    const node = await this.metadataObjects.run(tree, entry, operation, () => this.tree, this.treeLanguage);
-    if (!node || this.tree !== tree || this.disposed) return;
+    const project = entry.project;
+    const identity = () => JSON.stringify([project.info.projectId, project.info.root.objectId,
+      project.info.scope, project.info.rootPath, project.info.sourcePath]);
+    const originalIdentity = identity();
+    const receipt = await this.metadataObjects.run(tree, entry, operation, () => this.tree, this.treeLanguage);
+    if (!receipt || this.disposed) return;
+    const current = () => {
+      if (this.tree !== tree || this.disposed || !tree.projects.includes(project) || !projectEnabled(project.info)
+        || project.info.requiresReopen || identity() !== originalIdentity) throw new ExplorerError("obsolete");
+    };
     try {
-      const created = await revealNode(tree, entry.project, node);
-      const owner = node.kind === "module" ? entry.project.nodes.get(nodeKey({ kind: "object", objectId: node.owner })) : undefined;
-      const target: TreeEntry | FormSource = owner && isForm(owner) ? { owner, target: "form-module" }
-        : owner && directModuleRole(owner) ? owner : created;
-      if (this.tree !== tree || this.disposed) return;
-      await this.expandRootForReveal(tree, entry.project);
-      await this.revealInView(tree, target, { select: true, focus: true });
+      const target = await this.selectCommittedObject(tree, project, receipt, current);
+      current();
       if ("owner" in target) await this.open(target.owner, target.target);
-      else if (node.kind === "module") await this.open(target);
-      else if (isForm(created)) await this.openForm(created); else await this.showProperties(created);
+      else if (receipt.node.kind === "module") await this.open(target);
+      else if (isForm(target)) await this.openForm(target); else await this.showProperties(target);
     } catch (error) {
       this.output.warn(JSON.stringify({ event: "object_reveal_failed", code: error instanceof ExplorerError ? error.code : "requestFailed" }));
+      if (!this.disposed) void vscode.window.showWarningMessage(this.text("objectRevealFailed"));
+    }
+  }
+
+  /** Only navigation can be retried after the backend acknowledged the mutation. */
+  private async selectCommittedObject(tree: MetadataTree, project: ProjectTree, receipt: CommittedObject,
+    current: () => void): Promise<TreeEntry | FormSource> {
+    const node = receipt.node;
+    for (let attempt = 0; ; attempt++) {
+      current();
+      await tree.synchronizeInputs();
+      current();
+      const { generation, eventSequence } = project.info;
+      const check = () => {
+        current();
+        if (generation !== project.info.generation || eventSequence !== project.info.eventSequence)
+          throw new ExplorerError("sourceChanged");
+      };
+      try {
+        const created = await revealNode(tree, project, node);
+        check();
+        const owner = node.kind === "module" ? project.nodes.get(nodeKey({ kind: "object", objectId: node.owner })) : undefined;
+        const target: TreeEntry | FormSource = owner && isForm(owner) ? { owner, target: "form-module" }
+          : owner && directModuleRole(owner) ? owner : created;
+        await this.expandRootForReveal(tree, project);
+        await this.revealInView(tree, target, { select: true, focus: true }, check,
+          () => verifyCommittedSource(tree, created, receipt, check));
+        check();
+        return target;
+      } catch (error) {
+        current();
+        if (attempt >= 2 || !(error instanceof ExplorerError) || error.code !== "sourceChanged"
+          || (generation === project.info.generation && eventSequence === project.info.eventSequence)) throw error;
+      }
     }
   }
 
