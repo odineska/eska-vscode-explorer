@@ -125,7 +125,8 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   private deferred: ScmMonitorSnapshot | undefined;
   private writing = false;
   private mutation: Promise<void> | undefined;
-  private readonly blobs = new Map<string, Promise<Uint8Array>>();
+  private readonly readingBlobs = new Map<string, Promise<Uint8Array>>();
+  private readonly blobs = new Map<string, Uint8Array>();
   private cachedBytes = 0;
   private stamp = Date.now();
   get contentVersion(): number { return this.stamp; }
@@ -288,7 +289,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   }
   invalidateContent(): void {
     if (this.abort.signal.aborted) return;
-    this.blobs.clear(); this.cachedBytes = 0;
+    this.readingBlobs.clear(); this.blobs.clear(); this.cachedBytes = 0;
     this.stamp = Math.max(Date.now(), this.stamp + 1); this.changed.fire();
   }
   status(): Promise<void> {
@@ -370,7 +371,12 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     return applied;
   }
   private invalidateIndex(paths: readonly string[]): void {
-    for (const path of paths) this.blobs.delete(`index:${path}`);
+    for (const path of paths) {
+      const key = `index:${path}`;
+      this.readingBlobs.delete(key);
+      this.cachedBytes -= this.blobs.get(key)?.length ?? 0;
+      this.blobs.delete(key);
+    }
     this.stamp = Math.max(Date.now(), this.stamp + 1);
     this.indexed.fire(paths.map(path => join(this.rootUri.fsPath, path)));
   }
@@ -462,31 +468,35 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   readBlob(uri: vscode.Uri, revision: Revision): Promise<Uint8Array> {
     const path = this.path(uri), key = `${revision}:${path}`;
     if (revision === "empty") return Promise.resolve(new Uint8Array());
-    const existing = this.blobs.get(key);
-    if (existing) return existing;
-    if (this.blobs.size >= 64) { this.blobs.clear(); this.cachedBytes = 0; }
-    const request = this.request("scm-blob", ["--revision", revision, "--", path]).then(data => {
-      if (data.content === null) return new Uint8Array();
-      if (typeof data.content !== "string" || data.content.length > 44_739_244 || data.content.length % 4 !== 0) throw new Error(this.text("scmFailed"));
-      // Native decoding plus canonical re-encoding is linear and has no regexp backtracking stack.
-      const bytes = Buffer.from(data.content, "base64");
-      if (bytes.length > 33_554_432 || bytes.toString("base64") !== data.content) throw new Error(this.text("scmFailed"));
-      if (this.cacheBlobs && this.blobs.get(key) === request) {
-        this.cachedBytes += bytes.length;
-        if (this.cachedBytes > 33_554_432) {
-          this.blobs.clear(); this.cachedBytes = bytes.length; this.blobs.set(key, request);
+    const cached = this.blobs.get(key);
+    if (cached) return Promise.resolve(cached);
+    const reading = this.readingBlobs.get(key);
+    if (reading) return reading;
+    const request: Promise<Uint8Array> = this.request("scm-blob", ["--revision", revision, "--", path]).then(data => {
+      if (this.isDisposed) throw new Error(this.text("scmChanged"));
+      // A status update or an index write can invalidate this read before its reply arrives.
+      if (this.readingBlobs.get(key) !== request) return this.readBlob(uri, revision);
+      const encoded = data.content === null ? "" : data.content;
+      if (typeof encoded !== "string" || encoded.length > 44_739_244 || encoded.length % 4 !== 0) throw new Error(this.text("scmFailed"));
+      const bytes = Buffer.from(encoded, "base64");
+      if (bytes.length > 33_554_432 || bytes.toString("base64") !== encoded) throw new Error(this.text("scmFailed"));
+      this.readingBlobs.delete(key);
+      if (this.cacheBlobs) {
+        // Eviction applies only to completed reads. Parallel stat/readFile calls still share pending work.
+        if (this.blobs.size >= 64 || this.cachedBytes + bytes.length > 33_554_432) {
+          this.blobs.clear(); this.cachedBytes = 0;
         }
+        this.cachedBytes += bytes.length; this.blobs.set(key, bytes);
       }
       return bytes;
     });
-    this.blobs.set(key, request);
-    const remove = (): void => { if (this.blobs.get(key) === request) this.blobs.delete(key); };
-    void request.then(() => { if (!this.cacheBlobs) remove(); }, remove);
+    this.readingBlobs.set(key, request);
+    void request.catch(() => { if (this.readingBlobs.get(key) === request) this.readingBlobs.delete(key); });
     return request;
   }
   dispose(): void {
     this.setBranchStatus(false);
-    this.abort.abort(); this.blobs.clear(); this.closed.fire(); this.closed.dispose();
+    this.abort.abort(); this.readingBlobs.clear(); this.blobs.clear(); this.closed.fire(); this.closed.dispose();
     this.changed.dispose(); this.indexed.dispose(); this.inputChanged.dispose();
   }
 }

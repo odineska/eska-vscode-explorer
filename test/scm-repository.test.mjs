@@ -387,6 +387,46 @@ test('cacheless readers coalesce concurrent blobs but release completed values',
   provider.dispose(); repo.dispose();
 });
 
+test('a multi-diff coalesces concurrent stat and read above the completed cache limit', async () => {
+  const waiting = [];
+  const { EskaRepository, EskaScmFileSystemProvider, vscode } = load(false, '', args =>
+    new Promise(done => waiting.push({ path: args.at(-1), done })));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const provider = new EskaScmFileSystemProvider(() => repo);
+  const uris = Array.from({ length: 128 }, (_, i) => repo.toGitUri(vscode.Uri.file(resolve(root, 'file-' + i)), ''));
+  try {
+    const stats = uris.map(uri => provider.stat(uri)), reads = uris.map(uri => provider.readFile(uri));
+    await new Promise(done => setImmediate(done));
+    const count = waiting.length;
+    for (const job of waiting) job.done({ content: Buffer.from(job.path).toString('base64') });
+    const [sizes, contents] = await Promise.all([Promise.all(stats), Promise.all(reads)]);
+    for (const [i, bytes] of contents.entries()) {
+      assert.equal(Buffer.from(bytes).toString(), 'file-' + i);
+      assert.equal(sizes[i].size, bytes.length);
+    }
+    assert.equal(count, uris.length);
+  } finally { provider.dispose(); repo.dispose(); }
+});
+
+test('an invalidated index read completing late returns the newer bytes', async () => {
+  const responses = [];
+  const { EskaRepository, vscode, calls } = load(false, '', () => new Promise(done => responses.push(done)));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const uri = vscode.Uri.file(resolve(root, 'selected'));
+  try {
+    const first = repo.readBlob(uri, 'index');
+    repo.invalidateContent();
+    const later = repo.readBlob(uri, 'index');
+    await until(() => responses.length === 2);
+    responses[1]({ content: Buffer.from('fresh').toString('base64') });
+    assert.equal(Buffer.from(await later).toString(), 'fresh');
+    responses[0]({ content: Buffer.from('old').toString('base64') });
+    assert.equal(Buffer.from(await first).toString(), 'fresh');
+    assert.equal(Buffer.from(await repo.readBlob(uri, 'index')).toString(), 'fresh');
+    assert.equal(calls.length, 2);
+  } finally { repo.dispose(); }
+});
+
 test('blob reads retry against the restored owner when a mode transition disposes the monitored owner', async () => {
   let started;
   const ready = new Promise(resolve => { started = resolve; });
