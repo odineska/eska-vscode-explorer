@@ -39,10 +39,8 @@ const switchErrorMessages: Readonly<Record<string, MessageKey | undefined>> = {
   ...bridgeErrorMessages,
   "branch-invalid": "scmBranchInvalid", "branch-missing": "scmBranchMissing",
   "target-checked-out": "scmBranchOccupied", command: "scmBranchCheckoutFailed", locked: "scmBranchLocked",
-  "in-progress": "scmBranchOperation", detached: "scmBranchShelfOwner", unborn: "scmBranchShelfOwner",
-  "invalid-shelf": "scmBranchShelfBlocked", "shelf-exists": "scmBranchShelfBlocked", "shelf-missing": "scmBranchShelfBlocked",
-  "wrong-branch": "scmBranchShelfBlocked", "moved-branch": "scmBranchShelfBlocked", collision: "scmBranchShelfBlocked",
-  incomplete: "scmBranchShelfBlocked", dirty: "scmBranchShelfBlocked", "unsupported-index": "scmBranchShelfBlocked",
+  "in-progress": "scmBranchOperation", dirty: "scmBranchPending", "source-changed": "scmBranchChanged",
+  "switch-needs-review": "scmBranchReview", "unsupported-index": "scmBranchIndex",
 };
 const lineStageErrors: Readonly<Record<string, MessageKey | undefined>> = {
   stale_status: "scmLineStageChanged", path: "scmLineStageChanged", ignored: "scmLineStageChanged",
@@ -82,7 +80,7 @@ export async function discoverScmRoot(projectRoot: string, projectExecutable: st
     }
     return { root, executable, mutationsAvailable: data.mutations_available === true,
       branchesAvailable: data.branches_available === true, lineStagingAvailable: data.line_staging_available === true,
-      branchActionsAvailable: data.branch_actions_available === true, safeSwitchAvailable: data.safe_switch_available === true,
+      branchActionsAvailable: data.branch_actions_available === true, safeSwitchAvailable: data.clean_switch_available === true,
       historyAvailable: data.history_available === true, indexBlobsAvailable: data.index_blobs_available === true, historyMessageAvailable: data.history_message_available === true };
   } catch { return; }
 }
@@ -274,7 +272,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     let outcome: BranchSwitchResult = { saved: false, restored: false };
     const task = async (): Promise<void> => {
       try {
-        // Let the checkout and its shelf transaction finish even if the view closes.
+        // Let the checkout finish even if the view closes.
         outcome = await run();
       } finally {
         try { if (!this.isDisposed) await this.refreshStatus(); }

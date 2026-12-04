@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import { relative, isAbsolute } from "node:path";
+import { realpathSync } from "node:fs";
+import { relative, isAbsolute, dirname, basename, join } from "node:path";
 import type { MessageKey } from "./messages.js";
 import { discoverScmRoot, EskaRepository, EskaScmFileSystemProvider, SCM_SCHEME, SCM_CHECKOUT, type BranchSwitchResult } from "./scm-repository.js";
 import { ScmMonitors } from "./scm-monitor.js";
@@ -54,6 +55,32 @@ export function containsScmRoot(root: string, path: string): boolean {
   const value = relative(root, path);
   return value === "" || value !== ".." && !value.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) && !isAbsolute(value);
 }
+/** Resolve the nearest existing parent as a dirty editor may refer to a deleted file. */
+function checkoutPath(path: string): string {
+  try { return realpathSync.native(path); }
+  catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(checkoutPath(parent), basename(path));
+  }
+}
+
+function hasUnsavedChanges(root: string): boolean {
+  const uris = vscode.workspace.textDocuments.filter(doc => doc.isDirty).map(doc => doc.uri);
+  for (const group of vscode.window.tabGroups?.all ?? []) {
+    for (const tab of group.tabs) {
+      if (!tab.isDirty) continue;
+      const input = tab.input as { uri?: vscode.Uri; modified?: vscode.Uri } | undefined;
+      const uri = input?.uri ?? input?.modified;
+      if (uri) uris.push(uri);
+    }
+  }
+  const files = uris.filter(uri => uri.scheme === "file" || uri.scheme === "untitled" && isAbsolute(uri.fsPath)).map(uri => uri.fsPath);
+  if (files.length === 0) return false;
+  if (files.some(path => containsScmRoot(root, path))) return true;
+  const canonicalRoot = checkoutPath(root);
+  return files.some(path => containsScmRoot(canonicalRoot, checkoutPath(path)));
+}
+
 /** A stable facade joins optional native Git with repositories owned by ESKA. */
 export class GitRepositories implements vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<GitRepository | undefined>();
@@ -212,17 +239,13 @@ export class GitRepositories implements vscode.Disposable {
         if (!branch || !active() || !branches.includes(branch.name)) return;
         switchBranch = validate => repository.checkout(branch.name, validate);
       }
-      const dirty = () => vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === "file"
-        && containsScmRoot(repository.rootUri.fsPath, document.uri.fsPath));
+      const dirty = () => hasUnsavedChanges(repository.rootUri.fsPath);
       if (dirty()) { void vscode.window.showWarningMessage(this.text("scmBranchDirty")); return; }
-      const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
         title: this.text("scmBranchSwitching"), cancellable: false }, () => switchBranch(() => {
         if (!active()) throw new Error(this.text("scmChanged"));
         if (dirty()) throw new Error(this.text("scmBranchDirty"));
       }));
-      if (!active()) return;
-      const detail = [result.saved ? this.text("scmBranchSaved") : "", result.restored ? this.text("scmBranchRestored") : ""].filter(Boolean).join(" ");
-      if (detail) void vscode.window.showInformationMessage(detail);
     } catch (error) {
       this.log(String(error instanceof Error && error.cause ? error.cause : error));
       if (active()) void vscode.window.showErrorMessage(error instanceof Error ? error.message : this.text("scmFailed"));

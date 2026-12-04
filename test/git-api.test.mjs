@@ -102,7 +102,7 @@ test('provides independent SCM and branch switching in both mode without the nat
   await owner.releaseScm(); owner.dispose();
 });
 
-test('a backend without shelf-aware switch is blocked before offering a checkout', async () => {
+test('a backend without clean-only switch is blocked before offering a checkout', async () => {
   const { owner, calls, commands, settled, notices, picks } = setup({ nativeAvailable: false, safeSwitch: false });
   owner.setScmProjects([{ root: '/repo', projectExecutable: '/project', mode: 'eska' }]);
   await settled();
@@ -238,6 +238,12 @@ test('branch picker is bound to its live ESKA root and rejects stale ownership a
   assert.match(picks[0].options.title, /\/repo/);
   const writes = () => calls.filter(call => call[0] === 'checkout').length;
   vscode.workspace.textDocuments = [{ isDirty: true, uri: Uri.file('/repo/file') }];
+  await checkout('/repo'); assert.equal(writes(), 1);
+  vscode.workspace.textDocuments = [];
+  vscode.window.tabGroups = { all: [{ tabs: [{ isDirty: true, input: { uri: Uri.file('/repo/notebook') } }] }] };
+  await checkout('/repo'); assert.equal(writes(), 1);
+  vscode.window.tabGroups = { all: [] };
+  vscode.workspace.textDocuments = [{ isDirty: true, uri: { scheme: 'untitled', fsPath: '/repo/new-file' } }];
   await checkout('/repo'); assert.equal(writes(), 1);
   vscode.workspace.textDocuments = [];
   setPick(async items => { owner.setScmProjects([{ root: '/repo', projectExecutable: '/project', mode: 'both' }]); await settled(); return items[1]; });

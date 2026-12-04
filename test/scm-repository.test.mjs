@@ -81,12 +81,15 @@ test('workspace aliases discover only their own root and snapshots retain the al
   try {
     const root = join(sandbox, 'repository'), alias = join(sandbox, 'alias'), foreign = join(sandbox, 'foreign');
     await mkdir(root); await mkdir(foreign); await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
-    let reportedRoot = root;
-    const { discoverScmRoot } = load(false, '', () => ({ root: reportedRoot, root_encoding: 'utf-8' }), {
+    let reportedRoot = root, cleanSwitch = false;
+    const { discoverScmRoot } = load(false, '', () => ({ root: reportedRoot, root_encoding: 'utf-8', safe_switch_available: true, clean_switch_available: cleanSwitch }), {
       './tooling/inspect.js': { findTool: async () => '/bin/eska-vcs' },
     });
     const target = await discoverScmRoot(alias, '/bin/eska-project');
     assert.equal(target.root, alias);
+    assert.equal(target.safeSwitchAvailable, false);
+    cleanSwitch = true;
+    assert.equal((await discoverScmRoot(alias, '/bin/eska-project')).safeSwitchAvailable, true);
     reportedRoot = foreign;
     assert.equal(await discoverScmRoot(alias, '/bin/eska-project'), undefined);
     const url = process.env.ESKA_SCM_TEST_OUT_DIR ? pathToFileURL(resolve(process.env.ESKA_SCM_TEST_OUT_DIR, 'scm-monitor.js')) : new URL('../out/scm-monitor.js', import.meta.url), require = createRequire(url), module = { exports: {} };
@@ -292,12 +295,12 @@ test('branch status follows resident HEAD, uses exact root and disposes without 
   repo.dispose(); assert.equal(controls[1].disposed, true); assert.equal(calls.length, 0);
 });
 
-test('selecting a local ref runs the public literal switch with shelves and refreshes once', async () => {
+test('selecting a local ref runs the public literal switch with an empty shelf result and refreshes once', async () => {
   const { EskaRepository, calls } = load(false, '', (args, options) => {
     if (args[2] === 'switch') {
       assert.equal(options.timeout, 0);
       assert.equal(options.signal, undefined);
-      return { schema_version: 1, operation: 'switch', dry_run: false, branch: args.at(-1), saved: {}, restored: null };
+      return { schema_version: 1, operation: 'switch', dry_run: false, branch: args.at(-1), saved: null, restored: null };
     }
     if (args[3] === 'scm-branches') return { branches: [{ name: 'main', name_encoding: 'utf-8' }, { name: 'feature/кириллица', name_encoding: 'utf-8' }, { name: '%FF', name_encoding: 'percent' }] };
     return snapshot('b');
@@ -308,7 +311,7 @@ test('selecting a local ref runs the public literal switch with shelves and refr
   const repo = new EskaRepository(root, '/eska-vcs', key => key, true, true, true, false, true, true);
   assert.deepEqual(Array.from(await repo.branches()), ['main', 'feature/кириллица']);
   const result = await repo.branchAction({ target: { kind: 'local', name: 'feature/кириллица' } });
-  assert.equal(result.saved, true);
+  assert.equal(result.saved, false);
   assert.equal(result.restored, false);
   assert.deepEqual(Array.from(calls[1]), ['--project-dir', root, 'switch', '--format', 'json', '--', 'feature/кириллица']);
   assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1);
@@ -317,7 +320,7 @@ test('selecting a local ref runs the public literal switch with shelves and refr
 
 test('checkout domain failures retain localized explanations and refresh the previous state', async () => {
   for (const [code, message] of [['command', 'scmBranchCheckoutFailed'], ['branch-missing', 'scmBranchMissing'],
-    ['target-checked-out', 'scmBranchOccupied'], ['moved-branch', 'scmBranchShelfBlocked']]) {
+    ['target-checked-out', 'scmBranchOccupied'], ['dirty', 'scmBranchPending'], ['source-changed', 'scmBranchChanged'], ['switch-needs-review', 'scmBranchReview']]) {
     const { EskaRepository, calls } = load(false, '', args => args[2] === 'switch'
       ? { schema_version: 1, status: 'error', error: { code } } : snapshot('a'));
     const repo = new EskaRepository(resolve('repo'), '/eska-vcs', key => key, true, true, true, false, false, true);
