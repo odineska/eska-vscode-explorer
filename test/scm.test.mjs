@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
-import { resolve, relative, join, win32 } from 'node:path';
+import { resolve, relative, join, isAbsolute, sep, win32 } from 'node:path';
 import { sourceKey } from '../out/source.js';
 import { message } from '../out/messages.js';
 import { changeCaption, changeIdentity, insideRepository, matchChanges, monitoredChanges } from '../out/scm-model.js';
@@ -52,6 +52,11 @@ function context(base = root) {
 const viewId = 'eska.explorer.scm';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+function containsPath(parent, candidate) {
+  const remainder = relative(parent, candidate);
+  return !isAbsolute(remainder) && remainder.split(sep)[0] !== '..';
+}
+
 function setup(repositories = [repository()], trees = [context()], manifests = new Map(), commitGenerator) {
   const registered = new Map(), invoked = [], warnings = [], errors = [], snapshots = [], settings = new Map(), progress = [];
   const gitChanged = new EventEmitter(), received = new EventEmitter();
@@ -59,10 +64,10 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
   const git = { canUseNativeToolbar: () => true, async runNativeToolbarCommand(repo, id) {
     invoked.push([id, repo.rootUri.fsPath]);
     if (id.startsWith('gigacode.')) repo.inputBox.value = 'Сгенерировано';
-  }, retryScm() {}, modeFor: root => projects.find(project => project.root === root || project.root.startsWith(root + '/'))?.mode, onDidChange: gitChanged.event, get repositories() { return this.api.repositories; },
+  }, retryScm() {}, modeFor: root => projects.find(project => containsPath(root, project.root))?.mode, onDidChange: gitChanged.event, get repositories() { return this.api.repositories; },
     api: { repositories, getRepository(value) {
       return [...this.repositories].sort((a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length).find(repo =>
-        value.fsPath === repo.rootUri.fsPath || value.fsPath.startsWith(repo.rootUri.fsPath + '/'));
+        containsPath(repo.rootUri.fsPath, value.fsPath));
     }, toGitUri: (value, ref) => ({ ...value, scheme: 'git', ref }) } };
   const visibility = new EventEmitter();
   const view = { visible: true, onDidChangeVisibility: visibility.event, onDidDispose: () => disposable,
