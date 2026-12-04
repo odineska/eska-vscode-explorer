@@ -219,3 +219,20 @@ test('bulk edit requires matching XML targets and compatible enumeration values'
   for (const variant of [{source:'qualifier'},{name:'OtherMode'},{values:['A']}])
     assert.notEqual(formCatalogueKey(base),formCatalogueKey({...base,...variant}));
 });
+
+
+test('only a root invalidation for the open form project rechecks its schema catalog', async () => {
+  const { service, view, tree } = await fixture();
+  const project = view.entry.project;
+  tree.projects = [project];
+  view.activityKey = JSON.stringify([[project.key, true]]);
+  service.views = new Map([[view.key, view]]);
+  const calls = [];
+  view.editor.invalidateCatalogs = () => calls.push('invalidate');
+  service.schedule = target => { assert.equal(target, view); calls.push('refresh'); };
+  service.changed(tree);
+  service.changed(tree, { info: {} });
+  assert.deepEqual(calls, []);
+  service.changed(tree, project);
+  assert.deepEqual(calls, ['invalidate', 'refresh']);
+});

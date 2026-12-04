@@ -15,7 +15,7 @@ type AssignedTarget = { kind: "element"; id: number } | { kind: "attribute" | "c
 type Context = { tree: MetadataTree; entry: TreeEntry; path: string; snapshot: FormSnapshot; origin: string };
 type Request = { form: string; snapshot: string; operations: RecordValue[] };
 type Step = { operations: RecordValue[]; merge?: string };
-type Base = { context: Context; form: string; snapshot: string; schema: RecordValue; styleItemsRevision: number; typeOptionsHash?: string | undefined };
+type Base = { context: Context; form: string; snapshot: string; schema: RecordValue; catalogRevision: number; typeOptionsHash?: string | undefined };
 type Plan = { prepared: RecordValue; inputs: string[]; text: string; schema: RecordValue; targets: (AssignedTarget | undefined)[] };
 type Recovery = { snapshot: string; steps: Step[] };
 
@@ -104,7 +104,7 @@ export class FormEditor {
   private notice = "";
   private lastUnavailable = "";
   private revision = 0;
-  private styleItemsRevision = 0;
+  private catalogRevision = 0;
   private pending = Promise.resolve();
 
   constructor(private readonly current: () => Context | undefined,
@@ -144,10 +144,10 @@ export class FormEditor {
     return next;
   }
 
-  invalidateStyleItems(): void { this.styleItemsRevision++; }
+  invalidateCatalogs(): void { this.catalogRevision++; }
 
   private catalogCurrent(base: Base, context: Context): boolean {
-    return base.styleItemsRevision === this.styleItemsRevision && base.context.tree === context.tree
+    return base.catalogRevision === this.catalogRevision && base.context.tree === context.tree
       && base.context.entry.project === context.entry.project
       && base.context.snapshot.contextFingerprint === context.snapshot.contextFingerprint;
   }
@@ -223,7 +223,7 @@ export class FormEditor {
     this.checkContext(context);
     const form = context.entry.node.id.objectId;
     const cached = this.base && this.catalogCurrent(this.base, context) ? this.base.schema : undefined;
-    const styleItemsRevision = this.styleItemsRevision;
+    const catalogRevision = this.catalogRevision;
     const application = context.snapshot.application;
     const previous = this.base?.context.tree === context.tree && this.base.context.entry.project === context.entry.project
       ? this.base : undefined;
@@ -255,7 +255,7 @@ export class FormEditor {
     }
     const schema = { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions,
       conditionalAppearance, dynamicListAppearance, typeOptions, additionalColumns, writable, styleItems: cached ? cached.styleItems : value.styleItems };
-    const base = { context, form, snapshot, schema, styleItemsRevision, typeOptionsHash };
+    const base = { context, form, snapshot, schema, catalogRevision, typeOptionsHash };
     await this.checkBase(base);
     this.base = base;
     this.conflict = undefined;

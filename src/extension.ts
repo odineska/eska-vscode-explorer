@@ -1455,8 +1455,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     if (state.kind === "ready") {
       this.syncScmProjects();
       const tree = new MetadataTree(this.connection, state.session,
-        (entries) => { this.support.invalidate(); this.decorations.invalidate(); this.scm.invalidate(); this.propertiesTabs.changed(tree, entries);
-          this.protectedSources.refresh(); this.formPreview.changed(tree);
+        (entries, declarations) => { this.support.invalidate(); this.decorations.invalidate(); this.scm.invalidate(); this.propertiesTabs.changed(tree, entries);
+          this.protectedSources.refresh(); this.formPreview.changed(tree, declarations);
           void this.repaint(entries); }, (project, reopen) => this.recover(project, reopen), async () => {
           if (this.tree !== tree) return;
           for (const watcher of this.projectWatchers.values()) await watcher.flush();

@@ -90,7 +90,7 @@ export class MetadataTree {
   private readonly subscription: { dispose(): void };
 
   constructor(readonly connection: Connection, readonly session: WorkspaceSession,
-    private readonly changed: (entries: TreeEntry[] | undefined) => void,
+    private readonly changed: (entries: TreeEntry[] | undefined, declarations?: ProjectTree) => void,
     private readonly recover: (project: ProjectTree, reopen: boolean) => void,
     private readonly drainInputs: () => Promise<void> = async () => {}) {
     this.projects = session.projects.map((info) => ({ info: { ...info },
@@ -353,14 +353,15 @@ export class MetadataTree {
         else roots.add(entry);
       }
     }
-    if (affected === null || affected.has(info.root.objectId)) project.rootDirty = true;
+    const declarationsChanged = affected === null || affected.has(info.root.objectId);
+    if (declarationsChanged) project.rootDirty = true;
     // Refresh the highest affected presentation branches; unrelated projects stay untouched.
     const top = [...roots].filter((entry) => {
       let parent = this.parent(entry);
       while (parent) { if (roots.has(parent)) return false; parent = this.parent(parent); }
       return true;
     });
-    this.changed(project.rootDirty ? undefined : top);
+    this.changed(project.rootDirty ? undefined : top, declarationsChanged ? project : undefined);
     if (gap || info.requiresRefresh || info.requiresReopen) this.recover(project, info.requiresReopen);
   }
 

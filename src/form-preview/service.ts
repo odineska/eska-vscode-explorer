@@ -8,7 +8,7 @@ import { isAbsolute, extname, basename } from "node:path";
 import { ExplorerError, isRecord, projectEnabled, type WirePath } from "../protocol.js";
 import { existingSource, nativePath, resolveSource, isForm, sourceKey } from "../source.js";
 import { relativeFile, revealFile } from "../reveal.js";
-import { type MetadataTree, type TreeEntry, nodeKey } from "../tree.js";
+import { type MetadataTree, type ProjectTree, type TreeEntry, nodeKey } from "../tree.js";
 import type { Connection } from "../connection.js";
 import { querySnapshot } from "../query/text-transfer.js";
 import { inspectorIcons } from "../icons.js";
@@ -631,7 +631,7 @@ export class FormPreviewService implements vscode.Disposable {
     for (const root of roots.values()) {
       this.watchFiles(view, new vscode.RelativePattern(root, "**/*"), uri => {
         const path = sourceKey(uri.fsPath);
-        if (/[\\/](?:StyleItems|Styles)[\\/]/.test(uri.fsPath)) view.editor?.invalidateStyleItems();
+        if (/[\\/](?:StyleItems|Styles)[\\/]/.test(uri.fsPath)) view.editor?.invalidateCatalogs();
         const formChanged = formChanges.get(path);
         if (formChanged) formChanged();
         else if (watched.has(path) || isResourceCandidate(uri.fsPath)) this.schedule(view);
@@ -863,7 +863,7 @@ export class FormPreviewService implements vscode.Disposable {
   }
 
   /** Reconnect only to the replacement tree supplied by the owning Explorer, preserving the visible last model. */
-  changed(tree: MetadataTree | undefined): void {
+  changed(tree: MetadataTree | undefined, declarations?: ProjectTree): void {
     for (const view of this.views.values()) {
       if (!tree || (view.tree === tree && !projectEnabled(view.entry.project.info))) {
         this.clearWatchers(view);
@@ -872,10 +872,14 @@ export class FormPreviewService implements vscode.Disposable {
         view.phase = "disconnected";
         view.notice = this.strings().disconnected!;
         this.publish(view, false);
-      } else if (view.suspended || view.tree !== tree
+        continue;
+      }
+      const catalogsChanged = view.tree === tree && view.entry.project === declarations && view.editor !== undefined;
+      if (catalogsChanged) view.editor?.invalidateCatalogs();
+      // The root declaration notification can arrive after checkout refreshed the form XML.
+      // Ordinary metadata repaints leave the open editor and its input watchers alone.
+      if (catalogsChanged || view.suspended || view.tree !== tree
         || view.activityKey !== JSON.stringify(tree.projects.map(project => [project.key, projectEnabled(project.info)]))) {
-        // Metadata repaint notifications also cover unrelated modules. Known
-        // form inputs have their own watchers; only context changes reopen them.
         view.suspended = false;
         this.schedule(view);
       }

@@ -132,6 +132,27 @@ test('catalog reuse requires the backend to confirm the precise retained hash', 
   h.editor.dispose();
 });
 
+test('a late project catalog notification revalidates the same form XML on B and back on A', async t => {
+  const catalogA = { choices: ['shared'] }, catalogB = { choices: ['shared', 'onlyB'] };
+  const hashA = 'a'.repeat(64), hashB = 'b'.repeat(64), requests = [];
+  let catalog = catalogA;
+  const h = await harness(t, { catalog: args => {
+    requests.push(args.ifTypeOptionsHash);
+    return { typeOptions: catalog, typeOptionsHash: catalog === catalogA ? hashA : hashB };
+  } });
+  for (const next of [catalogB, catalogA]) {
+    await h.editor.synchronize();
+    assert.equal(h.editor.schema.typeOptions, catalog);
+    catalog = next;
+    h.editor.invalidateCatalogs();
+    await h.editor.synchronize();
+    assert.equal(h.editor.schema.typeOptions, next);
+  }
+  assert.deepEqual(requests, [null, hashA, hashB]);
+  assert.equal(await readFile(h.path, 'utf8'), initial);
+  h.editor.dispose();
+});
+
 test('form changes are persisted immediately and history survives a delayed preview refresh', async t => {
   const h = await harness(t);
   await h.change('Title', 'Изменено');
