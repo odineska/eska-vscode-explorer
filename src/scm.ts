@@ -19,7 +19,7 @@ import { saveScmScope, ScmSaveError } from "./scm-save.js";
 import type { ProjectCommandTarget } from "./project-command.js";
 import { message, type MessageKey } from "./messages.js";
 import { isRecord, isWirePath, projectEnabled } from "./protocol.js";
-import { nativePath, resolveSourcePath, sourceKey } from "./source.js";
+import { hasDirtySource, nativePath, resolveSourcePath, sourceKey } from "./source.js";
 import { relativeFile } from "./reveal.js";
 import type { MetadataTree, ProjectTree } from "./tree.js";
 
@@ -792,8 +792,16 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     for (const row of rows) { const repository = row.parent.parent.repository, list = repositories.get(repository) ?? []; list.push(row); repositories.set(repository, list); }
     const mutation = isFileMutation(action);
     for (const [repository, selected] of repositories) {
-      if (mutation && !statusFresh) await repository.status();
-      const entries = mutation && !statusFresh ? this.reconcileRows(selected, action === "discard" || action === "ignore") : selected;
+      let refreshed = false;
+      const single = selected.length === 1 ? selected[0] : undefined;
+      if (action === "unstage" && !statusFresh && repository.scmProvider === "eska" && repository.unstageModified
+        && single?.parent.group === "index" && single.change.status === Status.IndexModified && single.change.indexEntry
+        && !repository.state.mergeChanges.length && !await hasDirtySource([single.change.uri.fsPath], vscode.workspace.textDocuments)) {
+        if (await repository.unstageModified(single.change.uri, single.change.indexEntry, () => this.validateRows(selected, true))) continue;
+        refreshed = true;
+      }
+      if (mutation && !statusFresh && !refreshed) await repository.status();
+      const entries = mutation && !statusFresh ? this.reconcileRows(selected, action === "discard" || action === "ignore", action === "unstage" && repository.scmProvider === "eska") : selected;
       const project = this.projects.find(candidate => this.owns(repository, candidate.root));
       await executeFileAction(action, {
         formDiff: project && { executable:project.projectExecutable, extension:this.context.extensionUri },
@@ -817,7 +825,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   }
 
   /** Refine monitor rows only when native Git explains every endpoint already displayed. */
-  private reconcileRows(selected: ChangeEntry[], destructive: boolean): ChangeEntry[] {
+  private reconcileRows(selected: ChangeEntry[], destructive: boolean, checkIndexEntry = false): ChangeEntry[] {
     const result = new Map<string, ChangeEntry>();
     for (const [parent, rows] of rowsByGroup(selected)) {
       const repository = this.validRepository(parent.parent);
@@ -826,7 +834,10 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       for (const row of rows) {
         const selectedIdentity = changeIdentity(row.change, parent.group);
         const change = matches.get(selectedIdentity);
-        if (!change) throw new Error(this.text("scmChanged"));
+        if (!change || checkIndexEntry && row.change.indexEntry && (row.change.indexEntry.id !== change.indexEntry?.id
+          || row.change.indexEntry.mode !== change.indexEntry?.mode || row.change.indexEntry.head !== change.indexEntry?.head)) {
+          throw new Error(this.text("scmChanged"));
+        }
         const identity = changeIdentity(change, parent.group);
         if (!row.fromMonitor && identity !== selectedIdentity) throw new Error(this.text("scmChanged"));
         result.set(identity, { ...row, change });

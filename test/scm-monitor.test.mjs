@@ -45,6 +45,20 @@ test('frames fragmented UTF-8 and multiple lines with a per-line byte bound', ()
   assert.throws(() => lines.push(Buffer.alloc(25, 65)));
   assert.throws(() => new ScmMonitorLines(() => {}).push(Buffer.from([255, 10])));
 });
+test('only a regular modified staged row carries its verified blob, mode and HEAD', () => {
+  const { parseScmSnapshot } = load(), value = snapshot();
+  value.changes = [{path: 'file', path_encoding: 'utf-8', index: 'modified', worktree: 'modified'}];
+  value.index_entries = [{change_index: 0, id: 'b'.repeat(40), mode: 0o100755}];
+  const parsed = parseScmSnapshot(value, root);
+  assert.equal(parsed.indexChanges[0].indexEntry.id, 'b'.repeat(40));
+  assert.equal(parsed.indexChanges[0].indexEntry.mode, 0o100755);
+  assert.equal(parsed.indexChanges[0].indexEntry.head, value.repository.commit);
+  assert.equal(parsed.workingTreeChanges[0].indexEntry, undefined);
+  value.index_entries[0].mode = 0o120000;
+  assert.throws(() => parseScmSnapshot(value, root));
+  delete value.index_entries;
+  assert.equal(parseScmSnapshot(value, root).indexChanges[0].indexEntry, undefined);
+});
 test('real child streams publish snapshots and remain dormant after death until explicit restart', async () => {
   const children = [], logs = []; let changes = 0, launches = 0;
   const api = load({ './tooling/inspect.js': { findTool: async () => process.execPath }, 'node:child_process': {

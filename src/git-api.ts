@@ -9,7 +9,8 @@ import { GIGACODE_GENERATE } from "./scm-toolbar.js";
 import { runtimeOutput } from "./runtime-tools.js";
 
 // Public subset of vscode.git API v1; never depend on its internal Resource implementation.
-export interface GitChange { readonly uri: vscode.Uri; readonly originalUri: vscode.Uri; readonly renameUri?: vscode.Uri; readonly status: number }
+export interface IndexEntryVersion { readonly head: string; readonly id: string; readonly mode: number }
+export interface GitChange { readonly indexEntry?: IndexEntryVersion; readonly uri: vscode.Uri; readonly originalUri: vscode.Uri; readonly renameUri?: vscode.Uri; readonly status: number }
 export interface GitRepository {
   readonly scmProvider?: "eska";
   readonly lineStagingAvailable?: boolean;
@@ -22,6 +23,7 @@ export interface GitRepository {
   status(): Promise<void>;
   add(paths: string[]): Promise<void>;
   revert(paths: string[]): Promise<void>;
+  unstageModified?(uri: vscode.Uri, expected: IndexEntryVersion, validate: () => void): Promise<boolean>;
   clean(paths: string[]): Promise<void>;
 }
 export interface GitApi {

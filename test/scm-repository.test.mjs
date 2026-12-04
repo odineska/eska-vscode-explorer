@@ -174,6 +174,29 @@ test('later batch failure reports localized partial completion and refreshes onc
   assert.equal(writes, 2); assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1); assert.equal(repo.state.HEAD.commit, 'b'.repeat(40));
   repo.dispose();
 });
+test('confirmed unstage invalidates only the selected index URI before full status completes', async () => {
+  let release, indexed = 'before';
+  const { EskaRepository, EskaScmFileSystemProvider, vscode, calls } = load(false, '', async args => {
+    if (args[3] === 'scm-unstage-modified') { indexed = 'after'; return { applied: true }; }
+    if (args[3] === 'scm-status') return new Promise(resolve => { release = resolve; });
+    return { content: Buffer.from(indexed).toString('base64') };
+  });
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const provider = new EskaScmFileSystemProvider(() => repo);
+  const uri = vscode.Uri.file(resolve(root, 'selected')), other = vscode.Uri.file(resolve(root, 'neighbor'));
+  const target = repo.toGitUri(uri, '~'), neighbor = repo.toGitUri(other, '~'), head = repo.toGitUri(uri, 'HEAD');
+  for (const file of [target, neighbor, head]) await provider.readFile(file);
+  const events = []; provider.onDidChangeFile(list => events.push(...list.map(e => e.uri)));
+  const pending = repo.unstageModified(uri, { head:'a'.repeat(40), id:'b'.repeat(40), mode:0o100644 }, () => {});
+  await until(() => release);
+  assert.equal(events.length, 1); assert.equal(events[0], target);
+  assert.equal(Buffer.from(await provider.readFile(target)).toString(), 'after');
+  assert.equal(Buffer.from(await provider.readFile(neighbor)).toString(), 'before');
+  assert.equal(Buffer.from(await provider.readFile(head)).toString(), 'before');
+  release(snapshot('a')); assert.equal(await pending, true);
+  assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1);
+  repo.dispose(); provider.dispose();
+});
 test('matching resident and explicit status publish once and refresh same-status index bytes', async () => {
   const reads = [];
   let content = 'before';

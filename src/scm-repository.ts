@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Status } from "./git-status.js";
 import { SCM_EMPTY } from "./scm-actions.js";
-import type { GitChange, GitRepository } from "./git-api.js";
+import type { GitChange, GitRepository, IndexEntryVersion } from "./git-api.js";
 import { parseCommitMessage, parseHistoryPage, type HistoryPage } from "./scm-history-page.js";
 import { parseScmSnapshot, type ScmMonitorSnapshot } from "./scm-monitor.js";
 import { isRecord, MAX_RESPONSE } from "./protocol.js";
@@ -92,7 +92,8 @@ function sameSnapshot(left: ScmMonitorSnapshot, right: ScmMonitorSnapshot): bool
   const sameChanges = (a: readonly GitChange[], b: readonly GitChange[]): boolean =>
     a.length === b.length && a.every((item, i) => {
       const other = b[i]!;
-      return item.status === other.status && item.uri.fsPath === other.uri.fsPath
+      return item.indexEntry?.id === other.indexEntry?.id && item.indexEntry?.mode === other.indexEntry?.mode
+        && item.status === other.status && item.uri.fsPath === other.uri.fsPath
         && item.originalUri.fsPath === other.originalUri.fsPath && item.renameUri?.fsPath === other.renameUri?.fsPath;
     });
   return left.head === right.head && left.commit === right.commit && left.branch === right.branch
@@ -110,6 +111,8 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   private draft = "";
   private readonly inputChanged = new vscode.EventEmitter<string>();
   readonly onDidChangeInput = this.inputChanged.event;
+  private readonly indexed = new vscode.EventEmitter<readonly string[]>();
+  readonly onDidChangeIndex = this.indexed.event;
   private readonly changed = new vscode.EventEmitter<void>();
   private readonly abort = new AbortController();
   get isDisposed(): boolean { return this.abort.signal.aborted; }
@@ -338,6 +341,38 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     this.mutation = task();
     await this.mutation;
   }
+  async unstageModified(uri: vscode.Uri, expected: IndexEntryVersion, validate: () => void): Promise<boolean> {
+    if (!this.mutationsAvailable) throw new Error(this.text("scmFailed"));
+    const path = this.path(uri);
+    if (this.pending) await this.pending;
+    if (this.writing) throw new Error(this.text("scmChanged"));
+    validate();
+    let applied = false;
+    this.writing = true;
+    const write = async (): Promise<void> => {
+      try {
+        try {
+          const result = await this.request("scm-unstage-modified", ["--head", expected.head, "--blob", expected.id,
+            "--mode", String(expected.mode), "--", path]);
+          if (typeof result.applied !== "boolean") throw new Error(this.text("scmFailed"));
+          applied = result.applied;
+          if (applied) this.invalidateIndex([path]);
+        } catch (cause) {
+          try { await this.refreshStatus(); } catch { /* Preserve the stale selection or lock error. */ }
+          throw cause;
+        }
+        await this.refreshStatus();
+      } finally { this.writing = false; this.mutation = undefined; }
+    };
+    this.mutation = write();
+    await this.mutation;
+    return applied;
+  }
+  private invalidateIndex(paths: readonly string[]): void {
+    for (const path of paths) this.blobs.delete(`index:${path}`);
+    this.stamp = Math.max(Date.now(), this.stamp + 1);
+    this.indexed.fire(paths.map(path => join(this.rootUri.fsPath, path)));
+  }
   private path(uri: vscode.Uri): string {
     const path = uri.scheme === "file" ? relativeFile(this.rootUri.fsPath, uri.fsPath) : undefined;
     if (!path || path.includes("\0")) throw new Error(this.text("scmChanged"));
@@ -360,6 +395,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
           for (const batch of batches) {
             await this.request("scm-files", [action, "--paths-stdin"], batch);
             completed++;
+            if (action === "unstage") this.invalidateIndex(batch);
           }
         } catch (cause) {
           // A later batch may fail after earlier writes. Refresh once and preserve the failure.
@@ -411,7 +447,8 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
       if (this.abort.signal.aborted) throw new Error(this.text("scmChanged"));
       return data;
     } catch (cause) {
-      const messages = operation === "scm-stage-lines" ? lineStageErrors : bridgeErrorMessages;
+      const messages = operation === "scm-stage-lines" ? lineStageErrors : operation === "scm-unstage-modified"
+        ? { stale_status: "scmChanged" as const, index_locked: "scmLineStageLocked" as const } : bridgeErrorMessages;
       const key = cause instanceof ScmBridgeError && Object.hasOwn(messages, cause.code) ? messages[cause.code] : undefined;
       throw new Error(this.text(key ?? "scmFailed"), { cause });
     }
@@ -449,7 +486,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   dispose(): void {
     this.setBranchStatus(false);
     this.abort.abort(); this.blobs.clear(); this.closed.fire(); this.closed.dispose();
-    this.changed.dispose(); this.inputChanged.dispose();
+    this.changed.dispose(); this.indexed.dispose(); this.inputChanged.dispose();
   }
 }
 
@@ -489,12 +526,19 @@ export class EskaScmFileSystemProvider implements vscode.FileSystemProvider {
         const changed = repository.state.onDidChange(() => {
           this.changes.fire([...uris.values()].map(uri => ({ type: vscode.FileChangeType.Changed, uri })));
         });
+        const indexed = repository.onDidChangeIndex(paths => {
+          const events = paths.flatMap(path => {
+            const uri = uris.get(`index:${path}`);
+            return uri ? [{ type: vscode.FileChangeType.Changed, uri }] : [];
+          });
+          if (events.length) this.changes.fire(events);
+        });
         const closed = repository.onDidDispose(() => {
-          this.repositories.delete(repository); changed.dispose();
+          this.repositories.delete(repository); changed.dispose(); indexed.dispose();
           // Ownership can change while the saved URI still names a real Git blob.
           this.changes.fire([...uris.values()].map(uri => ({ type: vscode.FileChangeType.Changed, uri })));
         });
-        watched = { uris, subscription: { dispose() { closed.dispose(); changed.dispose(); } } };
+        watched = { uris, subscription: { dispose() { closed.dispose(); changed.dispose(); indexed.dispose(); } } };
         this.repositories.set(repository, watched);
       }
       const key = `${query.revision}:${file.fsPath}`;

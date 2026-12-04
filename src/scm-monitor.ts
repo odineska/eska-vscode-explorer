@@ -6,7 +6,7 @@ import { isRecord, MAX_RESPONSE, ExplorerError } from "./protocol.js";
 import { nativePath, resolveSourcePath, sourceKey } from "./source.js";
 import { findTool } from "./tooling/inspect.js";
 import { Status } from "./git-status.js";
-import type { GitChange } from "./git-api.js";
+import type { GitChange, IndexEntryVersion } from "./git-api.js";
 
 export interface ScmMonitorSnapshot {
   readonly branch: string | undefined;
@@ -56,17 +56,32 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
   const entries = new Map<string, { value: Record<string, unknown>; path: string | undefined }>();
   const decodedPaths = new Set<string>();
   const mergeChanges: GitChange[] = [], indexChanges: GitChange[] = [], workingTreeChanges: GitChange[] = [], untrackedChanges: GitChange[] = [];
-  for (const change of value.changes) {
+  const versions = new Map<number, IndexEntryVersion>();
+  if (value.index_entries !== undefined) {
+    if (!Array.isArray(value.index_entries) || value.index_entries.length > value.changes.length) return invalid();
+    for (const entry of value.index_entries) {
+      if (!isRecord(entry) || !commit || typeof entry.change_index !== "number" || !Number.isSafeInteger(entry.change_index)
+        || entry.change_index < 0 || entry.change_index >= value.changes.length || versions.has(entry.change_index)
+        || typeof entry.id !== "string" || entry.id.length !== commit.length || !/^[0-9a-f]+$/.test(entry.id)
+        || entry.mode !== 0o100644 && entry.mode !== 0o100755) return invalid();
+      versions.set(entry.change_index, { head: commit, id: entry.id, mode: entry.mode });
+    }
+  }
+  for (const [position, change] of value.changes.entries()) {
     if (!isRecord(change) || typeof change.path !== "string" || !pathEncodings.has(change.path_encoding)
       || !(change.index === null || kinds.has(change.index)) || !(change.worktree === null || kinds.has(change.worktree))
       || change.index === null && change.worktree === null) return invalid();
     const path = pathOf(change, "path", "path_encoding"), key = entryKey(change, "path", "path_encoding");
     if (entries.has(key) || path !== undefined && decodedPaths.has(sourceKey(path))) return invalid();
     entries.set(key, { value: change, path });
+    const version = versions.get(position);
+    if (version && (change.index !== "modified" || change.worktree === "conflict")) return invalid();
     if (path === undefined) continue;
     decodedPaths.add(sourceKey(path));
     const uri = vscode.Uri.file(path);
-    const add = (items: GitChange[], status: number): void => { items.push({ uri, originalUri: uri, status }); };
+    const add = (items: GitChange[], status: number): void => {
+      items.push({ uri, originalUri: uri, status, ...(status === Status.IndexModified && version && { indexEntry: version }) });
+    };
     if (change.index === "conflict" || change.worktree === "conflict") { add(mergeChanges, Status.BothModified); continue; }
     if (change.index !== null) add(indexChanges, change.index === "added" || change.index === "intent_to_add" ? Status.IndexAdded : change.index === "deleted" ? Status.IndexDeleted : Status.IndexModified);
     if (change.worktree === "untracked") add(untrackedChanges, Status.Untracked);
