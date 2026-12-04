@@ -62,6 +62,21 @@ function fixture(entries) {
     setWarning: callback => { warning = callback; }, changeFile: () => { version++; } };
 }
 
+test("unstage preserves other selected entries when a case-only rename is ambiguous", async () => {
+  const renamed = entry("index", 3, "caseonly.txt", "CaseOnly.txt");
+  const neighbor = entry("index", 0, "neighbor.txt");
+  const setup = fixture([neighbor, renamed]);
+  setup.context.repository.scmProvider = "eska";
+  if (process.platform === "win32") {
+    await assert.rejects(setup.execute("unstage"), /scmCaseOnlyUnstage/);
+    assert.deepEqual(setup.calls, []);
+  } else {
+    await setup.execute("unstage");
+    assert.deepEqual(Array.from(setup.calls[0]), ["revert", neighbor.change.uri.fsPath,
+      renamed.change.originalUri.fsPath, renamed.change.uri.fsPath]);
+  }
+});
+
 test("the staged and working rows independently select HEAD, index, and working contents", async () => {
   const staged = entry("index", 3, "new.bsl", "old.bsl");
   const working = entry("working", 5, "new.bsl");

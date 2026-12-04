@@ -231,6 +231,30 @@ test('pairs validated index renames without dropping independent worktree change
     data => { data.renames = {}; },
   ]) { const invalid = structuredClone(value); mutate(invalid); assert.throws(() => parseScmSnapshot(invalid, root)); }
 });
+test('only a verified case-only index rename can share one physical file', () => {
+  const source = createRequire(import.meta.url)('../out/source.js');
+  const {parseScmSnapshot} = load({'./source.js': {...source, sourceKey: path => source.sourceKey(path).toLowerCase()}});
+  const value = snapshot();
+  const change = (path, index, worktree = null) => ({path, path_encoding: 'utf-8', index, worktree});
+  value.changes = [change('new.txt', 'added', 'modified'), change('other', 'modified'), change('New.txt', 'deleted')];
+  value.renames = [{stage: 'index', from: 'New.txt', from_encoding: 'utf-8', to: 'new.txt', to_encoding: 'utf-8'}];
+  const result = parseScmSnapshot(value, root);
+  assert.equal(result.indexChanges.length, 2);
+  assert.equal(result.indexChanges[0].originalUri.fsPath, resolve(root, 'New.txt'));
+  assert.equal(result.indexChanges[0].uri.fsPath, resolve(root, 'new.txt'));
+  assert.equal(result.indexChanges[1].uri.fsPath, resolve(root, 'other'));
+  assert.equal(result.workingTreeChanges.length, 1);
+  assert.equal(result.workingTreeChanges[0].uri.fsPath, resolve(root, 'new.txt'));
+  for (const mutate of [
+    v => { v.renames = []; }, v => { v.renames[0].to = 'NEW.txt'; },
+    v => v.changes.push(change('NEW.txt', 'added')), v => v.changes.push(v.changes[0]),
+    v => { v.changes[2].worktree = 'modified'; }, v => { v.changes[0].worktree = 'conflict'; },
+    v => { v.changes[2].index = 'added'; }, v => v.renames.push(v.renames[0]),
+  ]) {
+    const invalid = structuredClone(value); mutate(invalid);
+    assert.throws(() => parseScmSnapshot(invalid, root));
+  }
+});
 test('maps every index conflict stage combination to native Git status', () => {
   const { parseScmSnapshot } = load(), statuses = [undefined, 17, 12, 15, 13, 14, 16, 18];
   for (let mask = 1; mask < 8; mask++) {

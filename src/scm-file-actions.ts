@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import type { GitApi, GitChange, GitRepository } from "./git-api.js";
+import { caseOnlyIndexRename } from "./scm-model.js";
 import { Status } from "./git-status.js";
 import { isFileMutation, SCM_EMPTY, type FileAction } from "./scm-actions.js";
 import type { MessageKey } from "./messages.js";
@@ -34,6 +35,9 @@ export async function executeFileAction(action: FileAction, context: ScmFileActi
   switch (action) {
     case "stage": await stage(context); break;
     case "unstage": {
+      if (context.repository.scmProvider === "eska" && context.entries.some(entry => caseOnlyIndexRename(entry.change))) {
+        throw new Error(context.text("scmCaseOnlyUnstage"));
+      }
       const paths = context.entries.filter(entry => entry.group === "index").flatMap(({ change }) =>
         change.status === Status.IndexRenamed ? [change.originalUri.fsPath, change.uri.fsPath] : [change.uri.fsPath]);
       if (paths.length) await context.repository.revert([...new Set(paths)]);
