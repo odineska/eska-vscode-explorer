@@ -364,7 +364,8 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
         await this.refreshStatus();
       } finally { this.writing = false; this.mutation = undefined; }
     };
-    this.mutation = write();
+    // Install the pending mutation before a synchronous validator can reject and clear it.
+    this.mutation = Promise.resolve().then(write);
     await this.mutation;
     return applied;
   }

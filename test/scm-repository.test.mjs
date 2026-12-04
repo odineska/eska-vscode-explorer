@@ -197,6 +197,19 @@ test('confirmed unstage invalidates only the selected index URI before full stat
   assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1);
   repo.dispose(); provider.dispose();
 });
+test('a synchronous Unstage refusal leaves the repository ready for another action', async () => {
+  const { EskaRepository, vscode, calls } = load(false, '', args => args[3] === 'scm-unstage-modified'
+    ? { applied: true } : snapshot('a'));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const uri = vscode.Uri.file(resolve(root, 'selected')), version = { head: 'a'.repeat(40), id: 'b'.repeat(40), mode: 0o100644 };
+  try {
+    await assert.rejects(repo.unstageModified(uri, version, () => { throw Error('stale'); }), /stale/);
+    assert.equal(calls.length, 0);
+    await repo.status();
+    assert.equal(await repo.unstageModified(uri, version, () => {}), true);
+    assert.equal(calls.filter(a => a[3] === 'scm-unstage-modified').length, 1);
+  } finally { repo.dispose(); }
+});
 test('matching resident and explicit status publish once and refresh same-status index bytes', async () => {
   const reads = [];
   let content = 'before';
