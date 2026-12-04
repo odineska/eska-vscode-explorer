@@ -355,6 +355,39 @@ test('only a matching complete monitor snapshot can replace the fallback status 
   }
 });
 
+test('a late monitor confirmation cancels only the verified checkout read and reconciles a subsequent write', async () => {
+  for (const order of ['match', 'match-then-write', 'write-then-match']) {
+    let started, finish, signal;
+    const reading = new Promise(resolve => { started = resolve; });
+    const root = resolve('repo'), clean = { ...snapshot('b'), head: 'attached' };
+    const { EskaRepository, vscode, calls } = load(false, '', (args, options) => {
+      if (args[2] === 'switch') return { schema_version: 1, operation: 'switch', dry_run: false, branch: 'main',
+        saved: null, restored: null, verified_commit: clean.commit };
+      if (signal) return dirty;
+      signal = options.signal;
+      started();
+      return new Promise((resolve, reject) => {
+        finish = resolve;
+        signal.addEventListener('abort', () => reject(new Error('status cancelled')), { once: true });
+      });
+    });
+    const repo = new EskaRepository(root, '/eska-vcs', key => key, true, true, true, false, true, true);
+    const uri = vscode.Uri.file(resolve(root, 'external.xml'));
+    const dirty = { ...clean, workingTreeChanges: [{ uri, originalUri: uri, status: 5 }] };
+    const switching = repo.checkout('main');
+    await reading;
+    if (order === 'write-then-match') repo.accept(dirty);
+    repo.accept(clean);
+    if (order === 'match-then-write') repo.accept(dirty);
+    assert.equal(signal.aborted, order !== 'write-then-match');
+    finish(dirty);
+    await switching;
+    assert.equal(repo.state.workingTreeChanges.length, Number(order !== 'match'));
+    assert.equal(calls.filter(args => args[3] === 'scm-status').length, order === 'match' ? 1 : 2);
+    repo.dispose();
+  }
+});
+
 test('checkout domain failures retain localized explanations and refresh the previous state', async () => {
   for (const [code, message] of [['command', 'scmBranchCheckoutFailed'], ['branch-missing', 'scmBranchMissing'],
     ['target-checked-out', 'scmBranchOccupied'], ['dirty', 'scmBranchPending'], ['source-changed', 'scmBranchChanged'], ['switch-needs-review', 'scmBranchReview'], ['command-after-switch', 'scmBranchCommandAfterSwitch HEAD — main.']]) {

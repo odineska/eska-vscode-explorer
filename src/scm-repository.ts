@@ -133,6 +133,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   get branchStatusEnabled(): boolean { return this.sourceControl !== undefined; }
   private pending: Promise<void> | undefined;
   private deferred: ScmMonitorSnapshot | undefined;
+  private confirmCheckoutRead: ((snapshot: ScmMonitorSnapshot) => void) | undefined;
   private writing = false;
   private mutation: Promise<void> | undefined;
   private readonly readingBlobs = new Map<string, Promise<Uint8Array>>();
@@ -293,7 +294,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
             const agrees = verified && resident && sameSnapshot(verified, resident);
             if (verified && (!resident || agrees)) this.publish(verified);
             if (agrees) this.deferred = undefined;
-            else await this.refreshStatus();
+            else await this.refreshStatus(resident ? undefined : verified);
             observedHead = this.state.HEAD?.name ?? this.state.HEAD?.commit;
           }
         }
@@ -316,7 +317,11 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   }
   accept(snapshot: ScmMonitorSnapshot): void {
     if (this.abort.signal.aborted) return;
-    if (this.pending || this.writing) { this.deferred = snapshot; return; }
+    if (this.pending || this.writing) {
+      this.deferred = snapshot;
+      this.confirmCheckoutRead?.(snapshot);
+      return;
+    }
     this.publish(snapshot);
   }
   private publish(snapshot: ScmMonitorSnapshot): void {
@@ -332,12 +337,30 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   status(): Promise<void> {
     return this.mutation ?? this.refreshStatus();
   }
-  private refreshStatus(): Promise<void> {
+  private refreshStatus(verifiedCheckout?: ScmMonitorSnapshot): Promise<void> {
     if (this.pending) return this.pending;
     this.deferred = undefined;
     const request = async (): Promise<void> => {
       try {
-        let snapshot = parseScmSnapshot(await this.request("scm-status"), this.rootUri.fsPath);
+        let snapshot: ScmMonitorSnapshot;
+        if (verifiedCheckout) {
+          const read = new AbortController();
+          this.confirmCheckoutRead = resident => {
+            this.confirmCheckoutRead = undefined;
+            // The first observation can confirm the switch. A conflicting one
+            // leaves the independent status read running, even if another arrives.
+            if (sameSnapshot(verifiedCheckout, resident)) read.abort();
+          };
+          try {
+            const signal = AbortSignal.any([this.abort.signal, read.signal]);
+            snapshot = parseScmSnapshot(await this.request("scm-status", [], undefined, signal), this.rootUri.fsPath);
+          } catch (error) {
+            if (!read.signal.aborted || this.isDisposed) throw error;
+            snapshot = verifiedCheckout;
+          } finally { this.confirmCheckoutRead = undefined; }
+        } else {
+          snapshot = parseScmSnapshot(await this.request("scm-status"), this.rootUri.fsPath);
+        }
         const resident = this.deferred;
         this.deferred = undefined;
         // A matching resident observation confirms the requested state. Still
@@ -485,10 +508,10 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     if (batch.length) batches.push(batch);
     return batches;
   }
-  private async request(operation: string, args: string[] = [], input?: unknown): Promise<Record<string, unknown>> {
+  private async request(operation: string, args: string[] = [], input?: unknown, signal = this.abort.signal): Promise<Record<string, unknown>> {
     if (this.abort.signal.aborted) throw new Error(this.text("scmChanged"));
     try {
-      const data = await scmBridge(this.executable, this.rootUri.fsPath, operation, args, this.abort.signal, input);
+      const data = await scmBridge(this.executable, this.rootUri.fsPath, operation, args, signal, input);
       if (this.abort.signal.aborted) throw new Error(this.text("scmChanged"));
       return data;
     } catch (cause) {
