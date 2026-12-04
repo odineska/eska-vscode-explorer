@@ -100,6 +100,7 @@ export class FormEditor {
   private closed = false;
   private conflict: "source" | "readonly" | undefined;
   private saving = false;
+  private pendingWrites = 0;
   private notice = "";
   private lastUnavailable = "";
   private revision = 0;
@@ -118,6 +119,13 @@ export class FormEditor {
 
   dispose(): void { this.closed = true; }
   get dirty(): boolean { return !!this.plan && this.plan.prepared.expectedOutputSnapshot !== this.base?.snapshot || !!this.recovery; }
+  get hasPendingWrite(): boolean { return this.pendingWrites > 0 || this.dirty; }
+
+  private enqueueWrite(task: () => Promise<void>): Promise<void> {
+    this.pendingWrites++;
+    return this.enqueue(task).finally(() => { this.pendingWrites--; });
+  }
+
   get overlay(): { text: string; version: string } | undefined {
     if (this.plan && this.dirty) return { text: this.plan.text, version: "eska-form-" + this.revision };
   }
@@ -252,7 +260,7 @@ export class FormEditor {
   receive(value: RecordValue, respond: (value: RecordValue) => void): Promise<void> {
     const { id, action } = value;
     if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return Promise.resolve();
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       let selected: AssignedTarget | undefined;
       try {
         if (action === "discard") {
@@ -296,7 +304,7 @@ export class FormEditor {
 
   applyClipboard(operation: RecordValue, sourceSnapshot?: string, confirm?: () => Promise<boolean>): Promise<string | undefined> {
     let applied: string | undefined;
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const base = this.writable();
       if (this.dirty || sourceSnapshot && sourceSnapshot !== base.snapshot) throw new ExplorerError("sourceChanged");
       if (confirm) {

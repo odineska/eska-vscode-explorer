@@ -64,7 +64,7 @@ function checkoutPath(path: string): string {
   }
 }
 
-function hasUnsavedChanges(root: string): boolean {
+function hasUnsavedChanges(root: string, formPaths: readonly string[]): boolean {
   const uris = vscode.workspace.textDocuments.filter(doc => doc.isDirty).map(doc => doc.uri);
   for (const group of vscode.window.tabGroups?.all ?? []) {
     for (const tab of group.tabs) {
@@ -75,6 +75,7 @@ function hasUnsavedChanges(root: string): boolean {
     }
   }
   const files = uris.filter(uri => uri.scheme === "file" || uri.scheme === "untitled" && isAbsolute(uri.fsPath)).map(uri => uri.fsPath);
+  files.push(...formPaths);
   if (files.length === 0) return false;
   if (files.some(path => containsScmRoot(root, path))) return true;
   const canonicalRoot = checkoutPath(root);
@@ -122,7 +123,7 @@ export class GitRepositories implements vscode.Disposable {
   private releasing = false;
   private disposed = false;
   readonly api: GitApi;
-  constructor() {
+  constructor(private readonly pendingFormPaths: () => readonly string[] = () => []) {
     this.monitors = new ScmMonitors(root => {
       const key = sourceKey(root), snapshot = this.monitors.get(root);
       if (snapshot) { this.own.get(key)?.accept(snapshot); this.readers.get(key)?.invalidateContent(); this.monitorWaiters.get(key)?.(true); }
@@ -239,7 +240,7 @@ export class GitRepositories implements vscode.Disposable {
         if (!branch || !active() || !branches.includes(branch.name)) return;
         switchBranch = validate => repository.checkout(branch.name, validate);
       }
-      const dirty = () => hasUnsavedChanges(repository.rootUri.fsPath);
+      const dirty = () => hasUnsavedChanges(repository.rootUri.fsPath, this.pendingFormPaths());
       if (dirty()) { void vscode.window.showWarningMessage(this.text("scmBranchDirty")); return; }
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
         title: this.text("scmBranchSwitching"), cancellable: false }, () => switchBranch(() => {

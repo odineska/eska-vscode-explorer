@@ -123,6 +123,10 @@ export class FormPreviewService implements vscode.Disposable {
     });
     this.opening.set(key, create); try { return await create; } finally { this.opening.delete(key); }
   }
+  pendingWritePaths(): string[] {
+    return [...this.views.values()].filter(view => view.editor?.hasPendingWrite).map(view => view.path);
+  }
+
   private inspectorKey(key: string): string {
     return createHash("sha256").update(key).digest("hex");
   }

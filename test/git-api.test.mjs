@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
-function setup({ folders = ['/repo'], nativeRoots = ['/repo'], mutations = true, fail = false, ignored = [], gitEnabled = true, nativeAvailable = true, apiKeepsClosed = false, wrapNativeRepository = false, oldCli = false, safeSwitch = true, trusted = true, recovery = [] } = {}) {
+function setup({ pendingFormPaths, folders = ['/repo'], nativeRoots = ['/repo'], mutations = true, fail = false, ignored = [], gitEnabled = true, nativeAvailable = true, apiKeepsClosed = false, wrapNativeRepository = false, oldCli = false, safeSwitch = true, trusted = true, recovery = [] } = {}) {
   class Emitter {
     listeners = new Set(); event = callback => { this.listeners.add(callback); return { dispose: () => this.listeners.delete(callback) }; };
     fire(value) { for (const callback of this.listeners) callback(value); } dispose() { this.listeners.clear(); }
@@ -58,7 +58,7 @@ function setup({ folders = ['/repo'], nativeRoots = ['/repo'], mutations = true,
       discoverScmRoot: async () => { discoveries++; return oldCli ? undefined : { root: '/repo', executable: '/eska-vcs', mutationsAvailable: mutations, branchesAvailable: true, safeSwitchAvailable: safeSwitch }; } };
     return require(name);
   }, module, module.exports);
-  const owner = new module.exports.GitRepositories();
+  const owner = new module.exports.GitRepositories(pendingFormPaths);
   owner.configureScm({ workspaceState: { get: (key, fallback) => storage.get(key) ?? fallback, update: async (key, value) => { storage.set(key, value); } } }, key => key, () => {});
   const settled = async () => { for (let i = 0; i < 25; i++) await new Promise(resolve => setImmediate(resolve)); };
   return { owner, calls, repositories, setGenerate(value) { generate = value; }, setReadIndex(value) { readIndex = value; }, setWarning(value) { warning = value; }, settled, EskaRepository, Uri, commands, notices, picks, vscode, reader: root => resolveReader(root), setPick(value) { pick = value; }, providerOptions: () => providerOptions, discoveryCount: () => discoveries, openNative: root => native.openRepository(Uri.file(root)), duplicateNative: root => open.fire(repo(root)), setOldCli: value => { oldCli = value; }, setFailure: value => { fail = value; }, failMonitor(root) { monitor.snapshots.delete(root); monitor.changed(root); }, contains: module.exports.containsScmRoot };
@@ -229,7 +229,8 @@ test('state updates name their repository while membership changes emit undefine
 
 
 test('branch picker is bound to its live ESKA root and rejects stale ownership and dirty editors', async () => {
-  const { owner, commands, calls, picks, setPick, settled, vscode, Uri, EskaRepository } = setup();
+  const forms = [];
+  const { owner, commands, calls, picks, setPick, settled, vscode, Uri, EskaRepository } = setup({ pendingFormPaths: () => forms });
   await settled(); owner.setScmProjects([{ root: '/repo', projectExecutable: '/project', mode: 'eska' }]); await settled();
   const repository = owner.repositories[0]; assert.ok(repository instanceof EskaRepository); assert.equal(repository.branchStatusEnabled, true);
   const checkout = commands.get('eska.explorer.scm.checkout'); setPick('feature');
@@ -237,6 +238,9 @@ test('branch picker is bound to its live ESKA root and rejects stale ownership a
   await checkout('/repo'); assert.deepEqual(calls.at(-1), ['checkout', '/repo', 'feature']);
   assert.match(picks[0].options.title, /\/repo/);
   const writes = () => calls.filter(call => call[0] === 'checkout').length;
+  forms.push('/repo/config/Form.xml');
+  await checkout('/repo'); assert.equal(writes(), 1);
+  forms.splice(0, 1, '/another-repo/Form.xml');
   vscode.workspace.textDocuments = [{ isDirty: true, uri: Uri.file('/repo/file') }];
   await checkout('/repo'); assert.equal(writes(), 1);
   vscode.workspace.textDocuments = [];

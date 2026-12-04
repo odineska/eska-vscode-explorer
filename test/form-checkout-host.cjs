@@ -83,6 +83,7 @@ exports.run = async () => {
     property:{key:{namespace:'http://v8.1c.ru/8.3/xcf/logform',name:'Width'},qualifiers:[],value:{Text:'73'}}}]},value=>{response=value;});
   await until(()=>{ if(response) throw Error('save preflight: '+JSON.stringify(response)); return resume; },'unsaved form edit prepared');
   const draft=view.editor.overlay.text;
+  assert.ok(service.pendingWritePaths().includes(view.path), 'detached editor exposes its in-flight write to this window');
   if (rebasePending) git('rebase','feature');
   else git('switch','-q','feature');
   resume();await change;

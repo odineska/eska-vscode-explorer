@@ -81,7 +81,7 @@ export async function deactivate(): Promise<void> {
 class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<Element | Element[] | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
-  private readonly git = new GitRepositories();
+  private readonly git = new GitRepositories(() => this.formPreview?.pendingWritePaths() ?? []);
   private readonly decorations = new GitDecorations(this.git);
   private readonly scm: MetadataChanges;
   private scmGeneration = 0;
