@@ -318,6 +318,43 @@ test('selecting a local ref runs the public literal switch with an empty shelf r
   assert.equal(repo.state.HEAD.commit, 'b'.repeat(40)); repo.dispose();
 });
 
+test('verified checkout publishes before the fallback read and preserves a later external HEAD', async () => {
+  let finishRead;
+  const commit = 'b'.repeat(40);
+  const { EskaRepository } = load(false, '', args => args[2] === 'switch'
+    ? { schema_version: 1, operation: 'switch', dry_run: false, branch: 'feature', saved: null, restored: null, verified_commit: commit }
+    : new Promise(resolve => { finishRead = resolve; }));
+  const repo = new EskaRepository(resolve('repo'), '/eska-vcs', key => key, true, true, true, false, true, true);
+  repo.accept(snapshot('a'));
+  const switching = repo.checkout('feature');
+  await new Promise(setImmediate);
+  assert.equal(repo.state.HEAD.name, 'feature');
+  assert.equal(repo.state.HEAD.commit, commit);
+  finishRead(snapshot('c'));
+  await switching;
+  assert.equal(repo.state.HEAD.commit, 'c'.repeat(40));
+  repo.dispose();
+});
+
+test('only a matching complete monitor snapshot can replace the fallback status after checkout', async () => {
+  for (const externalWrite of [false, true]) {
+    const root = resolve('repo'), clean = { ...snapshot('b'), head: 'attached' };
+    const { EskaRepository, vscode, calls } = load(false, '', args => {
+      if (args[2] !== 'switch') return changed;
+      repo.accept(externalWrite ? changed : clean);
+      return { schema_version: 1, operation: 'switch', dry_run: false, branch: 'main', saved: null,
+        restored: null, verified_commit: clean.commit };
+    });
+    const uri = vscode.Uri.file(resolve(root, 'late.xml'));
+    const changed = { ...clean, workingTreeChanges: [{ uri, originalUri: uri, status: 5 }] };
+    const repo = new EskaRepository(root, '/eska-vcs', key => key, true, true, true, false, true, true);
+    await repo.checkout('main');
+    assert.equal(calls.filter(args => args[3] === 'scm-status').length, Number(externalWrite));
+    assert.equal(repo.state.workingTreeChanges.length, Number(externalWrite));
+    repo.dispose();
+  }
+});
+
 test('checkout domain failures retain localized explanations and refresh the previous state', async () => {
   for (const [code, message] of [['command', 'scmBranchCheckoutFailed'], ['branch-missing', 'scmBranchMissing'],
     ['target-checked-out', 'scmBranchOccupied'], ['dirty', 'scmBranchPending'], ['source-changed', 'scmBranchChanged'], ['switch-needs-review', 'scmBranchReview'], ['command-after-switch', 'scmBranchCommandAfterSwitch HEAD — main.']]) {

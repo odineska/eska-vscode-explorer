@@ -236,7 +236,12 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
         || !(value.saved === null || isRecord(value.saved)) || !(value.restored === null || isRecord(value.restored))) {
         throw new Error(this.text("scmFailed"));
       }
-      return { saved: value.saved !== null, restored: value.restored !== null };
+      const commit = value.verified_commit;
+      const verified: ScmMonitorSnapshot | undefined = value.saved === null && value.restored === null
+        && typeof commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)
+        ? { head: "attached", branch, commit, indexChanges: [], workingTreeChanges: [], mergeChanges: [], untrackedChanges: [] }
+        : undefined;
+      return { saved: value.saved !== null, restored: value.restored !== null, verified };
     }, validate);
   }
   async branchRefs(): Promise<BranchRef[]> {
@@ -263,7 +268,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     const message = Object.hasOwn(switchErrorMessages, code) ? switchErrorMessages[code] : undefined;
     return new Error(this.text(message ?? "scmFailed"), { cause: new ScmBridgeError(code) });
   }
-  private async switchBranch(run: () => Promise<BranchSwitchResult>, validate?: () => void): Promise<BranchSwitchResult> {
+  private async switchBranch(run: () => Promise<BranchSwitchResult & { verified?: ScmMonitorSnapshot | undefined }>, validate?: () => void): Promise<BranchSwitchResult> {
     if (!this.safeSwitchAvailable) throw new Error(this.text("scmBranchUpdateRequired"));
     if (!this.branchesAvailable) throw new Error(this.text("scmBranchGitUnavailable"));
     if (this.pending) await this.pending;
@@ -271,15 +276,24 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
     validate?.();
     this.writing = true;
     let observedHead: string | undefined;
+    let verified: ScmMonitorSnapshot | undefined;
     let outcome: BranchSwitchResult = { saved: false, restored: false };
     const task = async (): Promise<void> => {
       try {
         // Let the checkout finish even if the view closes.
-        outcome = await run();
+        const result = await run();
+        outcome = { saved: result.saved, restored: result.restored };
+        verified = result.verified;
       } finally {
         try {
           if (!this.isDisposed) {
-            await this.refreshStatus();
+            // A successful literal switch already checked HEAD and the whole worktree under the lock.
+            // A different resident observation may be a later external write, even on the same HEAD.
+            const resident = this.deferred;
+            const agrees = verified && resident && sameSnapshot(verified, resident);
+            if (verified && (!resident || agrees)) this.publish(verified);
+            if (agrees) this.deferred = undefined;
+            else await this.refreshStatus();
             observedHead = this.state.HEAD?.name ?? this.state.HEAD?.commit;
           }
         }
