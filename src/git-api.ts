@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import { relative, isAbsolute } from "node:path";
+import { realpathSync } from "node:fs";
+import { relative, isAbsolute, dirname, basename, join } from "node:path";
 import type { MessageKey } from "./messages.js";
 import { discoverScmRoot, EskaRepository, EskaScmFileSystemProvider, SCM_SCHEME, SCM_CHECKOUT, type BranchSwitchResult } from "./scm-repository.js";
 import { ScmMonitors } from "./scm-monitor.js";
@@ -9,7 +10,8 @@ import { GIGACODE_GENERATE } from "./scm-toolbar.js";
 import { runtimeOutput } from "./runtime-tools.js";
 
 // Public subset of vscode.git API v1; never depend on its internal Resource implementation.
-export interface GitChange { readonly uri: vscode.Uri; readonly originalUri: vscode.Uri; readonly renameUri?: vscode.Uri; readonly status: number }
+export interface IndexEntryVersion { readonly head: string; readonly headRef?: string; readonly id: string; readonly mode: number }
+export interface GitChange { readonly indexEntry?: IndexEntryVersion; readonly uri: vscode.Uri; readonly originalUri: vscode.Uri; readonly renameUri?: vscode.Uri; readonly status: number }
 export interface GitRepository {
   readonly scmProvider?: "eska";
   readonly lineStagingAvailable?: boolean;
@@ -22,6 +24,8 @@ export interface GitRepository {
   status(): Promise<void>;
   add(paths: string[]): Promise<void>;
   revert(paths: string[]): Promise<void>;
+  prepareIndexDiff?(uris: readonly vscode.Uri[]): void;
+  unstageModified?(uri: vscode.Uri, expected: IndexEntryVersion, validate: () => void | Promise<void>): Promise<boolean>;
   clean(paths: string[]): Promise<void>;
 }
 export interface GitApi {
@@ -38,7 +42,7 @@ export type ScmMode = "eska" | "vscode" | "both";
 export interface ScmProject { root: string; projectExecutable: string; mode: ScmMode }
 interface ScmCheckout { root: string; executable: string; mutationsAvailable: boolean; branchesAvailable: boolean;
   lineStagingAvailable: boolean; branchActionsAvailable: boolean; safeSwitchAvailable: boolean; historyAvailable: boolean;
-  historyMessageAvailable: boolean; supported: boolean; projects: ScmProject[] }
+  exactUnstageAvailable: boolean; indexBlobsAvailable: boolean; historyMessageAvailable: boolean; supported: boolean; projects: ScmProject[] }
 type Text = (key: MessageKey, ...values: string[]) => string;
 const branchPickerMessages: Readonly<Record<string, MessageKey | undefined>> = {
   create: "scmBranchCreate", createFrom: "scmBranchCreateFrom", checkoutDetached: "scmBranchCheckoutDetached", checkout: "scmBranchPickRef",
@@ -51,6 +55,33 @@ export function containsScmRoot(root: string, path: string): boolean {
   const value = relative(root, path);
   return value === "" || value !== ".." && !value.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) && !isAbsolute(value);
 }
+/** Resolve the nearest existing parent as a dirty editor may refer to a deleted file. */
+function checkoutPath(path: string): string {
+  try { return realpathSync.native(path); }
+  catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(checkoutPath(parent), basename(path));
+  }
+}
+
+function hasUnsavedChanges(root: string, formPaths: readonly string[]): boolean {
+  const uris = vscode.workspace.textDocuments.filter(doc => doc.isDirty).map(doc => doc.uri);
+  for (const group of vscode.window.tabGroups?.all ?? []) {
+    for (const tab of group.tabs) {
+      if (!tab.isDirty) continue;
+      const input = tab.input as { uri?: vscode.Uri; modified?: vscode.Uri } | undefined;
+      const uri = input?.uri ?? input?.modified;
+      if (uri) uris.push(uri);
+    }
+  }
+  const files = uris.filter(uri => uri.scheme === "file" || uri.scheme === "untitled" && isAbsolute(uri.fsPath)).map(uri => uri.fsPath);
+  files.push(...formPaths);
+  if (files.length === 0) return false;
+  if (files.some(path => containsScmRoot(root, path))) return true;
+  const canonicalRoot = checkoutPath(root);
+  return files.some(path => containsScmRoot(canonicalRoot, checkoutPath(path)));
+}
+
 /** A stable facade joins optional native Git with repositories owned by ESKA. */
 export class GitRepositories implements vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<GitRepository | undefined>();
@@ -92,7 +123,7 @@ export class GitRepositories implements vscode.Disposable {
   private releasing = false;
   private disposed = false;
   readonly api: GitApi;
-  constructor() {
+  constructor(private readonly pendingFormPaths: () => readonly string[] = () => []) {
     this.monitors = new ScmMonitors(root => {
       const key = sourceKey(root), snapshot = this.monitors.get(root);
       if (snapshot) { this.own.get(key)?.accept(snapshot); this.readers.get(key)?.invalidateContent(); this.monitorWaiters.get(key)?.(true); }
@@ -209,17 +240,13 @@ export class GitRepositories implements vscode.Disposable {
         if (!branch || !active() || !branches.includes(branch.name)) return;
         switchBranch = validate => repository.checkout(branch.name, validate);
       }
-      const dirty = () => vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === "file"
-        && containsScmRoot(repository.rootUri.fsPath, document.uri.fsPath));
+      const dirty = () => hasUnsavedChanges(repository.rootUri.fsPath, this.pendingFormPaths());
       if (dirty()) { void vscode.window.showWarningMessage(this.text("scmBranchDirty")); return; }
-      const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
         title: this.text("scmBranchSwitching"), cancellable: false }, () => switchBranch(() => {
         if (!active()) throw new Error(this.text("scmChanged"));
         if (dirty()) throw new Error(this.text("scmBranchDirty"));
       }));
-      if (!active()) return;
-      const detail = [result.saved ? this.text("scmBranchSaved") : "", result.restored ? this.text("scmBranchRestored") : ""].filter(Boolean).join(" ");
-      if (detail) void vscode.window.showInformationMessage(detail);
     } catch (error) {
       this.log(String(error instanceof Error && error.cause ? error.cause : error));
       if (active()) void vscode.window.showErrorMessage(error instanceof Error ? error.message : this.text("scmFailed"));
@@ -238,6 +265,10 @@ export class GitRepositories implements vscode.Disposable {
     this.schedule();
   }
   modeFor(root: string): ScmMode | undefined { return this.modes.get(sourceKey(root)); }
+  withPausedVcs<T>(path: string, action: () => Promise<T>): Promise<T> {
+    return this.monitors.withPausedExecutable(path, action);
+  }
+
   /** Explicit refresh retries terminal sessions and tools installed at an unchanged path. */
   retryScm(): void {
     if (!this.projectsConfigured) return;
@@ -411,7 +442,7 @@ export class GitRepositories implements vscode.Disposable {
         mutationsAvailable: target?.mutationsAvailable ?? false, branchesAvailable: target?.branchesAvailable ?? false,
         lineStagingAvailable: target?.lineStagingAvailable ?? false, branchActionsAvailable: target?.branchActionsAvailable ?? false,
         safeSwitchAvailable: target?.safeSwitchAvailable ?? false, historyAvailable: target?.historyAvailable ?? false,
-        historyMessageAvailable: target?.historyMessageAvailable ?? false, supported: target !== undefined, projects: [project] });
+        exactUnstageAvailable: target?.exactUnstageAvailable ?? false, indexBlobsAvailable: target?.indexBlobsAvailable ?? false, historyMessageAvailable: target?.historyMessageAvailable ?? false, supported: target !== undefined, projects: [project] });
     }
     return roots;
   }
@@ -472,6 +503,8 @@ export class GitRepositories implements vscode.Disposable {
         }
       }
       repository.historyAvailable = target.historyAvailable;
+      repository.exactUnstageAvailable = target.exactUnstageAvailable;
+      repository.indexBlobsAvailable = target.indexBlobsAvailable;
       repository.historyMessageAvailable = target.historyMessageAvailable;
       if (native?.kind) repository.kind = native.kind;
       desired.add(key);

@@ -10,7 +10,7 @@ export function FormToolbar(props) {
     if (c.menu.menu()?.anchor === event.currentTarget) { c.menu.close(); return; }
     const s = strings();
     const actions = [
-      { id: 'appearance', label: s.editAppearance, icon: 'format', disabled: !c.writable(), run: () => c.openEditor('appearance') },
+      { id: 'appearance', label: s.editAppearance, icon: 'format', get disabled() { return !c.writable(); }, run: () => c.openEditor('appearance') },
       { id: 'source', label: s.xml, icon: 'xml', run: () => c.post({ type: 'source' }) },
       { id: 'refresh', label: s.refresh, icon: 'reset', run: () => c.post({ type: 'refresh' }) },
     ];

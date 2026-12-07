@@ -155,8 +155,8 @@ function context(data, rowKey) {
   });
 }
 
-function action(key, id) {
-  vscode.postMessage({ type: 'action', key, action: id, revision: state.revision, ...selectedWire() });
+function action(key, id, unstageToken) {
+  vscode.postMessage({ type: 'action', key, action: id, ...(unstageToken && { unstageToken }), revision: state.revision, ...selectedWire() });
 }
 
 function ActionButtons(props) {
@@ -371,7 +371,7 @@ function Row(props) {
       tabIndex={tabbable() ? 0 : -1}
       run={id => {
         if (!selected()) selectPosition(position(), {});
-        action(key(), id);
+        action(key(), id, id === "unstage" && row().context.eskaScmUnstageToken);
       }} />
     <Show when={row().statusLetter}>
       <span class="scm-status" style={{ color: row().color }}>{row().statusLetter}</span>

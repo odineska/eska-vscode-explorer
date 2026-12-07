@@ -4,6 +4,28 @@ import { build } from 'esbuild';
 import { createContext, runInContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
+test('form schema patches retain only an explicitly shared catalog and a fresh frame takes the full catalog', async () => {
+  const bundle = await build({ entryPoints:[fileURLToPath(new URL('../webview/forms/controller.js',import.meta.url))],
+    bundle:true,write:false,platform:'browser',format:'cjs',conditions:['browser','production'] });
+  const listeners = new Map(), module = { exports:{} };
+  const context = createContext({ module,exports:module.exports,console,queueMicrotask,requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{},
+    window:{addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k)} });
+  runInContext(bundle.outputFiles[0].text,context);
+  const c = module.exports.controller({getState:()=>undefined,setState:()=>{},postMessage:()=>{}});
+  const receive = message => listeners.get('message')({data:runInContext('('+JSON.stringify(message)+')',context)});
+  receive({type:'state',sequence:1,editSchema:{nodes:[1],typeOptions:{choices:['a']}}});
+  receive({type:'state',sequence:2,editSchema:{nodes:[2]},reuseTypeOptions:true});
+  assert.equal(c.state.editSchema.typeOptions.choices[0],'a');
+  assert.equal(c.state.editSchema.nodes[0],2);
+  receive({type:'state',sequence:3,editSchema:{nodes:[3],typeOptions:{choices:['b']}}});
+  assert.equal(c.state.editSchema.typeOptions.choices[0],'b');
+  receive({type:'state',sequence:4,editSchema:null});
+  assert.equal(c.state.editSchema,null);
+  receive({type:'state',sequence:5,editSchema:{nodes:[4]}});
+  assert.equal(c.state.editSchema.typeOptions,undefined);
+  c.dispose();
+});
+
 test('browser controller unwraps Solid store proxies before selection and navigation messages', async () => {
   const bundle = await build({ entryPoints:[fileURLToPath(new URL('../webview/forms/controller.js',import.meta.url))],
     bundle:true, write:false, platform:'browser', format:'cjs', conditions:['browser','production'], define:{'process.env.NODE_ENV':'"production"'} });

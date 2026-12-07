@@ -34,7 +34,7 @@ try {
     "workbench.startupEditor": "none", "onboarding.enabled": false,
     "telemetry.telemetryLevel": "off", "extensions.autoUpdate": false,
     "extensions.autoCheckUpdates": false, "update.mode": "none",
-    ...(["scm-lines-host.cjs", "scm-history-host.cjs"].includes(basename(suite)) ? { "git.enabled": false, "eska.explorer.scm.mode": "eska" } : {}),
+    ...(["scm-form-review-host.cjs", "scm-lines-host.cjs", "scm-history-host.cjs"].includes(basename(suite)) ? { "git.enabled": false, "eska.explorer.scm.mode": "eska" } : {}),
     ...(["scm-view-host.cjs", "scm-host.cjs", "decorations-host.cjs", "project-commands-host.cjs", "support-visual-host.cjs"].includes(basename(suite))
       ? { "eska.explorer.scm.mode": "both" } : {}),
   }));
@@ -110,7 +110,7 @@ try {
     const fields = Array.from({ length: 48 }, (_, index) => `${index} AS КолонкаРезультата${index}WithLongEnglishName`).join(',\r\n|');
     await writeFile(fixture.module, `\ufeffПроцедура Test()\r\nQ = "SELECT ${fields}\r\n|FROM (SELECT 1 AS NestedValue) AS Child";\r\nКонецПроцедуры\r\n`);
   }
-  if (["form-preview-uri-host.cjs", "form-profile-host.cjs", "form-command-set-host.cjs", "form-editor-host.cjs", "form-preview-window-host.cjs", "form-handler-authoring-host.cjs", "form-preview-host.cjs", "form-multiple-windows-host.cjs", "form-lifecycle-host.cjs", "form-reconnect-host.cjs", "form-restore-host.cjs", "form-detached-space-host.cjs", "form-property-catalogue-host.cjs"].includes(basename(suite))) fixture.form = await (await import("./form-fixture.mjs")).createFormSource(fixture);
+  if (["scm-form-review-host.cjs", "form-page-search-host.cjs", "form-compound-workflow-host.cjs", "form-selection-workflow-host.cjs", "form-interaction-host.cjs", "form-property-layout-host.cjs", "form-checkout-host.cjs", "form-preview-uri-host.cjs", "form-profile-host.cjs", "form-command-set-host.cjs", "form-editor-host.cjs", "form-preview-window-host.cjs", "form-handler-authoring-host.cjs", "form-preview-host.cjs", "form-multiple-windows-host.cjs", "form-lifecycle-host.cjs", "form-reconnect-host.cjs", "form-restore-host.cjs", "form-detached-space-host.cjs", "form-property-catalogue-host.cjs"].includes(basename(suite))) fixture.form = await (await import("./form-fixture.mjs")).createFormSource(fixture);
   if (basename(suite) === "form-profile-host.cjs") {
     const projectFile = join(fixture.root, "eska.toml");
     await appendFile(projectFile, '\n[build]\nplatform_version="8.5.4"\n');
@@ -314,7 +314,7 @@ try {
   }
   let workspace = workspaceFolder;
   let secondFixture;
-  if (basename(suite) === "scm-lines-host.cjs") {
+  if (["scm-lines-host.cjs", "scm-form-review-host.cjs"].includes(basename(suite))) {
     // Discovery happens at activation; the repository must exist before the host starts.
     await run("git", ["init"], { cwd: fixture.root });
   }
@@ -387,7 +387,17 @@ try {
     const expected = process.env.ESKA_HOST_LOCALE;
     if (expected) assert.equal(vscode.env.language.split('-')[0], expected, 'native host locale');
     const bodyStarted = performance.now();
-    await require(${JSON.stringify(suite)}).run();
+    try { await require(${JSON.stringify(suite)}).run(); }
+    catch (error) {
+      const fs = require('node:fs/promises'), file = ${JSON.stringify(join(fixture.root, "host-result.json"))};
+      const existing = await fs.readFile(file, 'utf8').catch(() => '');
+      if (!existing) {
+        const temporary = file + '.' + process.pid;
+        await fs.writeFile(temporary, JSON.stringify({ passed: false, error: String(error.stack ?? error) }));
+        await fs.rename(temporary, file);
+      }
+      throw error;
+    }
     const suiteBodyMs = performance.now() - bodyStarted;
     const fs = require('node:fs/promises'), file = ${JSON.stringify(join(fixture.root, "host-result.json"))};
     const result = JSON.parse(await fs.readFile(file, 'utf8'));

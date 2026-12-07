@@ -7,9 +7,13 @@ export function inspectorLayout(size, ui, detached = false) {
   const viewportWidth = Math.max(1, finite(size.width, 0));
   const available = finite(size.height, 0) - finite(size.toolbar, 34) - finite(size.status, 23);
   const maximumHeight = Math.max(minimumHeight, available - (detached ? 0 : horizontalSeparator + previewMinimum + finite(size.previewToolbar, defaultPreviewToolbar)));
-  const [structure, data, properties] = viewportWidth >= 740 ? [180, 225, 210] : [144, 155, 176];
+  const minimums = viewportWidth >= 740 ? [180, 225, 210] : [144, 155, 176];
+  const dividers = detached ? separator : 2 * separator;
+  const total = minimums[0] + minimums[1] + (detached ? 0 : minimums[2]);
+  const scale = Math.min(1, Math.max(0, viewportWidth - dividers) / total);
+  const [structure, data, properties] = minimums.map(value => value * scale);
   if (detached) {
-    const width = Math.max(viewportWidth, structure + data + separator);
+    const width = viewportWidth;
     const first = clamp(finite(ui.detachedLeft, 45) * width / 100, structure + separator, width - data);
     const maximumTreeHeight = Math.max(minimumHeight, maximumHeight - horizontalSeparator - minimumHeight);
     const treeHeight = clamp(finite(ui.detachedUpper, 230), minimumHeight, maximumTreeHeight);
@@ -19,7 +23,7 @@ export function inspectorLayout(size, ui, detached = false) {
       treeHeight, maximumTreeHeight };
   }
   const height = clamp(finite(ui.upper, 230), minimumHeight, maximumHeight);
-  const width = Math.max(viewportWidth, structure + data + properties + 2 * separator);
+  const width = viewportWidth;
   const first = clamp(finite(ui.left, 30) * width / 100, structure + separator, width - data - properties - separator);
   const second = clamp(finite(ui.right, 66) * width / 100, first + data + separator, width - properties);
   return { mode: 'columns', width, height, minimumHeight, maximumHeight,

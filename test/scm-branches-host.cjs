@@ -77,9 +77,38 @@ exports.run = async function () {
     await until(async () => await git('branch', '--show-current') === 'remote-source', 'remote checkout');
     assert.equal(await git('rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/remote-source');
     await expectBranch('remote-source'); checks.push('remote-tracking-checkout');
-    // Exercise the real status indicator with colliding literal/task names and
-    // separate index/worktree images. Reading durable metadata proves a shelf,
-    // rather than a checkout that happened to retain dirty files.
+    // Git executes post-checkout after changing HEAD. The command must still report failure.
+    const hooks = path.join(fixture.root, '.git', 'trial-hooks');
+    await fs.mkdir(hooks);
+    await fs.writeFile(path.join(hooks, 'post-checkout'), "#!/bin/sh\necho 'post-checkout fixture failed' >&2\nexit 23\n", { mode: 0o700 });
+    await git('config', 'core.hooksPath', '.git/trial-hooks');
+    try {
+      await open(); await pick('local-source');
+      await expectBranch('local-source');
+      assert.equal(await git('branch', '--show-current'), 'local-source');
+      const failed = ru ? 'Git сообщил об ошибке после смены HEAD' : 'Git reported an error after changing HEAD';
+      await until(() => ui.workbench("document.body.innerText.includes(" + JSON.stringify(failed) + ") && document.body.innerText.includes('HEAD — local-source')"), 'checkout failure and actual destination');
+    } finally {
+      await git('config', '--unset', 'core.hooksPath');
+    }
+    await open(); await pick('remote-source'); await expectBranch('remote-source');
+    checks.push('post-checkout-error-keeps-actual-destination');
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(fixture.module));
+    await vscode.window.showTextDocument(document);
+    const beforeEdit = document.getText();
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(document.uri, new vscode.Position(0, 0), '// unsaved guard\n');
+    assert.ok(await vscode.workspace.applyEdit(edit));
+    await open(); await pick('develop');
+    const saveMessage = ru ? 'Сохраните или отмените' : 'Save or revert unsaved';
+    await until(() => ui.workbench("document.body.innerText.includes(" + JSON.stringify(saveMessage) + ")"), 'unsaved editor warning');
+    assert.equal(await git('branch', '--show-current'), 'remote-source');
+    assert.ok(document.isDirty && document.getText().startsWith('// unsaved guard'));
+    await vscode.window.showTextDocument(document);
+    await command('workbench.action.files.revert');
+    assert.equal(document.getText(), beforeEdit);
+    assert.equal(document.isDirty, false);
+    checks.push('unsaved-editor-blocks-switch');
     const relativeModule = path.relative(fixture.root, fixture.module).split(path.sep).join('/');
     const base = await fs.readFile(fixture.module);
     const staged = Buffer.concat([base, Buffer.from('\r\n// staged shelf bytes\r\n')]);
@@ -89,31 +118,16 @@ exports.run = async function () {
     await fs.writeFile(fixture.module, staged); await git('add', '--', relativeModule);
     await fs.writeFile(fixture.module, worktree); await fs.writeFile(untracked, untrackedBytes);
     await open(); await pick('develop');
-    await until(async () => await git('branch', '--show-current') === 'develop', 'literal develop checkout, not task/develop');
-    await expectBranch('develop');
-    assert.equal(await git('status', '--porcelain'), '', 'target branch has clean index and worktree');
-    assert.deepEqual(await fs.readFile(fixture.module), base);
-    await assert.rejects(fs.stat(untracked), { code: 'ENOENT' });
-    const shelfRoot = path.join(fixture.root, '.git', 'eska-shelves');
-    const shelves = [];
-    for (const id of await fs.readdir(shelfRoot)) {
-      try { shelves.push(JSON.parse(await fs.readFile(path.join(shelfRoot, id, 'metadata.json'), 'utf8')).shelf); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
-    }
-    const shelf = shelves.find(item => Buffer.from(item.branch).toString() === 'refs/heads/remote-source');
-    assert.ok(shelf, 'durable shelf belongs to the actual source branch');
-    assert.ok(shelf.files.some(item => Buffer.from(item.path).toString() === relativeModule));
-    assert.ok(await git('rev-parse', '--verify', `refs/eska/shelves/${shelf.id}`), 'shelf protects real Git objects');
-    checks.push('literal-develop-clean-with-source-shelf');
-    await open(); await pick('remote-source');
-    await until(async () => await git('branch', '--show-current') === 'remote-source', 'return through branch status UI');
-    await expectBranch('remote-source');
+    const dirtyMessage = ru ? 'Закоммитьте изменения' : 'Commit pending changes';
+    await until(() => ui.workbench("document.body.innerText.includes(" + JSON.stringify(dirtyMessage) + ")"), 'dirty checkout warning');
+    assert.equal(await git('branch', '--show-current'), 'remote-source');
+    await assert.rejects(fs.stat(path.join(fixture.root, '.git', 'eska-shelves')), { code: 'ENOENT' });
     const indexBytes = (await execFile('git', ['-C', fixture.root, 'show', `:${relativeModule}`], { env: gitEnv, encoding: 'buffer' })).stdout;
-    assert.deepEqual(indexBytes, staged, 'staged blob restored byte for byte');
-    assert.deepEqual(await fs.readFile(fixture.module), worktree, 'saved worktree restored byte for byte');
-    assert.deepEqual(await fs.readFile(untracked), untrackedBytes, 'untracked BSL restored byte for byte');
+    assert.deepEqual(indexBytes, staged, 'staged blob preserved byte for byte');
+    assert.deepEqual(await fs.readFile(fixture.module), worktree, 'saved worktree preserved byte for byte');
+    assert.deepEqual(await fs.readFile(untracked), untrackedBytes, 'untracked BSL preserved byte for byte');
     assert.ok((await git('status', '--porcelain', '-z')).split('\0').includes(`MM ${relativeModule}`), 'partial staging remains separate');
-    checks.push('status-ui-return-restores-staged-worktree-untracked-bytes');
+    checks.push('status-ui-refuses-and-preserves-staged-worktree-untracked-bytes');
     await assertOwners(); checks.push('single-monitor-single-indicator-no-native-duplicate');
     const config = vscode.workspace.getConfiguration('eska.explorer', vscode.Uri.file(fixture.root));
     const oldMode = config.inspect('scm.mode')?.workspaceFolderValue;

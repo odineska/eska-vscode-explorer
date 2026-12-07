@@ -4,6 +4,33 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { frame, until } = require('./webview-host.cjs');
 
+/** Change an unrelated descriptor after the committed object's first real lookup. */
+async function createAcrossInvalidation(explorer, forms, unrelated) {
+  const tree = explorer.tree, project = forms.project, request = tree.request.bind(tree);
+  let committedId, applies = 0, invalidated = false;
+  tree.request = async (...args) => {
+    if (args[1] === 'metadata/applyObject') applies++;
+    const result = await request(...args);
+    if (args[1] === 'metadata/applyObject') committedId = result.objectId;
+    if (committedId && !invalidated && args[1] === 'metadata/reveal' && args[2]?.objectId === committedId) {
+      invalidated = true;
+      const old = await fs.readFile(unrelated, 'utf8');
+      const updated = old.replace('<Comment/>', '<Comment>External edit</Comment>');
+      assert.notEqual(updated, old);
+      await fs.writeFile(unrelated, updated);
+      await tree.refresh(project);
+      assert.notEqual(project.info.generation, result.generation);
+    }
+    return result;
+  };
+  try {
+    await vscode.commands.executeCommand('eska.explorer.createObject', forms);
+    assert.ok(invalidated);
+    assert.equal(applies, 1);
+    await until(() => explorer.view.selection[0]?.node?.id?.objectId === committedId, 'exact object selected across invalidation');
+  } finally { tree.request = request; }
+}
+
 /** Public commands, native review webviews and real metadata publication use an isolated host. */
 exports.run = async function () {
   const fixture = JSON.parse(process.env.ESKA_HOST_FIXTURE);
@@ -57,7 +84,8 @@ exports.run = async function () {
       await vscode.workspace.getConfiguration('eska.explorer').update('treeLanguage', locale, vscode.ConfigurationTarget.Workspace);
       await until(() => explorer.treeLanguage === locale, 'tree locale changed');
       inputs.push(locale === 'en-US' ? 'NativeForm' : 'РусскаяФорма');
-      await vscode.commands.executeCommand('eska.explorer.createObject', forms);
+      if (locale === 'ru-RU') await createAcrossInvalidation(explorer, forms, descriptor('NativeForm'));
+      else await vscode.commands.executeCommand('eska.explorer.createObject', forms);
       assert.deepEqual(errors, []);
       const name = locale === 'en-US' ? 'NativeForm' : 'РусскаяФорма';
       await until(() => explorer.view.selection[0]?.node?.label?.text === name, 'created form selected');

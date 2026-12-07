@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile, chmod, rm, realpath, readFile } from "node:fs/promises";
 import { join, resolve, delimiter } from "node:path";
-import { compareVersions, findGlobal, parseRelease, checkUpdate, assertCargoRelease, runProbe, fetchText } from "../out/installation.js";
+import { bootstrapCommand, compareVersions, findGlobal, parseRelease, checkUpdate, assertCargoRelease, runProbe, fetchText } from "../out/installation.js";
 import { parseHandshake, API_VERSION, MAX_HEADER, MAX_REQUEST, MAX_RESPONSE } from "../out/protocol.js";
 
 /** Installation checks use only their own disposable prefix under the shared playground. */
@@ -67,6 +67,21 @@ test("read-only probes reap SIGTERM-resistant processes on timeout and cancellat
 });
 
 /** Oversized and interrupted downloads cannot reach an installer or leave the reader open. */
+test("bootstrap preserves installer text and marks Windows PowerShell scripts as UTF-8 exactly once", async t => {
+  const original = globalThis.fetch;
+  deferCleanup(t, () => { globalThis.fetch = original; });
+  for (const prefix of ["", "\uFEFF"]) {
+    const script = prefix + '# Пример установки\r\n';
+    globalThis.fetch = async () => new Response(script);
+    const command = await bootstrapCommand(undefined, { version: "0.47.0", installer: "https://example.invalid/installer" });
+    try {
+      const expected = process.platform === "win32" ? "\uFEFF# Пример установки\r\n" : script;
+      const file = process.platform === "win32" ? command.args.at(-1) : command.args[0];
+      assert.deepEqual(await readFile(file), Buffer.from(expected, "utf8"));
+    } finally { await command.dispose(); }
+  }
+});
+
 test("downloads reject HTTP failures, oversized bodies and cancellation", async t => {
   const original = globalThis.fetch;
   deferCleanup(t, () => { globalThis.fetch = original; });

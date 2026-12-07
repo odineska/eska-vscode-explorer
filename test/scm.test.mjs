@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
-import { resolve, relative, join, win32 } from 'node:path';
+import { resolve, relative, join, isAbsolute, sep, win32 } from 'node:path';
 import { sourceKey } from '../out/source.js';
 import { message } from '../out/messages.js';
 import { changeCaption, changeIdentity, insideRepository, matchChanges, monitoredChanges } from '../out/scm-model.js';
@@ -52,6 +52,11 @@ function context(base = root) {
 const viewId = 'eska.explorer.scm';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+function containsPath(parent, candidate) {
+  const remainder = relative(parent, candidate);
+  return !isAbsolute(remainder) && remainder.split(sep)[0] !== '..';
+}
+
 function setup(repositories = [repository()], trees = [context()], manifests = new Map(), commitGenerator) {
   const registered = new Map(), invoked = [], warnings = [], errors = [], snapshots = [], settings = new Map(), progress = [];
   const gitChanged = new EventEmitter(), received = new EventEmitter();
@@ -59,10 +64,10 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
   const git = { canUseNativeToolbar: () => true, async runNativeToolbarCommand(repo, id) {
     invoked.push([id, repo.rootUri.fsPath]);
     if (id.startsWith('gigacode.')) repo.inputBox.value = 'Сгенерировано';
-  }, retryScm() {}, modeFor: root => projects.find(project => project.root === root || project.root.startsWith(root + '/'))?.mode, onDidChange: gitChanged.event, get repositories() { return this.api.repositories; },
+  }, retryScm() {}, modeFor: root => projects.find(project => containsPath(root, project.root))?.mode, onDidChange: gitChanged.event, get repositories() { return this.api.repositories; },
     api: { repositories, getRepository(value) {
       return [...this.repositories].sort((a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length).find(repo =>
-        value.fsPath === repo.rootUri.fsPath || value.fsPath.startsWith(repo.rootUri.fsPath + '/'));
+        containsPath(repo.rootUri.fsPath, value.fsPath));
     }, toGitUri: (value, ref) => ({ ...value, scheme: 'git', ref }) } };
   const visibility = new EventEmitter();
   const view = { visible: true, onDidChangeVisibility: visibility.event, onDidDispose: () => disposable,
@@ -318,6 +323,98 @@ test('foreign files, forged contexts, stale revisions and removed rows cannot mu
   await h.command('discard', row);
   assert.equal(repo.calls.length, 0);
   assert.equal(h.warnings.length, 0);
+});
+
+test('only an unchanged ordinary staged row can survive a view revision for Unstage', async t => {
+  const repo = repository(root, []);
+  repo.scmProvider = 'eska';
+  const version = { head: 'a'.repeat(40), headRef: 'refs/heads/main', id: 'b'.repeat(40), mode: 0o100644 };
+  const original = { ...change(file, Status.IndexModified), indexEntry: version };
+  repo.state.indexChanges = [original];
+  const writes = [];
+  let supported = true;
+  repo.unstageModified = async (uri, expected, validate) => {
+    await validate();
+    writes.push([uri.fsPath, expected]);
+    return supported;
+  };
+  const h = setup([repo]); t.after(() => h.provider.dispose());
+  await h.ready();
+  const [row] = h.rows(), old = { eskaScmRevision: h.snapshot().revision };
+  h.provider.invalidate();
+  await h.command('unstage', row, old);
+  assert.deepEqual(writes, [[original.uri.fsPath, version]]);
+  assert.deepEqual(h.errors, []);
+  for (const extra of [
+    { eskaScmSelection: [row.key, 'another'] }, { eskaScmSelectionRanges: [{ start: 0, end: 0 }] },
+    { eskaScmUnstageToken: 'invalid' }, { webview: 'another.view' },
+  ]) await h.command('unstage', row, { ...old, ...extra });
+  h.vscode.workspace.textDocuments = [{ uri: original.uri, isDirty: true }];
+  await h.command('unstage', row, old);
+  h.vscode.workspace.textDocuments = [];
+  assert.equal(writes.length, 1);
+  assert.equal(h.errors.length, 5);
+  supported = false;
+  await h.command('unstage', row, old);
+  assert.equal(writes.length, 2);
+  assert.equal(h.errors.length, 6);
+  assert.deepEqual(repo.calls, []); // Unsupported under lock must never fall back to a path-only write.
+});
+
+test('current Unstage never falls back after another writer replaces the selected blob', async t => {
+  const repo = repository(root, []);
+  repo.scmProvider = 'eska';
+  const version = { head: 'a'.repeat(40), headRef: 'refs/heads/main', id: 'b'.repeat(40), mode: 0o100644 };
+  const displayed = { ...change(file, Status.IndexModified), indexEntry: version };
+  repo.state.indexChanges = [displayed];
+  let staged = version.id, guarded = 0;
+  repo.unstageModified = async (_uri, expected, validate) => {
+    await validate();
+    assert.deepEqual(expected, version);
+    guarded++;
+    // The last status still describes the click. An independent writer wins
+    // before the UI handles the backend refusal, as in the real CLI race.
+    staged = 'c'.repeat(40);
+    return false;
+  };
+  repo.revert = async () => { staged = version.head; };
+  const h = setup([repo]); t.after(() => h.provider.dispose()); await h.ready();
+  await h.command('unstage', h.rows()[0]);
+  assert.equal(guarded, 1);
+  assert.equal(staged, 'c'.repeat(40));
+  assert.equal(h.errors.length, 1);
+  assert.equal(h.rows().length, 1);
+  assert.deepEqual(repo.calls, []);
+});
+
+test('old Unstage tokens expire on blob, mode, HEAD, path, rename and removal, including a row that returns', async t => {
+  const repo = repository(root, []);
+  repo.scmProvider = 'eska';
+  let guardedCalls = 0;
+  repo.unstageModified = async () => { guardedCalls++; return false; };
+  const version = { head: 'a'.repeat(40), headRef: 'refs/heads/main', id: 'b'.repeat(40), mode: 0o100644 };
+  const original = { ...change(file, Status.IndexModified), indexEntry: version };
+  repo.state.indexChanges = [original];
+  const h = setup([repo]); t.after(() => h.provider.dispose()); await h.ready();
+  for (const edit of [
+    { indexEntry: { ...version, id: 'c'.repeat(40) } }, { indexEntry: { ...version, head: 'd'.repeat(40) } },
+    { indexEntry: { ...version, headRef: 'refs/heads/other' } }, { indexEntry: { ...version, mode: 0o100755 } }, change('other.bsl', Status.IndexModified),
+    { status: Status.IndexRenamed, renameUri: uri(join(source, 'moved.bsl')) }, undefined,
+  ]) {
+    const [row] = h.rows(), old = { eskaScmRevision: h.snapshot().revision };
+    repo.state.indexChanges = edit ? [{ ...original, ...edit }] : [];
+    h.provider.invalidate();
+    const before = h.errors.length;
+    await h.command('unstage', row, old);
+    assert.equal(h.errors.length, before + 1);
+    repo.state.indexChanges = [original];
+    h.provider.invalidate();
+    await h.command('unstage', row, old);
+    assert.equal(h.errors.length, before + 2);
+    assert.notEqual(h.rows()[0].context.eskaScmUnstageToken, row.context.eskaScmUnstageToken);
+    assert.equal(guardedCalls, 0);
+  }
+  assert.deepEqual(repo.calls, []);
 });
 
 test('commit selects the exact repository, shares the native draft and only acknowledges each attempt once', async t => {

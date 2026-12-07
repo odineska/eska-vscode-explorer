@@ -15,7 +15,7 @@ type AssignedTarget = { kind: "element"; id: number } | { kind: "attribute" | "c
 type Context = { tree: MetadataTree; entry: TreeEntry; path: string; snapshot: FormSnapshot; origin: string };
 type Request = { form: string; snapshot: string; operations: RecordValue[] };
 type Step = { operations: RecordValue[]; merge?: string };
-type Base = { context: Context; form: string; snapshot: string; schema: RecordValue; styleItemsRevision: number };
+type Base = { context: Context; form: string; snapshot: string; schema: RecordValue; catalogRevision: number; typeOptionsHash?: string | undefined };
 type Plan = { prepared: RecordValue; inputs: string[]; text: string; schema: RecordValue; targets: (AssignedTarget | undefined)[] };
 type Recovery = { snapshot: string; steps: Step[] };
 
@@ -98,16 +98,18 @@ export class FormEditor {
   private recovery: Recovery | undefined;
   private history = { undo: false, redo: false };
   private closed = false;
-  private conflict = false;
+  private conflict: "source" | "readonly" | undefined;
   private saving = false;
+  private pendingWrites = 0;
   private notice = "";
   private lastUnavailable = "";
   private revision = 0;
-  private styleItemsRevision = 0;
+  private catalogRevision = 0;
   private pending = Promise.resolve();
 
   constructor(private readonly current: () => Context | undefined,
     private readonly uri: (path: string) => Promise<vscode.Uri>,
+    private readonly settleReadonlyRule: (uri: vscode.Uri) => Promise<string | undefined>,
     private readonly changed: (render: boolean, selected?: AssignedTarget) => void,
     stored: unknown,
     private readonly persist: (value: Recovery | undefined) => Thenable<void>,
@@ -117,13 +119,20 @@ export class FormEditor {
 
   dispose(): void { this.closed = true; }
   get dirty(): boolean { return !!this.plan && this.plan.prepared.expectedOutputSnapshot !== this.base?.snapshot || !!this.recovery; }
+  get hasPendingWrite(): boolean { return this.pendingWrites > 0 || this.dirty; }
+
+  private enqueueWrite(task: () => Promise<void>): Promise<void> {
+    this.pendingWrites++;
+    return this.enqueue(task).finally(() => { this.pendingWrites--; });
+  }
+
   get overlay(): { text: string; version: string } | undefined {
     if (this.plan && this.dirty) return { text: this.plan.text, version: "eska-form-" + this.revision };
   }
   get schema(): RecordValue | undefined { return this.plan?.schema ?? this.base?.schema; }
   get status(): RecordValue {
     return {
-      dirty: this.dirty, saving: this.saving, conflict: this.conflict, notice: this.notice || this.lastUnavailable,
+      dirty: this.dirty, saving: this.saving, conflict: !!this.conflict, notice: this.notice || this.lastUnavailable,
       undo: !this.saving && !this.conflict && (this.steps.length ? this.cursor > 0 : this.history.undo),
       redo: !this.saving && !this.conflict && (this.steps.length ? this.cursor < this.steps.length : this.history.redo),
     };
@@ -135,21 +144,29 @@ export class FormEditor {
     return next;
   }
 
-  invalidateStyleItems(): void { this.styleItemsRevision++; }
+  invalidateCatalogs(): void { this.catalogRevision++; }
 
   private catalogCurrent(base: Base, context: Context): boolean {
-    return base.styleItemsRevision === this.styleItemsRevision && base.context.tree === context.tree
+    return base.catalogRevision === this.catalogRevision && base.context.tree === context.tree
       && base.context.entry.project === context.entry.project
       && base.context.snapshot.contextFingerprint === context.snapshot.contextFingerprint;
   }
 
-  synchronize(): Promise<void> {
+  synchronize({ readonlyChanged = false } = {}): Promise<void> {
     return this.enqueue(async () => {
       const context = this.current();
       if (this.plan) {
         // Check external changes even while the last valid draft remains visible.
-        try { if (this.base) await this.checkBase(this.base, this.plan.inputs); }
-        catch (error) { this.fail(error, true); }
+        try {
+          if (this.base) {
+            await this.checkBase(this.base, this.plan.inputs);
+            if (readonlyChanged && this.conflict === "readonly") {
+              this.conflict = undefined;
+              this.notice = "";
+              this.changed(false);
+            }
+          }
+        } catch (error) { this.fail(error, true); }
         return;
       }
       const snapshot = context && diskSnapshot(context);
@@ -165,9 +182,18 @@ export class FormEditor {
         }
         return;
       }
-      if (this.base && this.base.snapshot === snapshot && this.catalogCurrent(this.base, context)) return;
-      if (this.steps.length) this.reset();
       try {
+        if (!this.conflict && this.base && this.base.snapshot === snapshot && this.catalogCurrent(this.base, context)) {
+          if (readonlyChanged) {
+            await this.checkSourceBuffers(context, [context.path]);
+            if (this.notice === "editLocked") {
+              this.notice = "";
+              this.changed(false);
+            }
+          }
+          return;
+        }
+        if (this.steps.length) this.reset();
         const base = await this.loadBase(context);
         if (this.recovery) {
           if (this.recovery.snapshot !== base.snapshot) throw new ExplorerError("sourceChanged");
@@ -181,7 +207,8 @@ export class FormEditor {
         } else this.changed(false);
       } catch (error) {
         this.lastUnavailable = this.message(error);
-        if (this.recovery) this.conflict = true;
+        if (this.recovery) this.conflict = "source";
+        else if (this.lastUnavailable === "editLocked") this.clearLockedBase();
         this.changed(false);
       }
     });
@@ -196,9 +223,11 @@ export class FormEditor {
     this.checkContext(context);
     const form = context.entry.node.id.objectId;
     const cached = this.base && this.catalogCurrent(this.base, context) ? this.base.schema : undefined;
-    const styleItemsRevision = this.styleItemsRevision;
+    const catalogRevision = this.catalogRevision;
     const application = context.snapshot.application;
-    const schemaParams = { form, includeTypes: true };
+    const previous = this.base?.context.tree === context.tree && this.base.context.entry.project === context.entry.project
+      ? this.base : undefined;
+    const schemaParams = { form, includeTypes: true, ifTypeOptionsHash: previous?.typeOptionsHash ?? null };
     const requestSchema = () => context.tree.request(context.entry.project, "metadata/formEditSchema", schemaParams);
     const [value, history] = await Promise.all([
       cached ? requestSchema() : context.tree.request(context.entry.project, "metadata/formEditSchema", {
@@ -217,14 +246,21 @@ export class FormEditor {
       throw new ExplorerError("protocolInvalid");
     const source = await existingSource(context.entry.project.info.sourcePath, value.path);
     if (sourceKey(context.path) !== sourceKey(source)) throw new ExplorerError("protocolInvalid");
-    const { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions, conditionalAppearance, dynamicListAppearance, typeOptions, additionalColumns, writable } = value;
+    const { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions, conditionalAppearance, dynamicListAppearance, additionalColumns, writable, typeOptionsHash } = value;
+    let typeOptions = value.typeOptions;
+    if (typeOptionsHash !== undefined) {
+      if (!hash(typeOptionsHash)) throw new ExplorerError("protocolInvalid");
+      if (typeOptions === undefined && previous?.typeOptionsHash === typeOptionsHash) typeOptions = previous.schema.typeOptions;
+      if (!isRecord(typeOptions)) throw new ExplorerError("protocolInvalid");
+    }
     const schema = { nodes, elementKinds, definitionKinds, propertyCaptions, choiceCaptions,
       conditionalAppearance, dynamicListAppearance, typeOptions, additionalColumns, writable, styleItems: cached ? cached.styleItems : value.styleItems };
-    const base = { context, form, snapshot, schema, styleItemsRevision };
+    const base = { context, form, snapshot, schema, catalogRevision, typeOptionsHash };
     await this.checkBase(base);
     this.base = base;
-    this.conflict = false;
+    this.conflict = undefined;
     this.history = { undo: history.undo === true, redo: history.redo === true };
+    if (writable && (this.notice === "editLocked" || this.notice === "editSavedRefresh")) this.notice = "";
     this.lastUnavailable = writable ? "" : "editLocked";
     return base;
   }
@@ -232,7 +268,7 @@ export class FormEditor {
   receive(value: RecordValue, respond: (value: RecordValue) => void): Promise<void> {
     const { id, action } = value;
     if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return Promise.resolve();
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       let selected: AssignedTarget | undefined;
       try {
         if (action === "discard") {
@@ -276,7 +312,7 @@ export class FormEditor {
 
   applyClipboard(operation: RecordValue, sourceSnapshot?: string, confirm?: () => Promise<boolean>): Promise<string | undefined> {
     let applied: string | undefined;
-    return this.enqueue(async () => {
+    return this.enqueueWrite(async () => {
       const base = this.writable();
       if (this.dirty || sourceSnapshot && sourceSnapshot !== base.snapshot) throw new ExplorerError("sourceChanged");
       if (confirm) {
@@ -332,7 +368,7 @@ export class FormEditor {
     this.cursor = 0;
     this.plan = undefined;
     this.recovery = undefined;
-    this.conflict = false;
+    this.conflict = undefined;
     this.history = { undo: false, redo: false };
     this.lastUnavailable = "";
   }
@@ -349,7 +385,9 @@ export class FormEditor {
     this.checkContext(context);
     const uri = await this.uri(context.path);
     this.checkContext(context);
-    if (uri.scheme !== "file" || configuredReadOnlyResource(uri, "xml")) throw new ExplorerError("requestFailed", "property_read_only");
+    const ownedRule = uri.scheme === "file" && configuredReadOnlyResource(uri, "xml") ? await this.settleReadonlyRule(uri) : undefined;
+    this.checkContext(context);
+    if (uri.scheme !== "file" || configuredReadOnlyResource(uri, "xml", ownedRule)) throw new ExplorerError("requestFailed", "property_read_only");
     if (await hasDirtySource(paths, vscode.workspace.textDocuments))
       throw new ExplorerError("requestFailed", "creation_dirty_source");
     this.checkContext(context);
@@ -365,6 +403,7 @@ export class FormEditor {
   }
 
   private writable(): Base {
+    if (this.conflict === "readonly") throw new ExplorerError("requestFailed", "property_read_only");
     if (this.conflict) throw new ExplorerError("sourceChanged");
     if (!this.base?.schema.writable) throw new ExplorerError("requestFailed", "property_read_only");
     return this.base;
@@ -434,6 +473,19 @@ export class FormEditor {
     return selected;
   }
 
+  private clearLockedBase(): void {
+    this.base = undefined;
+    this.history = { undo: false, redo: false };
+    this.conflict = undefined;
+    this.lastUnavailable = "editLocked";
+  }
+
+  private committedRefreshError(error: unknown): ExplorerError {
+    if (this.message(error) === "editLocked") this.clearLockedBase();
+    else this.conflict = "source";
+    return new ExplorerError("requestFailed", "form_committed_refresh_required");
+  }
+
   private async save(): Promise<void> {
     const base = this.writable(), plan = this.plan;
     if (!plan || !this.dirty) return;
@@ -457,9 +509,9 @@ export class FormEditor {
       await this.loadBase(base.context);
       this.notice = "editSaved";
     } catch (error) {
-      const failure = committed ? new ExplorerError("requestFailed", "form_committed_refresh_required") : error;
+      const failure = committed ? this.committedRefreshError(error) : error;
       this.notice = this.message(failure, true);
-      this.conflict = true;
+      if (!committed) this.conflict = "source";
       throw failure;
     } finally {
       this.saving = false;
@@ -488,10 +540,7 @@ export class FormEditor {
       this.base = { ...base, snapshot: result.snapshot };
       this.history = { undo: false, redo: false };
       try { await this.loadBase(base.context); }
-      catch {
-        this.conflict = true;
-        throw new ExplorerError("requestFailed", "form_committed_refresh_required");
-      }
+      catch (error) { throw this.committedRefreshError(error); }
       this.notice = action === "undo" ? "editUndone" : "editRedone";
     } finally {
       this.saving = false;
@@ -501,7 +550,10 @@ export class FormEditor {
 
   private fail(error: unknown, checkOnly: boolean): void {
     const message = this.message(error);
-    if (this.dirty && (message === "editConflict" || message === "editDirty" || message === "editLocked")) this.conflict = true;
+    if (this.dirty && (message === "editConflict" || message === "editDirty" || message === "editLocked")) {
+      if (error instanceof ExplorerError && error.domain === "property_read_only") this.conflict ??= "readonly";
+      else this.conflict = "source";
+    }
     if (checkOnly && this.notice === message) return;
     this.notice = message;
     this.changed(false);

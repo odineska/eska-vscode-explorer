@@ -6,7 +6,7 @@ import { isRecord, MAX_RESPONSE, ExplorerError } from "./protocol.js";
 import { nativePath, resolveSourcePath, sourceKey } from "./source.js";
 import { findTool } from "./tooling/inspect.js";
 import { Status } from "./git-status.js";
-import type { GitChange } from "./git-api.js";
+import type { GitChange, IndexEntryVersion } from "./git-api.js";
 
 export interface ScmMonitorSnapshot {
   readonly branch: string | undefined;
@@ -45,6 +45,10 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
     try { branch = nativePath({ value: repository.branch, encoding: repository.branch_encoding as "utf-8" | "percent" }); }
     catch (error) { if (!(error instanceof ExplorerError && error.code === "unsupportedPath")) throw error; }
   }
+  const headRef = value.index_head_ref;
+  if (headRef !== undefined && (typeof headRef !== "string" || headRef.includes("\0")
+    || !(repository.head === "detached" ? headRef === "HEAD" : repository.head === "attached" && headRef.startsWith("refs/")
+      && (headRef.startsWith("refs/heads/") ? headRef.slice("refs/heads/".length) : headRef) === branch))) return invalid();
   const commit = repository.commit === null ? undefined : repository.commit as string;
   if ((repository.head === "unborn") !== (commit === undefined)) return invalid();
   const pathOf = (value: Record<string, unknown>, field: string, encodingField: string): string | undefined => {
@@ -53,27 +57,48 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
     catch (error) { if (error instanceof ExplorerError && error.code === "unsupportedPath") return undefined; throw error; }
   };
   const entryKey = (value: Record<string, unknown>, field: string, encoding: string): string => JSON.stringify([value[encoding], value[field]]);
-  const entries = new Map<string, { value: Record<string, unknown>; path: string | undefined }>();
-  const decodedPaths = new Set<string>();
+  const entries = new Map<string, { value: Record<string, unknown>; path: string | undefined; indexPosition: number }>();
+  const decodedPaths = new Map<string, string>();
+  const caseCollisions = new Set<string>();
   const mergeChanges: GitChange[] = [], indexChanges: GitChange[] = [], workingTreeChanges: GitChange[] = [], untrackedChanges: GitChange[] = [];
-  for (const change of value.changes) {
+  const versions = new Map<number, IndexEntryVersion>();
+  if (value.index_entries !== undefined) {
+    if (!Array.isArray(value.index_entries) || value.index_entries.length > value.changes.length) return invalid();
+    for (const entry of value.index_entries) {
+      if (!isRecord(entry) || !commit || typeof entry.change_index !== "number" || !Number.isSafeInteger(entry.change_index)
+        || entry.change_index < 0 || entry.change_index >= value.changes.length || versions.has(entry.change_index)
+        || typeof entry.id !== "string" || entry.id.length !== commit.length || !/^[0-9a-f]+$/.test(entry.id)
+        || entry.mode !== 0o100644 && entry.mode !== 0o100755) return invalid();
+      versions.set(entry.change_index, { head: commit, ...(typeof headRef === "string" && { headRef }), id: entry.id, mode: entry.mode });
+    }
+  }
+  for (const [position, change] of value.changes.entries()) {
     if (!isRecord(change) || typeof change.path !== "string" || !pathEncodings.has(change.path_encoding)
       || !(change.index === null || kinds.has(change.index)) || !(change.worktree === null || kinds.has(change.worktree))
       || change.index === null && change.worktree === null) return invalid();
     const path = pathOf(change, "path", "path_encoding"), key = entryKey(change, "path", "path_encoding");
-    if (entries.has(key) || path !== undefined && decodedPaths.has(sourceKey(path))) return invalid();
-    entries.set(key, { value: change, path });
+    if (entries.has(key)) return invalid();
+    entries.set(key, { value: change, path, indexPosition: indexChanges.length });
+    const version = versions.get(position);
+    if (version && (change.index !== "modified" || change.worktree === "conflict")) return invalid();
     if (path === undefined) continue;
-    decodedPaths.add(sourceKey(path));
+    const physicalKey = sourceKey(path), previous = decodedPaths.get(physicalKey);
+    if (previous !== undefined) {
+      // Two spellings may share one Windows file only for a verified index rename below.
+      if (previous === path || caseCollisions.has(physicalKey)) return invalid();
+      caseCollisions.add(physicalKey);
+    }
+    decodedPaths.set(physicalKey, path);
     const uri = vscode.Uri.file(path);
-    const add = (items: GitChange[], status: number): void => { items.push({ uri, originalUri: uri, status }); };
+    const add = (items: GitChange[], status: number): void => {
+      items.push({ uri, originalUri: uri, status, ...(status === Status.IndexModified && version && { indexEntry: version }) });
+    };
     if (change.index === "conflict" || change.worktree === "conflict") { add(mergeChanges, Status.BothModified); continue; }
     if (change.index !== null) add(indexChanges, change.index === "added" || change.index === "intent_to_add" ? Status.IndexAdded : change.index === "deleted" ? Status.IndexDeleted : Status.IndexModified);
     if (change.worktree === "untracked") add(untrackedChanges, Status.Untracked);
     else if (change.worktree !== null) add(workingTreeChanges, change.worktree === "deleted" ? Status.Deleted : change.worktree === "type_changed" ? Status.TypeChanged
       : change.worktree === "added" || change.worktree === "intent_to_add" ? Status.IntentToAdd : Status.Modified);
   }
-  const indexPositions = new Map(indexChanges.map((change, index) => [sourceKey(change.uri.fsPath), index]));
   const mergePositions = new Map(mergeChanges.map((change, index) => [sourceKey(change.uri.fsPath), index]));
   const removedIndex = new Set<number>();
   if (value.renames !== undefined) {
@@ -85,16 +110,21 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
       const fromKey = entryKey(rename, "from", "from_encoding"), toKey = entryKey(rename, "to", "to_encoding");
       const old = entries.get(fromKey), current = entries.get(toKey);
       if (!old || !current || old.value.index !== "deleted" || current.value.index !== "added"
+        || old.value.worktree === "conflict" || current.value.worktree === "conflict"
         || fromKey === toKey || used.has(fromKey) || used.has(toKey)) return invalid();
       used.add(fromKey); used.add(toKey);
       if (from === undefined || to === undefined) continue;
-      const oldIndex = indexPositions.get(sourceKey(from)), newIndex = indexPositions.get(sourceKey(to));
-      if (oldIndex === undefined || newIndex === undefined) return invalid();
+      if (sourceKey(from) === sourceKey(to)) {
+        if (from === to || old.value.worktree !== null || !caseCollisions.delete(sourceKey(from))) return invalid();
+      }
+      const oldIndex = old.indexPosition, newIndex = current.indexPosition;
+      if (indexChanges[oldIndex]?.status !== Status.IndexDeleted || indexChanges[newIndex]?.status !== Status.IndexAdded) return invalid();
       const uri = vscode.Uri.file(to), originalUri = vscode.Uri.file(from);
       indexChanges[newIndex] = { uri, originalUri, renameUri: uri, status: Status.IndexRenamed };
       removedIndex.add(oldIndex);
     }
   }
+  if (caseCollisions.size) return invalid();
   if (value.conflicts !== undefined) {
     if (!Array.isArray(value.conflicts)) return invalid();
     const used = new Set<string>();
@@ -141,6 +171,7 @@ export class ScmMonitorLines {
 }
 interface Session {
   target: ScmMonitorTarget; child?: ChildProcessWithoutNullStreams; snapshot?: ScmMonitorSnapshot;
+  executable?: string; pausedFor?: string;
   flushTimer?: NodeJS.Timeout; reconcileTimer?: NodeJS.Timeout;
   paths: Set<string>; pathBytes: number; refresh: boolean; blocked: boolean;
 }
@@ -150,6 +181,8 @@ const newSession = (target: ScmMonitorTarget): Session => ({ target, paths: new 
 export class ScmMonitors implements vscode.Disposable {
   private readonly sessions = new Map<string, Session>();
   private disposed = false;
+  private readonly paused = new Set<string>();
+  private readonly children = new Map<ChildProcessWithoutNullStreams, { key: string; closed: Promise<void> }>();
   private events: vscode.Disposable[] = [];
   constructor(private readonly changed: (root: string) => void, private readonly log: (message: string) => void) {}
   synchronize(targets: readonly ScmMonitorTarget[]): void {
@@ -164,6 +197,34 @@ export class ScmMonitors implements vscode.Disposable {
     }
     this.synchronizeEvents();
   }
+  /** Drain only this host's monitors using the executable being replaced, including children already stopping. */
+  async withPausedExecutable<T>(path: string, action: () => Promise<T>): Promise<T> {
+    const key = sourceKey(realpathSync(path));
+    if (this.paused.has(key)) throw new Error("SCM component update in progress");
+    this.paused.add(key);
+    const closed = Promise.all([...this.children.values()].filter(child => child.key === key).map(child => child.closed));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      for (const session of this.sessions.values()) if (session.executable === key) {
+        session.pausedFor = key;
+        this.stop(session);
+      }
+      await Promise.race([closed, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("SCM monitor did not close")), 10000);
+      })]);
+      return await action();
+    } finally {
+      clearTimeout(timer);
+      void closed.then(() => {
+        this.paused.delete(key);
+        for (const [id, session] of this.sessions) if (session.pausedFor === key && !this.disposed) {
+          delete session.pausedFor;
+          void this.start(id, session);
+        }
+      });
+    }
+  }
+
   get(root: string): ScmMonitorSnapshot | undefined { return this.sessions.get(sourceKey(root))?.snapshot; }
   restart(root: string): void {
     const key = sourceKey(root), old = this.sessions.get(key);
@@ -227,8 +288,12 @@ export class ScmMonitors implements vscode.Disposable {
       const executable = await findTool("eska-vcs", "eska-vcs", dirname(session.target.projectExecutable));
       if (!current()) return;
       if (!executable) { fail("unavailable"); return; }
+      session.executable = sourceKey(executable);
+      if (this.paused.has(session.executable)) { session.pausedFor = session.executable; return; }
       const child = spawn(executable, ["--project-dir", session.target.root, "monitor", "--events-stdin", "--format", "json"], { cwd: session.target.root, shell: false, windowsHide: true });
       session.child = child;
+      const closed = new Promise<void>(resolve => child.once("close", () => { this.children.delete(child); resolve(); }));
+      this.children.set(child, { key: session.executable, closed });
       const active = (): boolean => current() && session.child === child;
       // The view can use its existing Git state while a large checkout's first status is read.
       const lines = new ScmMonitorLines(value => {
@@ -257,7 +322,7 @@ export class ScmMonitors implements vscode.Disposable {
   private stop(session: Session): void {
     if (session.flushTimer) clearTimeout(session.flushTimer); delete session.flushTimer;
     if (session.reconcileTimer) clearInterval(session.reconcileTimer); delete session.reconcileTimer;
-    session.paths.clear(); session.pathBytes = 0; session.refresh = false;
+    session.paths.clear(); session.pathBytes = 0; session.refresh = false; session.blocked = false;
     const child = session.child; delete session.child;
     if (child) { child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy(); child.kill(); }
   }

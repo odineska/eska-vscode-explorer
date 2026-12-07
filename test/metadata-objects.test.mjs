@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import { join, resolve } from 'node:path';
 import { objectCapability, objectSchema, objectPlan } from '../out/metadata-object-protocol.js';
 import { MetadataObjects } from '../out/metadata-objects.js';
-import { verifyObjectSources } from '../out/metadata-object-review.js';
+import { verifyCommittedSource, verifyObjectSources } from '../out/metadata-object-review.js';
 import { resolveSourcePath } from '../out/source.js';
 import { MetadataTree } from '../out/tree.js';
 import { Connection } from '../out/connection.js';
@@ -105,7 +105,7 @@ function harness(root, options = {}) {
     return{schemaVersion:1,changed:true,objectId:params.prepared.request.operation==='delete'?'original':'twin',snapshot:params.prepared.expectedOutputSnapshot};
   } };
   current=tree;ui=new MetadataObjects(api,()=>options.readOnly===true);
-  return{ui,calls,requests,messages,inputDefaults,inputTitles,inputValidations,schemaCalls,picks,progress,reviews,run:()=>ui.run(tree,entry,options.operation??'copy',()=>current,options.locale??'ru-RU',()=>{throw new Error('unexpected legacy creation');})};
+  return{ui,calls,requests,messages,inputDefaults,inputTitles,inputValidations,schemaCalls,picks,progress,reviews,run:async()=>(await ui.run(tree,entry,options.operation??'copy',()=>current,options.locale??'ru-RU'))?.node};
 }
 
 for(const scenario of [{name:'dirty original input',dirty:'before'},{name:'dirty input during review',dirty:'review'},{name:'disk conflict',changed:true},
@@ -470,4 +470,17 @@ for (const operation of ["create", "copy", "delete"]) test(`standard attributes 
     assert.deepEqual(value.inputTitles, []);
     assert.deepEqual(value.picks, []);
   }
+});
+
+test('committed navigation refuses a different ID or changed bytes at the same logical ID',async t=>{
+  const root=await fixture(t), path=wire('owner.xml'), id={kind:'object',objectId:'created'};
+  const node={node:{id},project:{info:{sourcePath:wire(root)}}};
+  const files=[{path,action:'create',before:null,after:{bytes:Buffer.byteLength(original),snapshot:hash(original)}}];
+  const tree={async request(project,method,params){assert.equal(project,node.project);assert.equal(method,'metadata/source');
+    assert.deepEqual(params.node,id);return {sources:[{role:{kind:'descriptor'},path}]};}};
+  const receipt={node:id,files};
+  await verifyCommittedSource(tree,node,receipt,()=>{});
+  await assert.rejects(verifyCommittedSource(tree,{...node,node:{id:{kind:'object',objectId:'other'}}},receipt,()=>{}),{code:'protocolInvalid'});
+  await writeFile(join(root,'owner.xml'),original.replace('Original','Replaced'));
+  await assert.rejects(verifyCommittedSource(tree,node,receipt,()=>{}),{code:'sourceChanged'});
 });

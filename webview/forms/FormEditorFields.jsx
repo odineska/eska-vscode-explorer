@@ -202,7 +202,7 @@ function ValueEditor(props) {
     case 'font':
       return <FormFontEditor strings={s} styleItems={props.schema.styleItems} qualifiers={props.qualifiers} change={props.change} invalid={props.invalid}/>;
     case 'boolean':
-      return <input type="checkbox" aria-label={props.label} checked={['true', '1'].includes(text())}
+      return <input type="checkbox" aria-label={props.label} prop:indeterminate={!!props.mixed} checked={!props.mixed && ['true', '1'].includes(text())}
         onChange={event => changeText(String(event.currentTarget.checked))}/>;
     case 'localized':
       return <LocalizedFields values={localized(value(), defaultLanguage(props.model))} language={defaultLanguage(props.model)}

@@ -73,7 +73,7 @@ export function FormEditor(props) {
               <TablePartEditor node={selection()} strings={s} submit={submit}/>
             </Match>
             <Match when={selection()}>
-              <FormStructureEditor intent={intent} placement={props.draft.placement} strings={s} node={selection()} schema={schema()}
+              <FormStructureEditor scriptVariant={c.state.model?.scriptVariant} intent={intent} placement={props.draft.placement} strings={s} node={selection()} schema={schema()}
                 locale={locale()} submit={submit}/>
             </Match>
           </Switch>

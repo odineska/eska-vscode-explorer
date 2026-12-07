@@ -2,12 +2,13 @@ import * as vscode from "vscode";
 import { createHash, randomBytes } from "node:crypto";
 import { clipboardFragment, choosePasteBindings, reviewPasteBindings } from "./clipboard.js";
 import type { ClipboardFragment } from "./clipboard.js";
-import { readFile, realpath } from "node:fs/promises";
+import { watchFile, unwatchFile, type Stats } from "node:fs";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, extname, basename } from "node:path";
 import { ExplorerError, isRecord, projectEnabled, type WirePath } from "../protocol.js";
 import { existingSource, nativePath, resolveSource, isForm, sourceKey } from "../source.js";
 import { relativeFile, revealFile } from "../reveal.js";
-import { type MetadataTree, type TreeEntry, nodeKey } from "../tree.js";
+import { type MetadataTree, type ProjectTree, type TreeEntry, nodeKey } from "../tree.js";
 import type { Connection } from "../connection.js";
 import { querySnapshot } from "../query/text-transfer.js";
 import { inspectorIcons } from "../icons.js";
@@ -34,7 +35,7 @@ function clipboardElement(value: unknown): value is ClipboardElement {
 type InputPath = Pick<FormInput, "root" | "path">;
 type InputLocation = Pick<FormDependency, "id" | "root" | "path" | "role">;
 type InputRoot = { wire: WirePath; path: string };
-interface Frame { panel: vscode.WebviewPanel; role: Role; ready: boolean; pendingReveal?: ElementIdentity; editSchema?: Record<string, unknown> | undefined }
+interface Frame { panel: vscode.WebviewPanel; role: Role; ready: boolean; pendingReveal?: { identity: ElementIdentity; preserveFocus: boolean }; editSchema?: Record<string, unknown> | undefined }
 interface View {
   key: string; path: string; entry: TreeEntry; tree: MetadataTree; application: string | undefined; title: string; frames: Map<Role, Frame>;
   client: FormSession | undefined; snapshot: FormSnapshot | undefined; nodes: Map<string, FormNode>; selected: ElementIdentity | undefined; identities?: ElementIdentity[];
@@ -84,10 +85,19 @@ export class FormPreviewService implements vscode.Disposable {
   constructor(private readonly context: vscode.ExtensionContext, private readonly connection: Connection,
     private readonly tree: () => MetadataTree | undefined, private readonly ensureTree: () => Promise<MetadataTree | undefined>,
     private readonly application: () => string | undefined, private readonly locale: () => string,
-    private readonly sourceUri: (path: string) => Promise<vscode.Uri>, private readonly log: (value: string) => void) {
+    private readonly sourceUri: (path: string) => Promise<vscode.Uri>,
+    private readonly settleReadonlyRule: (uri: vscode.Uri) => Promise<string | undefined>, private readonly log: (value: string) => void) {
     const changed = (document: vscode.TextDocument) => { void this.documentChanged(document).catch(error => this.log(String(error))); };
     this.disposables.push(vscode.workspace.onDidChangeTextDocument(event => changed(event.document)), vscode.workspace.onDidSaveTextDocument(changed),
-      vscode.workspace.onDidCloseTextDocument(changed), connection.beforeStop(() => this.suspend()),
+      vscode.workspace.onDidCloseTextDocument(changed),
+      vscode.workspace.onDidChangeConfiguration(event => {
+        for (const view of this.views.values()) {
+          if (!view.editor || !this.canEdit(view)) continue;
+          const uri = vscode.Uri.file(view.path);
+          if (event.affectsConfiguration("files.readonlyInclude", uri) || event.affectsConfiguration("files.readonlyExclude", uri))
+            void view.editor.synchronize({ readonlyChanged: true }).catch(error => this.log("form_edit_policy " + String(error)));
+        }
+      }), connection.beforeStop(() => this.suspend()),
       vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, { deserializeWebviewPanel: (panel, state) => this.restore(panel, state) }));
   }
   private strings(): Record<string, string> { return formStrings(this.locale()); }
@@ -113,6 +123,10 @@ export class FormPreviewService implements vscode.Disposable {
     });
     this.opening.set(key, create); try { return await create; } finally { this.opening.delete(key); }
   }
+  pendingWritePaths(): string[] {
+    return [...this.views.values()].filter(view => view.editor?.hasPendingWrite).map(view => view.path);
+  }
+
   private inspectorKey(key: string): string {
     return createHash("sha256").update(key).digest("hex");
   }
@@ -190,7 +204,7 @@ export class FormPreviewService implements vscode.Disposable {
       const origin = view.inputs.get(sourceKey(view.path));
       if (!origin || origin !== view.snapshot.model.root.identity.source) return undefined;
       return { tree: view.tree, entry: view.entry, path: view.path, snapshot: view.snapshot, origin };
-    }, this.sourceUri, (render, selected) => {
+    }, this.sourceUri, this.settleReadonlyRule, (render, selected) => {
       if (selected?.kind === "element" && view.snapshot) {
         view.identities = [];
         view.selected = { ...view.snapshot.model.root.identity, key: { kind: "xml", value: String(selected.id) } };
@@ -244,8 +258,24 @@ export class FormPreviewService implements vscode.Disposable {
       async () => await reviewPasteBindings(bindings, strings) && this.clipboard === clipboard && this.canEdit(view));
   }
 
+  private readonly attributeGestures = new WeakMap<View, {key: string, snapshot: View["snapshot"]}>();
+
   private async receive(view: View, frame: Frame, value: unknown): Promise<void> {
     if (view.closed || this.disposed || !isRecord(value)) return;
+    if (view.frames.get(frame.role) === frame && value.type === "attributeGesture" && frame.role === "main") {
+      this.attributeGestures.delete(view);
+      if (typeof value.key === "string" && this.canEdit(view)) this.attributeGestures.set(view, {key:value.key, snapshot:view.snapshot});
+      void view.frames.get("preview")?.panel.webview.postMessage({type:"attributeGesture", key:this.attributeGestures.get(view)?.key});
+      return;
+    }
+    if (view.frames.get(frame.role) === frame && value.type === "placeAttribute" && frame.role === "preview") {
+      const gesture = this.attributeGestures.get(view);
+      this.attributeGestures.delete(view);
+      if (gesture && gesture.key === value.key && gesture.snapshot === view.snapshot && this.canEdit(view)) {
+        void view.frames.get("main")?.panel.webview.postMessage({type:"placeAttribute", key:gesture.key, parent:value.parent, before:value.before});
+      }
+      return;
+    }
     if (value.type === "formDraft" && view.frames.get(frame.role) === frame) {
       const action = value.action;
       const operations = value.operations;
@@ -283,7 +313,7 @@ export class FormPreviewService implements vscode.Disposable {
       frame.ready = true;
       view.previewNavigation ??= parsePreviewNavigation(value.previewNavigation) ?? { pages: {}, collapsed: {} };
       this.publish(view, true, frame);
-      if (frame.pendingReveal) this.showOnForm(view, frame.pendingReveal);
+      if (frame.pendingReveal) this.showOnForm(view, frame.pendingReveal.identity, frame.pendingReveal.preserveFocus);
       return;
     }
     if (value.type === "inspectorState" && frame.role === "main" && view.frames.get("main") === frame) {
@@ -351,7 +381,7 @@ export class FormPreviewService implements vscode.Disposable {
       return;
     }
     if (value.type === "showOnForm" && isIdentity(value.identity)) {
-      this.showOnForm(view, value.identity);
+      this.showOnForm(view, value.identity, value.preserveFocus === true);
       return;
     }
     if (value.type === "copyInspectorType" && frame.role === "main" && typeof value.value === "string" && value.value.length <= 262_144) {
@@ -360,6 +390,15 @@ export class FormPreviewService implements vscode.Disposable {
       return;
     }
     if (value.type === "detach") { await this.detach(view); return; }
+    if (view.frames.get(frame.role) === frame && this.canEdit(view) &&
+      (value.type === "editSelectedTitle" && frame.role === "preview" || value.type === "returnPreviewFocus" && frame.role === "main")) {
+      const target = view.frames.get(frame.role === "preview" ? "main" : "preview");
+      const id = view.selected?.key.kind === "xml" ? Number(view.selected.key.value) : undefined;
+      if (!target || (value.type === "editSelectedTitle" && !Number.isSafeInteger(id))) return;
+      target.panel.reveal(undefined, false);
+      void target.panel.webview.postMessage({type:value.type, id});
+      return;
+    }
     if (value.type === "revealPreview") { view.frames.get("preview")?.panel.reveal(); return; }
     if (value.type === "dock") { const main = view.frames.get("main") ?? this.frame(view, "main"); view.frames.get("preview")?.panel.dispose(); main.panel.reveal(); this.publish(view); return; }
     if (value.type === "source") { view.navigation++; await vscode.window.showTextDocument(await this.openSource(view.path), { preview: false }); return; }
@@ -393,12 +432,12 @@ export class FormPreviewService implements vscode.Disposable {
       await this.locate(view, value.target as unknown as FormTarget);
     }
   }
-  private showOnForm(view: View, identity: ElementIdentity): void {
+  private showOnForm(view: View, identity: ElementIdentity, preserveFocus = false): void {
     const target = view.frames.get("preview") ?? view.frames.get("main");
     if (!target || view.selected === undefined || identityKey(view.selected) !== identityKey(identity)) return;
-    if (!target.ready) { target.pendingReveal = identity; return; }
+    if (!target.ready) { target.pendingReveal = { identity, preserveFocus }; return; }
     delete target.pendingReveal;
-    target.panel.reveal(undefined, false);
+    if (!preserveFocus) target.panel.reveal(undefined, false);
     void target.panel.webview.postMessage({ type: "showOnForm", identity });
   }
 
@@ -585,13 +624,49 @@ export class FormPreviewService implements vscode.Disposable {
     this.clearWatchers(view);
     view.inputs = inputs;
     view.watchKey = key;
+    const formChanges = new Map<string, () => void>();
+    for (const [file, source] of view.formInputs) {
+      if (watched.has(file)) formChanges.set(file, this.watchFormInput(view, file, source));
+    }
     for (const root of roots.values()) {
       this.watchFiles(view, new vscode.RelativePattern(root, "**/*"), uri => {
         const path = sourceKey(uri.fsPath);
-        if (/[\\/](?:StyleItems|Styles)[\\/]/.test(uri.fsPath)) view.editor?.invalidateStyleItems();
-        if (watched.has(path) || isResourceCandidate(uri.fsPath)) this.schedule(view);
+        if (/[\\/](?:StyleItems|Styles)[\\/]/.test(uri.fsPath)) view.editor?.invalidateCatalogs();
+        const formChanged = formChanges.get(path);
+        if (formChanged) formChanged();
+        else if (watched.has(path) || isResourceCandidate(uri.fsPath)) this.schedule(view);
       });
     }
+  }
+  /** Git replaces files by pathname. A recursive workspace watcher can coalesce those
+   * events or skip an excluded directory. Keep an exact watch for each open form input. */
+  private watchFormInput(view: View, file: string, source: FormInputSource): () => void {
+    let active = true;
+    let sequence = 0;
+    const check = async () => {
+      const token = ++sequence;
+      const snapshot = view.snapshot;
+      const dependency = snapshot?.dependencies.find(input => input.id === source.id);
+      if (dependency?.version === null) {
+        try {
+          const path = await existingSource(source.root, source.path);
+          if ((await stat(path)).size <= 16 * 1024 * 1024) {
+            const hash = createHash("sha256").update(await readFile(path)).digest("hex");
+            // A pending refresh may already have read an intermediate checkout.
+            if (hash === dependency.snapshot && snapshot === view.snapshot && !view.running && view.phase === "ready") return;
+          }
+        } catch { /* A removed or unreadable input also goes through the normal refresh. */ }
+      }
+      if (active && token === sequence) this.schedule(view);
+    };
+    const changed = () => { void check(); };
+    const onStat = (current: Stats, previous: Stats) => {
+      if (current.mtimeMs !== previous.mtimeMs || current.ctimeMs !== previous.ctimeMs || current.size !== previous.size
+        || current.ino !== previous.ino || current.nlink !== previous.nlink) changed();
+    };
+    watchFile(file, { persistent: false, interval: 500 }, onStat);
+    view.watchers.push({ dispose: () => { active = false; unwatchFile(file, onStat); } });
+    return changed;
   }
   private async readPalette(client: FormSession, snapshot: FormSnapshot, node: FormNode): Promise<FormPalette | undefined> {
     if (!client.limits.propertyPalette || snapshot.status !== "ready") return;
@@ -616,6 +691,7 @@ export class FormPreviewService implements vscode.Disposable {
       const showSchema = frame.role === "main" || this.connection.state.kind === "ready" && this.connection.state.formLayoutEdit;
       const schema = showSchema ? view.editor?.schema : undefined;
       const updateSchema = showSchema && frame === initializeNavigation || frame.editSchema !== schema;
+      const reuseTypeOptions = frame !== initializeNavigation && schema?.typeOptions !== undefined && schema.typeOptions === frame.editSchema?.typeOptions;
       frame.editSchema = schema;
       void frame.panel.webview.postMessage({ type: "state", sequence: ++view.sequence, title: frame.panel.title,
       previewTheme: view.inspectorState?.ui.previewTheme ?? "vscode", role: frame.role, phase: view.phase, notice: view.notice, locale: this.locale(), culture: Intl.DateTimeFormat().resolvedOptions().locale, os: process.platform, strings: this.strings(), detached: view.frames.has("preview"), handlerNavigation: view.client?.limits.handlerNavigation === true, handlerAuthoring: view.client?.limits.handlerAuthoring === true, referenceData: view.client?.limits.referenceData === true,
@@ -624,7 +700,8 @@ export class FormPreviewService implements vscode.Disposable {
       restore: { path: view.path, application: view.application ?? view.snapshot?.application ?? undefined, role: frame.role },
       draftStatus: view.editor?.status ?? null,
       propertySearch: view.client?.limits.propertySearch === true,
-      ...(updateSchema ? { editSchema: schema ?? null } : {}),
+      ...(updateSchema ? reuseTypeOptions ? { editSchema: { ...schema, typeOptions: undefined }, reuseTypeOptions: true }
+        : { editSchema: schema ?? null } : {}),
       authoring: !!view.editor?.schema?.writable && this.canEdit(view),
       formAttributeRename: this.connection.state.kind === "ready" && this.connection.state.formAttributeRename === true,
       formLayoutEdit: this.connection.state.kind === "ready" && this.connection.state.formLayoutEdit === true,
@@ -786,7 +863,7 @@ export class FormPreviewService implements vscode.Disposable {
   }
 
   /** Reconnect only to the replacement tree supplied by the owning Explorer, preserving the visible last model. */
-  changed(tree: MetadataTree | undefined): void {
+  changed(tree: MetadataTree | undefined, declarations?: ProjectTree): void {
     for (const view of this.views.values()) {
       if (!tree || (view.tree === tree && !projectEnabled(view.entry.project.info))) {
         this.clearWatchers(view);
@@ -795,10 +872,14 @@ export class FormPreviewService implements vscode.Disposable {
         view.phase = "disconnected";
         view.notice = this.strings().disconnected!;
         this.publish(view, false);
-      } else if (view.suspended || view.tree !== tree
+        continue;
+      }
+      const catalogsChanged = view.tree === tree && view.entry.project === declarations && view.editor !== undefined;
+      if (catalogsChanged) view.editor?.invalidateCatalogs();
+      // The root declaration notification can arrive after checkout refreshed the form XML.
+      // Ordinary metadata repaints leave the open editor and its input watchers alone.
+      if (catalogsChanged || view.suspended || view.tree !== tree
         || view.activityKey !== JSON.stringify(tree.projects.map(project => [project.key, projectEnabled(project.info)]))) {
-        // Metadata repaint notifications also cover unrelated modules. Known
-        // form inputs have their own watchers; only context changes reopen them.
         view.suspended = false;
         this.schedule(view);
       }

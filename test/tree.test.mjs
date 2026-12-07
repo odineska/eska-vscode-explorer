@@ -186,7 +186,9 @@ test("an invalidated in-flight expansion retries; older and gapped notifications
       return responses('1', '1', { nodes: [] });
     },
   };
-  const tree = new MetadataTree(connection, { sessionId: 's', projects: [info] }, () => {}, (...args) => recoveries.push(args));
+  const declarations = [];
+  const tree = new MetadataTree(connection, { sessionId: 's', projects: [info] },
+    (_entries, project) => { if (project) declarations.push(project); }, (...args) => recoveries.push(args));
   const [root] = await tree.roots();
   const pending = tree.children(root);
   assert.equal(tree.children(root), pending, 'concurrent expansion uses a single request');
@@ -202,6 +204,9 @@ test("an invalidated in-flight expansion retries; older and gapped notifications
   notify('metadata/changed', responses('1', '3', { affected: [], requiresRefresh: false, requiresReopen: false }));
   assert.equal(root.children, undefined, 'event gap invalidates even at the same generation');
   assert.equal(recoveries.length, 1);
+  assert.deepEqual(declarations, [tree.projects[0], tree.projects[0]], 'root change and sequence gap invalidate the project catalog');
+  notify('metadata/changed', responses('2', '4', { affected: ['other-owner'], requiresRefresh: false, requiresReopen: false }));
+  assert.equal(declarations.length, 2, 'ordinary owner changes preserve the catalog');
   tree.dispose();
 });
 

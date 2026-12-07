@@ -115,7 +115,7 @@ async function frame(tab) {
         if(!owner||owner.targetId===workbenchTarget.id)continue;
       }
       try {
-        const result = await send('Runtime.evaluate', { contextId: candidate.id, expression: `(document.querySelector('.form-shell')?.dataset.formTitle ?? document.getElementById('title')?.textContent) === ${JSON.stringify(tab.state.title)}`, returnByValue: true }, candidate.sessionId, 500);
+        const result = await send('Runtime.evaluate', { contextId: candidate.id, expression: tab.selector ? `!!document.querySelector(${JSON.stringify(tab.selector)})` : `(document.querySelector('.form-shell')?.dataset.formTitle ?? document.getElementById('title')?.textContent) === ${JSON.stringify(tab.state.title)}`, returnByValue: true }, candidate.sessionId, 500);
         if (result.result?.value) { context = candidate; return true; }
       } catch {}
     }
@@ -201,6 +201,13 @@ async function frame(tab) {
       const result = await send('Runtime.evaluate', { contextId: context.id, expression, returnByValue: true, awaitPromise: true }, context.sessionId);
       if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
       return result.result?.value;
+    },
+    async typeText(text) {
+      await send('Input.insertText',{text},context.sessionId);
+    },
+    async mouse(type, point, pressed = false, modifiers = 0) {
+      await send('Input.dispatchMouseEvent',{type,...point,button:type==='mouseMoved'&&!pressed?'none':'left',
+        buttons:pressed?1:0,clickCount:type==='mouseMoved'?0:1,modifiers},context.sessionId);
     },
     /** Send trusted pointer events through this isolated webview's debugging session. */
     async dragHorizontally(selector, distance) {
@@ -317,8 +324,8 @@ async function frame(tab) {
       }
     },
     /** Deliver native key events to this webview without synthesizing DOM handlers. */
-    async key(key, code, virtualKey) {
-      const event = { key, code, windowsVirtualKeyCode: virtualKey, ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) };
+    async key(key, code, virtualKey, modifiers = 0) {
+      const event = { key, code, modifiers, windowsVirtualKeyCode: virtualKey, ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) };
       await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event }, context.sessionId);
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, context.sessionId);
     },

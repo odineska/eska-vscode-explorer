@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { EventEmitter } from 'node:events';
@@ -45,6 +45,25 @@ test('frames fragmented UTF-8 and multiple lines with a per-line byte bound', ()
   assert.throws(() => lines.push(Buffer.alloc(25, 65)));
   assert.throws(() => new ScmMonitorLines(() => {}).push(Buffer.from([255, 10])));
 });
+test('only a regular modified staged row carries its verified blob, mode and HEAD', () => {
+  const { parseScmSnapshot } = load(), value = snapshot();
+  value.changes = [{path: 'file', path_encoding: 'utf-8', index: 'modified', worktree: 'modified'}];
+  value.index_entries = [{change_index: 0, id: 'b'.repeat(40), mode: 0o100755}];
+  assert.equal(parseScmSnapshot(value, root).indexChanges[0].indexEntry.headRef, undefined);
+  value.index_head_ref = 'refs/heads/other';
+  assert.throws(() => parseScmSnapshot(value, root));
+  value.index_head_ref = 'refs/heads/main';
+  const parsed = parseScmSnapshot(value, root);
+  assert.equal(parsed.indexChanges[0].indexEntry.headRef, 'refs/heads/main');
+  assert.equal(parsed.indexChanges[0].indexEntry.id, 'b'.repeat(40));
+  assert.equal(parsed.indexChanges[0].indexEntry.mode, 0o100755);
+  assert.equal(parsed.indexChanges[0].indexEntry.head, value.repository.commit);
+  assert.equal(parsed.workingTreeChanges[0].indexEntry, undefined);
+  value.index_entries[0].mode = 0o120000;
+  assert.throws(() => parseScmSnapshot(value, root));
+  delete value.index_entries;
+  assert.equal(parseScmSnapshot(value, root).indexChanges[0].indexEntry, undefined);
+});
 test('real child streams publish snapshots and remain dormant after death until explicit restart', async () => {
   const children = [], logs = []; let changes = 0, launches = 0;
   const api = load({ './tooling/inspect.js': { findTool: async () => process.execPath }, 'node:child_process': {
@@ -68,6 +87,41 @@ test('real child streams publish snapshots and remain dormant after death until 
     await new Promise(resolve => setTimeout(resolve, 30)); assert.equal(logs.length, 1); assert.ok(changes >= 3);
   } finally { monitors.dispose(); for (const child of children) child.kill(); }
 });
+test('managed update drains its live monitor and resumes after failure without stopping a custom monitor', async () => {
+  const managed = realpathSync(process.execPath), custom = resolve('custom', 'eska-vcs');
+  const targets = [root, resolve('second')].map((directory, index) => ({
+    root: directory, projectExecutable: resolve(index ? 'custom' : 'managed', 'eska-project'),
+  }));
+  const children = [], closed = new Set();
+  const api = load({ './tooling/inspect.js': { findTool: async (_setting, _name, directory) =>
+    directory === resolve('custom') ? custom : managed }, 'node:child_process': {
+    spawn(executable) {
+      const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'pipe' });
+      child.once('close', () => closed.add(child.pid));
+      children.push({ child, executable });
+      return child;
+    },
+  } });
+  const monitors = new api.ScmMonitors(() => {}, () => {});
+  try {
+    monitors.synchronize(targets);
+    await waitFor(() => children.length === 2);
+    const old = children.find(item => item.executable === managed).child;
+    const other = children.find(item => item.executable === custom).child;
+    await assert.rejects(monitors.withPausedExecutable(managed, async () => {
+      assert.ok(closed.has(old.pid));
+      assert.ok(!other.killed);
+      monitors.synchronize(targets);
+      assert.equal(children.length, 2);
+      throw new Error('update refused');
+    }), /update refused/);
+    await waitFor(() => children.length === 3);
+    assert.equal(children[2].executable, managed);
+    assert.notEqual(children[2].child.pid, old.pid);
+    assert.ok(!other.killed);
+  } finally { monitors.dispose(); }
+});
+
 test('late executable discovery cannot start a removed or disposed monitor', async () => {
   let release, launches = 0;
   const api = load({ './tooling/inspect.js': { findTool: () => new Promise(resolve => { release = resolve; }) }, 'node:child_process': { spawn() { launches++; } } });
@@ -211,6 +265,30 @@ test('pairs validated index renames without dropping independent worktree change
     data => { data.changes[0].index = 'modified'; },
     data => { data.renames = {}; },
   ]) { const invalid = structuredClone(value); mutate(invalid); assert.throws(() => parseScmSnapshot(invalid, root)); }
+});
+test('only a verified case-only index rename can share one physical file', () => {
+  const source = createRequire(import.meta.url)('../out/source.js');
+  const {parseScmSnapshot} = load({'./source.js': {...source, sourceKey: path => source.sourceKey(path).toLowerCase()}});
+  const value = snapshot();
+  const change = (path, index, worktree = null) => ({path, path_encoding: 'utf-8', index, worktree});
+  value.changes = [change('new.txt', 'added', 'modified'), change('other', 'modified'), change('New.txt', 'deleted')];
+  value.renames = [{stage: 'index', from: 'New.txt', from_encoding: 'utf-8', to: 'new.txt', to_encoding: 'utf-8'}];
+  const result = parseScmSnapshot(value, root);
+  assert.equal(result.indexChanges.length, 2);
+  assert.equal(result.indexChanges[0].originalUri.fsPath, resolve(root, 'New.txt'));
+  assert.equal(result.indexChanges[0].uri.fsPath, resolve(root, 'new.txt'));
+  assert.equal(result.indexChanges[1].uri.fsPath, resolve(root, 'other'));
+  assert.equal(result.workingTreeChanges.length, 1);
+  assert.equal(result.workingTreeChanges[0].uri.fsPath, resolve(root, 'new.txt'));
+  for (const mutate of [
+    v => { v.renames = []; }, v => { v.renames[0].to = 'NEW.txt'; },
+    v => v.changes.push(change('NEW.txt', 'added')), v => v.changes.push(v.changes[0]),
+    v => { v.changes[2].worktree = 'modified'; }, v => { v.changes[0].worktree = 'conflict'; },
+    v => { v.changes[2].index = 'added'; }, v => v.renames.push(v.renames[0]),
+  ]) {
+    const invalid = structuredClone(value); mutate(invalid);
+    assert.throws(() => parseScmSnapshot(invalid, root));
+  }
 });
 test('maps every index conflict stage combination to native Git status', () => {
   const { parseScmSnapshot } = load(), statuses = [undefined, 17, 12, 15, 13, 14, 16, 18];

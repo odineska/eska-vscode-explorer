@@ -23,7 +23,8 @@ async function harness(t, options = {}) {
   const path = join(root, 'Form.xml');
   await writeFile(path, initial);
   const documents = [];
-  const api = { workspace: { textDocuments: documents, getConfiguration: () => ({ get: (_, fallback) => fallback }), getWorkspaceFolder: () => undefined } };
+  const api = { workspace: { textDocuments: documents, getConfiguration: () => ({ get: (key, fallback) => key === 'readonlyInclude' && options.locked ? { '**/Form.xml': true } : fallback }), getWorkspaceFolder: () => undefined } };
+  api.languages = { match: ({ pattern }) => pattern === '**/Form.xml' ? 10 : 0 };
   if (options.rename) {
     api.env = { language: options.locale ?? 'en' };
     api.Uri = { from: value => value };
@@ -53,7 +54,7 @@ async function harness(t, options = {}) {
     if (method === 'metadata/formEditSchema') {
       if (applied) await options.beforeRefresh?.();
       if (applied && options.failRefresh) throw Error('backend unavailable after commit');
-      return { ...draft, schemaVersion: 1, form: 'form-id', snapshot: sha(input), path: wire('Form.xml'),
+      return { ...draft, ...options.catalog?.(args), schemaVersion: 1, form: 'form-id', snapshot: sha(input), path: wire('Form.xml'),
         elementKinds: [], definitionKinds: [], propertyCaptions: {}, choiceCaptions: {}, writable: true };
     }
     if (method === 'metadata/formEditHistory') return { undo: cursor > 0, redo: cursor < history.length };
@@ -101,7 +102,8 @@ async function harness(t, options = {}) {
     // Deliberately retain the old preview while edits and their history are committed.
     snapshot: { dependencies: [{ id: 'own', role: 'form', version: null, snapshot: sha(initial) }] } };
   let recovery;
-  const editor = new module.exports.FormEditor(() => context, async () => ({ scheme: 'file', fsPath: path }), () => {}, options.recovery,
+  const editor = new module.exports.FormEditor(() => context, async () => ({ scheme: 'file', fsPath: path }),
+    async () => { assert.equal(options.locked, true); return undefined; }, () => {}, options.recovery,
     async value => { recovery = value; saved.push(value); if (value) await options.persistDraft?.(path); });
   await editor.synchronize();
   assert.equal(editor.schema?.writable, true, JSON.stringify(editor.status));
@@ -111,6 +113,45 @@ async function harness(t, options = {}) {
     property: { key: { name, namespace: 'http://v8.1c.ru/8.3/xcf/logform' }, qualifiers: [], value: { Text: value } } }] });
   return { editor, context, change, send, documents, responses, path, calls, saved, get recovery() { return recovery; }, get applied() { return applied; } };
 }
+
+test('catalog reuse requires the backend to confirm the precise retained hash', async t => {
+  const first = { choices: ['a'] }, next = { choices: ['b'] };
+  const hashA = 'a'.repeat(64), hashB = 'b'.repeat(64), calls = [];
+  const replies = [{ typeOptions: first, typeOptionsHash: hashA }, { typeOptionsHash: hashA },
+    { typeOptions: next, typeOptionsHash: hashB }, { typeOptions: first }, { typeOptions: next }];
+  const h = await harness(t, { catalog: args => { calls.push(args.ifTypeOptionsHash); return replies.shift(); } });
+  let n = 0;
+  for (const options of [first, next, first, next]) {
+    const xml = initial + ' '.repeat(++n);
+    await writeFile(h.path, xml);
+    h.context.snapshot.dependencies[0].snapshot = sha(xml);
+    await h.editor.synchronize();
+    assert.equal(h.editor.schema.typeOptions, options);
+  }
+  assert.deepEqual(calls, [null, hashA, hashA, hashB, null]);
+  h.editor.dispose();
+});
+
+test('a late project catalog notification revalidates the same form XML on B and back on A', async t => {
+  const catalogA = { choices: ['shared'] }, catalogB = { choices: ['shared', 'onlyB'] };
+  const hashA = 'a'.repeat(64), hashB = 'b'.repeat(64), requests = [];
+  let catalog = catalogA;
+  const h = await harness(t, { catalog: args => {
+    requests.push(args.ifTypeOptionsHash);
+    return { typeOptions: catalog, typeOptionsHash: catalog === catalogA ? hashA : hashB };
+  } });
+  for (const next of [catalogB, catalogA]) {
+    await h.editor.synchronize();
+    assert.equal(h.editor.schema.typeOptions, catalog);
+    catalog = next;
+    h.editor.invalidateCatalogs();
+    await h.editor.synchronize();
+    assert.equal(h.editor.schema.typeOptions, next);
+  }
+  assert.deepEqual(requests, [null, hashA, hashB]);
+  assert.equal(await readFile(h.path, 'utf8'), initial);
+  h.editor.dispose();
+});
 
 test('form changes are persisted immediately and history survives a delayed preview refresh', async t => {
   const h = await harness(t);
@@ -189,6 +230,54 @@ test('a refresh failure after commit reports the completed write and never repea
   h.editor.dispose();
 });
 
+
+test('a user lock acquired during post-commit refresh survives retries and releases cleanly', async t => {
+  const options = {};
+  const h = await harness(t, options);
+  // Native buffer closed and the designer is saving again. The user changes
+  // policy after the committed XML is visible but before the base reload ends.
+  options.beforeRefresh = () => { options.locked = true; };
+  await h.change('Title', 'Saved after alias');
+  assert.equal(h.responses.at(-1).message, 'editSavedRefresh');
+  assert.equal(h.editor.dirty, false);
+  h.context.snapshot.dependencies[0].snapshot = sha(await readFile(h.path));
+  for (let retry = 0; retry < 2; retry++) {
+    await h.editor.synchronize();
+    await h.change('Width', '75');
+    assert.equal(h.responses.at(-1).message, 'editLocked');
+    assert.equal(h.applied, 1);
+    assert.equal(await readFile(h.path, 'utf8'), initial.replace('Initial', 'Saved after alias'));
+  }
+  options.locked = false;
+  delete options.beforeRefresh;
+  await h.editor.synchronize();
+  await h.change('Width', '75');
+  assert.equal(h.responses.at(-1).message, undefined);
+  assert.equal(h.applied, 2);
+});
+
+for (const blocker of ['none', 'disk', 'dirty buffer']) test(`unlocking a draft rechecks its sources: ${blocker}`, async t => {
+  const options = {};
+  const h = await harness(t, options);
+  options.persistDraft = () => { options.locked = true; };
+  await h.change('Title', 'Protected draft');
+  assert.equal(h.responses.at(-1).message, 'editLocked');
+  assert.ok(h.recovery);
+  assert.equal(h.applied, 0);
+  const disk = blocker === 'disk' ? initial + '<!-- external -->' : initial;
+  if (blocker === 'disk') await writeFile(h.path, disk);
+  if (blocker === 'dirty buffer') h.documents.push({ uri: { scheme: 'file', fsPath: h.path }, isDirty: true });
+  options.locked = false;
+  await h.editor.synchronize({ readonlyChanged: true });
+  assert.equal(await readFile(h.path, 'utf8'), disk);
+  assert.equal(h.editor.dirty, true);
+  assert.equal(h.editor.status.conflict, blocker !== 'none');
+  assert.ok(h.editor.overlay.text.includes('Protected draft'));
+  await h.send('save');
+  assert.equal(h.responses.at(-1).message, blocker === 'none' ? undefined : 'editConflict');
+  assert.equal(h.applied, blocker === 'none' ? 1 : 0);
+  assert.equal(await readFile(h.path, 'utf8'), blocker === 'none' ? initial.replace('Initial', 'Protected draft') : disk);
+});
 
 test('automatic writes retain the schema during refresh and while the preview still contains the editor overlay', async t => {
   let h;

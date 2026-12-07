@@ -19,7 +19,11 @@ export function FormSearch(props) {
   });
   function choose(item) {
     if (!item) return;
-    if (item.kind === 'element') c.select(item.row.node, true);
+    if (item.kind === 'element') {
+      c.select(item.row.node, true);
+      if (c.state.detached) c.post({type:'showOnForm', identity:item.row.node.identity, preserveFocus:true});
+      else c.revealInPreview(item.row.node.identity);
+    }
     else c.revealData(item.row);
     if (item.property) c.revealProperty(item.property);
     setOpen(false);

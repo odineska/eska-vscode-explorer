@@ -12,7 +12,7 @@ export function openStructuralMenu(c, index, row, anchor, point) {
   const place = formAddPlacement(index.nodes, state.model.root, state.formLayout, row);
   const actions = [];
   const structuralEditing = c.writable() && (state.role === 'main' || state.formLayoutEdit);
-  if (structuralEditing && place) actions.push({id:'addElement',label:s.editAdd,icon:'add',run:()=>c.openEditor('addElement',target,undefined,place)});
+  if (structuralEditing && place) actions.push({id:'addElement',label:place.inside?s.editAddInside:s.editAdd,icon:'add',run:()=>c.openEditor('addElement',target,undefined,place)});
   const part = structuralEditing && target && state.editSchema?.nodes.find(node => targetKey(node.target) === targetKey(target));
   if (part?.tableParts?.length) actions.push({
     id: 'addTablePart', label: s.editAddTablePart, icon: 'add', run: () => c.openEditor('addTablePart', target),
@@ -22,7 +22,16 @@ export function openStructuralMenu(c, index, row, anchor, point) {
   });
   if (structuralEditing && targets.length) {
     actions.push({id:'move',label:s.editMove,icon:'move',run:()=>c.openEditor('move',target,undefined,{targets})});
-    if (targets.length === 1) actions.push({id:'copy',label:s.editCopy,icon:'copy',run:()=>c.openEditor('copy',target)}, {id:'remove',label:s.editRemove,icon:'remove',run:()=>c.openEditor('remove',target)});
+    if (targets.length === 1) {
+      const parent = index.nodes.get(row.parent)?.node;
+      const position = parent?.children.findIndex(child => child.key === row.key) ?? -1;
+      const adjacent = position >= 0 && ['InputField', 'CheckBoxField', 'LabelField'].includes(row.node.kind);
+      const next = adjacent && parent.children[position + 1];
+      const placement = adjacent ? { parent: elementTarget(parent, state.model.root),
+        before: next ? elementTarget(next, state.model.root)?.id : null } : undefined;
+      actions.push({id:'copy',label:adjacent?s.editDuplicate:s.editCopy,icon:'copy',run:()=>c.openEditor('copy',target,undefined,placement)},
+        {id:'remove',label:s.editRemove,icon:'remove',run:()=>c.openEditor('remove',target)});
+    }
     if (state.formLayoutEdit) {
       const parent = index.nodes.get(index.nodes.get(nodes[0]?.key)?.parent)?.node;
       const siblings = parent?.children ?? [];

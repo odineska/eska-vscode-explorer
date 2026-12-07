@@ -81,12 +81,15 @@ test('workspace aliases discover only their own root and snapshots retain the al
   try {
     const root = join(sandbox, 'repository'), alias = join(sandbox, 'alias'), foreign = join(sandbox, 'foreign');
     await mkdir(root); await mkdir(foreign); await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
-    let reportedRoot = root;
-    const { discoverScmRoot } = load(false, '', () => ({ root: reportedRoot, root_encoding: 'utf-8' }), {
+    let reportedRoot = root, cleanSwitch = false;
+    const { discoverScmRoot } = load(false, '', () => ({ root: reportedRoot, root_encoding: 'utf-8', safe_switch_available: true, clean_switch_available: cleanSwitch }), {
       './tooling/inspect.js': { findTool: async () => '/bin/eska-vcs' },
     });
     const target = await discoverScmRoot(alias, '/bin/eska-project');
     assert.equal(target.root, alias);
+    assert.equal(target.safeSwitchAvailable, false);
+    cleanSwitch = true;
+    assert.equal((await discoverScmRoot(alias, '/bin/eska-project')).safeSwitchAvailable, true);
     reportedRoot = foreign;
     assert.equal(await discoverScmRoot(alias, '/bin/eska-project'), undefined);
     const url = process.env.ESKA_SCM_TEST_OUT_DIR ? pathToFileURL(resolve(process.env.ESKA_SCM_TEST_OUT_DIR, 'scm-monitor.js')) : new URL('../out/scm-monitor.js', import.meta.url), require = createRequire(url), module = { exports: {} };
@@ -174,6 +177,87 @@ test('later batch failure reports localized partial completion and refreshes onc
   assert.equal(writes, 2); assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1); assert.equal(repo.state.HEAD.commit, 'b'.repeat(40));
   repo.dispose();
 });
+test('confirmed unstage invalidates only the selected index URI before full status completes', async () => {
+  let release, indexed = 'before';
+  const { EskaRepository, EskaScmFileSystemProvider, vscode, calls } = load(false, '', async args => {
+    if (args[3] === 'scm-unstage-modified') { indexed = 'after'; return { applied: true }; }
+    if (args[3] === 'scm-status') return new Promise(resolve => { release = resolve; });
+    return { content: Buffer.from(indexed).toString('base64') };
+  });
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const provider = new EskaScmFileSystemProvider(() => repo);
+  repo.exactUnstageAvailable = true;
+  const uri = vscode.Uri.file(resolve(root, 'selected')), other = vscode.Uri.file(resolve(root, 'neighbor'));
+  const target = repo.toGitUri(uri, '~'), neighbor = repo.toGitUri(other, '~'), head = repo.toGitUri(uri, 'HEAD');
+  for (const file of [target, neighbor, head]) await provider.readFile(file);
+  const events = []; provider.onDidChangeFile(list => events.push(...list.map(e => e.uri)));
+  const pending = repo.unstageModified(uri, { head:'a'.repeat(40), headRef:'refs/heads/main', id:'b'.repeat(40), mode:0o100644 }, () => {});
+  await until(() => release);
+  assert.equal(events.length, 1); assert.equal(events[0], target);
+  assert.equal(Buffer.from(await provider.readFile(target)).toString(), 'after');
+  assert.equal(Buffer.from(await provider.readFile(neighbor)).toString(), 'before');
+  assert.equal(Buffer.from(await provider.readFile(head)).toString(), 'before');
+  release(snapshot('a')); assert.equal(await pending, true);
+  assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1);
+  repo.dispose(); provider.dispose();
+});
+test('a synchronous Unstage refusal leaves the repository ready for another action', async () => {
+  const { EskaRepository, vscode, calls } = load(false, '', args => args[3] === 'scm-unstage-modified'
+    ? { applied: true } : snapshot('a'));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  repo.exactUnstageAvailable = true;
+  const uri = vscode.Uri.file(resolve(root, 'selected')), version = { head: 'a'.repeat(40), headRef:'refs/heads/main', id: 'b'.repeat(40), mode: 0o100644 };
+  try {
+    await assert.rejects(repo.unstageModified(uri, version, () => { throw Error('stale'); }), /stale/);
+    assert.equal(calls.length, 0);
+    await repo.status();
+    assert.equal(await repo.unstageModified(uri, version, () => {}), true);
+    assert.equal(calls.filter(a => a[3] === 'scm-unstage-modified').length, 1);
+  } finally { repo.dispose(); }
+});
+test('matching resident and explicit status publish once and refresh same-status index bytes', async () => {
+  const reads = [];
+  let content = 'before';
+  const { EskaRepository, vscode, calls } = load(false, '', args => args[3] === 'scm-blob'
+    ? { content: Buffer.from(content).toString('base64') }
+    : new Promise(resolve => reads.push(resolve)));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const state = () => {
+    const uri = vscode.Uri.file(resolve(root, 'file'));
+    return { ...snapshot('a'), indexChanges: [{ uri, originalUri: uri, status: 0 }] };
+  };
+  repo.accept(state());
+  assert.equal(Buffer.from(await repo.readBlob(vscode.Uri.file(resolve(root, 'file')), 'index')).toString(), 'before');
+  let events = 0;
+  repo.state.onDidChange(() => events++);
+  content = 'after';
+  const pending = repo.status();
+  repo.accept(state());
+  reads.shift()(state());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 0);
+  await pending;
+  assert.equal(events, 1);
+  assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1);
+  assert.equal(Buffer.from(await repo.readBlob(vscode.Uri.file(resolve(root, 'file')), 'index')).toString(), 'after');
+  repo.dispose();
+});
+
+test('same rename destination with a different source still reconciles', async () => {
+  const reads = [];
+  const { EskaRepository, vscode } = load(false, '', () => new Promise(resolve => reads.push(resolve)));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const uri = vscode.Uri.file(resolve(root, 'dest'));
+  const state = source => ({ ...snapshot('a'), indexChanges: [{ uri, originalUri: vscode.Uri.file(resolve(root, source)), renameUri: uri, status: 3 }] });
+  const pending = repo.status();
+  repo.accept(state('first'));
+  reads.shift()(state('second'));
+  await until(() => reads.length === 1);
+  reads.shift()(state('final'));
+  await pending;
+  assert.equal(repo.state.indexChanges[0].originalUri.fsPath, resolve(root, 'final'));
+  repo.dispose();
+});
 test('monitor events during status reconcile once and continuous updates never loop', async () => {
   const releases = [];
   const { EskaRepository, calls } = load(false, '', args => new Promise(resolve => releases.push(resolve)));
@@ -213,12 +297,12 @@ test('branch status follows resident HEAD, uses exact root and disposes without 
   repo.dispose(); assert.equal(controls[1].disposed, true); assert.equal(calls.length, 0);
 });
 
-test('selecting a local ref runs the public literal switch with shelves and refreshes once', async () => {
+test('selecting a local ref runs the public literal switch with an empty shelf result and refreshes once', async () => {
   const { EskaRepository, calls } = load(false, '', (args, options) => {
     if (args[2] === 'switch') {
       assert.equal(options.timeout, 0);
       assert.equal(options.signal, undefined);
-      return { schema_version: 1, operation: 'switch', dry_run: false, branch: args.at(-1), saved: {}, restored: null };
+      return { schema_version: 1, operation: 'switch', dry_run: false, branch: args.at(-1), saved: null, restored: null };
     }
     if (args[3] === 'scm-branches') return { branches: [{ name: 'main', name_encoding: 'utf-8' }, { name: 'feature/кириллица', name_encoding: 'utf-8' }, { name: '%FF', name_encoding: 'percent' }] };
     return snapshot('b');
@@ -229,16 +313,86 @@ test('selecting a local ref runs the public literal switch with shelves and refr
   const repo = new EskaRepository(root, '/eska-vcs', key => key, true, true, true, false, true, true);
   assert.deepEqual(Array.from(await repo.branches()), ['main', 'feature/кириллица']);
   const result = await repo.branchAction({ target: { kind: 'local', name: 'feature/кириллица' } });
-  assert.equal(result.saved, true);
+  assert.equal(result.saved, false);
   assert.equal(result.restored, false);
   assert.deepEqual(Array.from(calls[1]), ['--project-dir', root, 'switch', '--format', 'json', '--', 'feature/кириллица']);
   assert.equal(calls.filter(args => args[3] === 'scm-status').length, 1);
   assert.equal(repo.state.HEAD.commit, 'b'.repeat(40)); repo.dispose();
 });
 
+test('verified checkout publishes before the fallback read and preserves a later external HEAD', async () => {
+  let finishRead;
+  const commit = 'b'.repeat(40);
+  const { EskaRepository } = load(false, '', args => args[2] === 'switch'
+    ? { schema_version: 1, operation: 'switch', dry_run: false, branch: 'feature', saved: null, restored: null, verified_commit: commit }
+    : new Promise(resolve => { finishRead = resolve; }));
+  const repo = new EskaRepository(resolve('repo'), '/eska-vcs', key => key, true, true, true, false, true, true);
+  repo.accept(snapshot('a'));
+  const switching = repo.checkout('feature');
+  await new Promise(setImmediate);
+  assert.equal(repo.state.HEAD.name, 'feature');
+  assert.equal(repo.state.HEAD.commit, commit);
+  finishRead(snapshot('c'));
+  await switching;
+  assert.equal(repo.state.HEAD.commit, 'c'.repeat(40));
+  repo.dispose();
+});
+
+test('only a matching complete monitor snapshot can replace the fallback status after checkout', async () => {
+  for (const externalWrite of [false, true]) {
+    const root = resolve('repo'), clean = { ...snapshot('b'), head: 'attached' };
+    const { EskaRepository, vscode, calls } = load(false, '', args => {
+      if (args[2] !== 'switch') return changed;
+      repo.accept(externalWrite ? changed : clean);
+      return { schema_version: 1, operation: 'switch', dry_run: false, branch: 'main', saved: null,
+        restored: null, verified_commit: clean.commit };
+    });
+    const uri = vscode.Uri.file(resolve(root, 'late.xml'));
+    const changed = { ...clean, workingTreeChanges: [{ uri, originalUri: uri, status: 5 }] };
+    const repo = new EskaRepository(root, '/eska-vcs', key => key, true, true, true, false, true, true);
+    await repo.checkout('main');
+    assert.equal(calls.filter(args => args[3] === 'scm-status').length, Number(externalWrite));
+    assert.equal(repo.state.workingTreeChanges.length, Number(externalWrite));
+    repo.dispose();
+  }
+});
+
+test('a late monitor confirmation cancels only the verified checkout read and reconciles a subsequent write', async () => {
+  for (const order of ['match', 'match-then-write', 'write-then-match']) {
+    let started, finish, signal;
+    const reading = new Promise(resolve => { started = resolve; });
+    const root = resolve('repo'), clean = { ...snapshot('b'), head: 'attached' };
+    const { EskaRepository, vscode, calls } = load(false, '', (args, options) => {
+      if (args[2] === 'switch') return { schema_version: 1, operation: 'switch', dry_run: false, branch: 'main',
+        saved: null, restored: null, verified_commit: clean.commit };
+      if (signal) return dirty;
+      signal = options.signal;
+      started();
+      return new Promise((resolve, reject) => {
+        finish = resolve;
+        signal.addEventListener('abort', () => reject(new Error('status cancelled')), { once: true });
+      });
+    });
+    const repo = new EskaRepository(root, '/eska-vcs', key => key, true, true, true, false, true, true);
+    const uri = vscode.Uri.file(resolve(root, 'external.xml'));
+    const dirty = { ...clean, workingTreeChanges: [{ uri, originalUri: uri, status: 5 }] };
+    const switching = repo.checkout('main');
+    await reading;
+    if (order === 'write-then-match') repo.accept(dirty);
+    repo.accept(clean);
+    if (order === 'match-then-write') repo.accept(dirty);
+    assert.equal(signal.aborted, order !== 'write-then-match');
+    finish(dirty);
+    await switching;
+    assert.equal(repo.state.workingTreeChanges.length, Number(order !== 'match'));
+    assert.equal(calls.filter(args => args[3] === 'scm-status').length, order === 'match' ? 1 : 2);
+    repo.dispose();
+  }
+});
+
 test('checkout domain failures retain localized explanations and refresh the previous state', async () => {
   for (const [code, message] of [['command', 'scmBranchCheckoutFailed'], ['branch-missing', 'scmBranchMissing'],
-    ['target-checked-out', 'scmBranchOccupied'], ['moved-branch', 'scmBranchShelfBlocked']]) {
+    ['target-checked-out', 'scmBranchOccupied'], ['dirty', 'scmBranchPending'], ['source-changed', 'scmBranchChanged'], ['switch-needs-review', 'scmBranchReview'], ['command-after-switch', 'scmBranchCommandAfterSwitch HEAD — main.']]) {
     const { EskaRepository, calls } = load(false, '', args => args[2] === 'switch'
       ? { schema_version: 1, status: 'error', error: { code } } : snapshot('a'));
     const repo = new EskaRepository(resolve('repo'), '/eska-vcs', key => key, true, true, true, false, false, true);
@@ -306,6 +460,46 @@ test('cacheless readers coalesce concurrent blobs but release completed values',
   const next = provider.readFile(uri); await new Promise(resolve => setImmediate(resolve)); assert.equal(calls.length, 2);
   release({ content: 'Yg==' }); assert.equal(Buffer.from(await next).toString(), 'b');
   provider.dispose(); repo.dispose();
+});
+
+test('a multi-diff coalesces concurrent stat and read above the completed cache limit', async () => {
+  const waiting = [];
+  const { EskaRepository, EskaScmFileSystemProvider, vscode } = load(false, '', args =>
+    new Promise(done => waiting.push({ path: args.at(-1), done })));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const provider = new EskaScmFileSystemProvider(() => repo);
+  const uris = Array.from({ length: 128 }, (_, i) => repo.toGitUri(vscode.Uri.file(resolve(root, 'file-' + i)), ''));
+  try {
+    const stats = uris.map(uri => provider.stat(uri)), reads = uris.map(uri => provider.readFile(uri));
+    await new Promise(done => setImmediate(done));
+    const count = waiting.length;
+    for (const job of waiting) job.done({ content: Buffer.from(job.path).toString('base64') });
+    const [sizes, contents] = await Promise.all([Promise.all(stats), Promise.all(reads)]);
+    for (const [i, bytes] of contents.entries()) {
+      assert.equal(Buffer.from(bytes).toString(), 'file-' + i);
+      assert.equal(sizes[i].size, bytes.length);
+    }
+    assert.equal(count, uris.length);
+  } finally { provider.dispose(); repo.dispose(); }
+});
+
+test('an invalidated index read completing late returns the newer bytes', async () => {
+  const responses = [];
+  const { EskaRepository, vscode, calls } = load(false, '', () => new Promise(done => responses.push(done)));
+  const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
+  const uri = vscode.Uri.file(resolve(root, 'selected'));
+  try {
+    const first = repo.readBlob(uri, 'index');
+    repo.invalidateContent();
+    const later = repo.readBlob(uri, 'index');
+    await until(() => responses.length === 2);
+    responses[1]({ content: Buffer.from('fresh').toString('base64') });
+    assert.equal(Buffer.from(await later).toString(), 'fresh');
+    responses[0]({ content: Buffer.from('old').toString('base64') });
+    assert.equal(Buffer.from(await first).toString(), 'fresh');
+    assert.equal(Buffer.from(await repo.readBlob(uri, 'index')).toString(), 'fresh');
+    assert.equal(calls.length, 2);
+  } finally { repo.dispose(); }
 });
 
 test('blob reads retry against the restored owner when a mode transition disposes the monitored owner', async () => {

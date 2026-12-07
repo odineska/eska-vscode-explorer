@@ -5,7 +5,7 @@ import { property } from './editor-model.mjs';
 import { defaultInspectorUi, parseInspectorState } from '../../src/form-preview/inspector-state.js';
 
 /** Only UI state is persisted. Models and backend session handles are refreshed after reload. */
-export function controller(api) {
+export function controller(api, listen = true) {
   const saved = api.getState(), navigation = parsePreviewNavigation(saved?.ui) ?? {pages:{},collapsed:{}};
   const [presentation, set] = createStore({ role: 'main', phase: 'loading', sequence: 0, modelSequence: 0, locale: 'en-US', culture: 'en-US', os: 'linux', strings: {}, revision: null, formSessionId: null, detached: false, handlerNavigation: false, handlerAuthoring: false, referenceData: false,
     notice: '', restore: null, selectedKeys: [], selected: '', copiedType: false, authoring: false, formAttributeRename: false, formLayout: null, draftStatus: null, propertySearch: false, propertyMatches: null,
@@ -109,17 +109,37 @@ export function controller(api) {
     try { await draftAction(action); }
     finally { setReplaying(false); }
   }
-  let titleEditor, apiClipboard;
+  let titleEditor, apiClipboard, titleTargetId, titleOrigin;
+  const dragMessages = {};
+  function focusElementTitle(id) {
+    titleTargetId = id;
+    if (selection()?.key.value === String(id) && state.editSchema?.nodes.some(node=>node.target.kind==='element' && node.target.id===id)) {
+      titleTargetId = undefined;
+      ui('inspectedData', '');
+      revealProperty('Title');
+    }
+  }
   function registerClipboard(action) { apiClipboard = action; }
   function registerTitleEditor(action) {
     titleEditor = action;
     return () => { if (titleEditor === action) titleEditor = undefined; };
   }
   function historyKey(event) {
-    if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing
-      && !event.target?.closest?.('input:not([readonly]), textarea:not([readonly]), select, [contenteditable="true"], dialog')
-      && event.target?.closest?.('.form-tree, .form-preview-surface')
-      && writable() && !edit() && titleEditor?.()) {
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing;
+    const surface = event.target?.closest?.('.form-tree, .form-preview-surface');
+    if (plain && event.key === 'Escape' && titleOrigin && event.target?.closest?.('[data-edit-field="Title"] input')) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (titleOrigin === 'detached') post({type:'returnPreviewFocus'});
+      else titleOrigin.focus({preventScroll:true});
+      titleOrigin = undefined;
+      return;
+    }
+    if (plain && event.key === 'F2' && surface && writable() && !edit()
+      && !event.target?.closest?.('input:not([readonly]), textarea, select, [contenteditable="true"], dialog')) {
+      if (state.role === 'preview') post({type:'editSelectedTitle'});
+      else if (titleEditor?.()) titleOrigin = surface;
+      else return;
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -225,6 +245,13 @@ export function controller(api) {
     if (!value || typeof value !== 'object') return;
 
     try {
+      if (value.type === 'editSelectedTitle') {
+        if (value.id !== undefined) { titleOrigin = 'detached'; focusElementTitle(value.id); }
+        return;
+      }
+      if (value.type === 'returnPreviewFocus') { document.querySelector('.form-preview-surface')?.focus(); return; }
+      if (value.type === 'attributeGesture') { dragMessages.remoteGesture?.(value.key); return; }
+      if (value.type === 'placeAttribute') { void dragMessages.placeAttribute?.(value.key, value); return; }
       if (value.type === 'previewTheme' && ['vscode', 'light', 'dark'].includes(value.previewTheme)) {
         set(draft => { draft.ui.previewTheme = value.previewTheme; });
         persist();
@@ -293,7 +320,8 @@ export function controller(api) {
       const model = newModel ? prepare(value.model) : undefined;
       if (model) setModel(model);
       if (value.editSchema !== undefined || value.palette !== undefined) setSchema(previous => ({
-        editSchema: value.editSchema === undefined ? previous.editSchema : value.editSchema,
+        editSchema: value.editSchema === undefined ? previous.editSchema
+          : value.reuseTypeOptions === true && value.editSchema ? { ...value.editSchema, typeOptions: previous.editSchema?.typeOptions } : value.editSchema,
         palette: value.palette === undefined ? previous.palette : value.palette,
       }));
       let reveal = '';
@@ -319,6 +347,7 @@ export function controller(api) {
         }
       });
       if (value.selection) setSelection(value.selection);
+      if (titleTargetId !== undefined) focusElementTitle(titleTargetId);
       if (Array.isArray(value.identities)) set(draft => { draft.selectedKeys = value.identities.map(identity => key({identity})); });
       if (reveal) setTreeReveal(reveal);
       persist();
@@ -326,7 +355,7 @@ export function controller(api) {
       flush();
     }
   }
-  window.addEventListener('message', receive);
+  if (listen) window.addEventListener('message', receive);
   function revealInInspector(draft, selected, model = state.model) {
     if (draft.role !== 'main') return;
     const path = formElementPath(model?.root, selected);
@@ -339,7 +368,8 @@ export function controller(api) {
     return { changed };
   }
   function select(node, reveal = false, event, ordered) {
-    const previous = [...state.selectedKeys], anchor = state.selected;
+    const anchor = state.selected;
+    const previous = state.selectedKeys.length ? [...state.selectedKeys] : anchor ? [anchor] : [];
     if (event?.shiftKey && !ordered) {
       const visible = event.target?.closest?.('.form-preview-surface')?.querySelectorAll('[data-element]');
       if (visible) ordered = [...visible].filter(element=>element.getClientRects().length).map(element=>({key:element.dataset.element})).filter((item,index,items)=>items.findIndex(other=>other.key===item.key)===index);
@@ -399,7 +429,7 @@ export function controller(api) {
     flush();
   };
   post({ type: 'ready', ...(Object.keys(navigation.pages).length||Object.keys(navigation.collapsed).length?{previewNavigation:navigation}:{}) });
-  return { state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
+  return { receive, dragMessages, focusElementTitle, revealInPreview, state, selection, select, selectedNodes, isSelected, ui, post, previewReveal, treeReveal, showOnForm, copyType, openEditor, edit, editStatus, closeEditor,
     busy, history, replaying, replayForm, historyKey, registerTitleEditor, registerClipboard, draftAction, change, save, dirty, writable, editHandler, handlerBusy, propertyReveal, revealProperty, dataReveal, revealData,
     fieldPending, scheduleField, flushField, discardField, nextFieldId: () => fieldPrefix + ++fieldId,
     dispose: () => {

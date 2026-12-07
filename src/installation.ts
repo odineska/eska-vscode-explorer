@@ -167,7 +167,10 @@ export async function bootstrapCommand(cli: GlobalCli | undefined, release: Rele
   try {
     const windows = process.platform === "win32";
     const file = join(folder, windows ? "install.ps1" : "install.sh");
-    await writeFile(file, await fetchText(release.installer, 2 * 1024 * 1024, signal), { mode: 0o600 });
+    const script = await fetchText(release.installer, 2 * 1024 * 1024, signal);
+    // Windows PowerShell 5.1 falls back to the active ANSI code page without a BOM.
+    const contents = windows && !script.startsWith("\uFEFF") ? "\uFEFF" + script : script;
+    await writeFile(file, contents, { mode: 0o600 });
     return { executable: windows ? "powershell.exe" : "/bin/sh", args: windows ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file] : [file],
       cwd: homedir(), env: { ESKA_INSTALL_DIR: join(homedir(), ".eska", "bin"), ESKA_NO_MODIFY_PATH: "", INSTALLER_NO_MODIFY_PATH: "", ESKA_UNMANAGED_INSTALL: "" },
       async dispose() { await rm(folder, { recursive: true, force: true }); } };

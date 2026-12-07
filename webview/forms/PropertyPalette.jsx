@@ -1,4 +1,4 @@
-import { For, Show, Switch, Match } from 'solid-js';
+import { For, Show, Switch, Match, createMemo } from 'solid-js';
 import { PropertyScalar, PropertyValue, ReadonlyFlag } from './PropertyValue.jsx';
 import { InspectorIconButton } from './InspectorIcon.jsx';
 
@@ -67,15 +67,24 @@ function Row(props) {
 
 export function PropertyPalette(props) {
   const rows = category => props.palette.rows.filter(row => row.category === category && row.available !== false && !props.exclude?.(row));
-  const render = row => <Row row={row} node={props.node} state={props.state} locate={props.locate}
+  const render = row => <Row row={row()} node={props.node} state={props.state} locate={props.locate}
     field={props.field} control={props.control} handlers={props.handlers} openHandler={props.openHandler} editableHandler={props.editableHandler}/>;
-  const group = (label, entries) => <table class="form-properties"><tbody>
-    <tr class="form-property-category"><th colspan="2">{label()}</th></tr><For each={entries()}>{render}</For>
-  </tbody></table>;
+  const group = (id, label, entries) => {
+    const indexed = createMemo(() => new Map(entries().map(row => [row.id, row])));
+    const body = () => <For each={[...indexed().keys()]}>{id => render(() => indexed().get(id))}</For>;
+    return <Show when={props.state.authoring
+    && ['appearance', 'layout', 'events'].includes(id) && entries().length > 1} fallback={<table class="form-properties"><tbody>
+      <Show when={!props.state.authoring}><tr class="form-property-category"><th colspan="2">{label()}</th></tr></Show>{body()}
+    </tbody></table>}>
+      <details class="form-property-section"><summary>{label()}</summary>
+        <table class="form-properties"><tbody>{body()}</tbody></table>
+      </details>
+    </Show>;
+  };
   return <>
-    <For each={props.palette.categories}>{category => <Show when={rows(category.id).length}>
-      {group(() => caption(category.caption, props.state), () => rows(category.id))}
+    <For each={props.palette.categories.map(category => category.id)}>{id => <Show when={rows(id).length > 0}>
+      {group(id, () => caption(props.palette.categories.find(category => category.id === id)?.caption, props.state), () => rows(id))}
     </Show>}</For>
-    <Show when={rows(null).length}>{group(() => props.state.strings.paletteXml, () => rows(null))}</Show>
+    <Show when={rows(null).length > 0}>{group(null, () => props.state.strings.paletteXml, () => rows(null))}</Show>
   </>;
 }

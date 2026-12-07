@@ -1,3 +1,4 @@
+import { fieldAdditions } from './data-authoring.mjs';
 import { elementTarget, textProperty } from './editor-model.mjs';
 import { previewClientRect } from './preview-coordinates.mjs';
 
@@ -160,7 +161,7 @@ export function formPaletteInsertion(rows, root, catalogue, kind, row, position)
 
 export function createFormDrag(controller, index) {
   const { state } = controller;
-  let dragged, marker, scroll, frame;
+  let dragged, marker, parentMarker, scroll, frame;
   const rows = () => index().nodes;
   const targetElement = hit => {
     const target = hit?.closest?.(`${treeTarget}, ${previewTarget}`);
@@ -173,6 +174,8 @@ export function createFormDrag(controller, index) {
   const canInsert = () => controller.writable() && !controller.edit() && !!state.formLayout;
   const insert = operation => controller.change([operation], undefined, 'insertElement');
   function clearMarker() {
+    parentMarker?.removeAttribute('data-form-drop-parent');
+    parentMarker = undefined;
     marker?.removeAttribute('data-form-drop');
     marker = undefined;
   }
@@ -181,6 +184,9 @@ export function createFormDrag(controller, index) {
     frame = scroll = undefined;
   }
   function clear() {
+    if (dragged?.type === attributeMime && state.role === 'main' && state.detached) {
+      controller.post({type:'attributeGesture', key:null});
+    }
     dragged = undefined;
     stopScroll();
     clearMarker();
@@ -207,6 +213,7 @@ export function createFormDrag(controller, index) {
     }
     dragged.revision = state.revision;
     dragged.session = state.formSessionId;
+    if (dragged.type === attributeMime && state.detached) controller.post({type:'attributeGesture', key:dragged.key});
     event.dataTransfer.effectAllowed = dragged.type === elementMime ? 'move' : 'copy';
     event.dataTransfer.setData(dragged.type, dragged.key);
   }
@@ -274,7 +281,12 @@ export function createFormDrag(controller, index) {
       marker = target.element;
     }
     const position = target.horizontal && target.position !== 'inside' ? target.position + '-x' : target.position;
-    marker.title = `${state.strings.editMove}: ${target.operation.targets?.length ?? 1} → ${rows().get(key(marker))?.label ?? ''}`;
+    if (dragged.type === attributeMime && marker.matches(previewTarget)) {
+      const parent = target.position === 'inside' ? marker : marker.parentElement?.closest(previewTarget);
+      if (parent !== parentMarker) parentMarker?.removeAttribute('data-form-drop-parent');
+      parentMarker = parent;
+      parentMarker?.setAttribute('data-form-drop-parent', '');
+    }
     if (marker.dataset.formDrop !== position) marker.dataset.formDrop = position;
   }
   function scrollFrame() {
@@ -322,9 +334,29 @@ export function createFormDrag(controller, index) {
     clear();
     if (!target) return;
     event.preventDefault();
+    if (attribute && target.element.matches(previewTarget)) {
+      const placement = {parent:target.operation.parent, before:target.operation.before};
+      if (state.role === 'preview') controller.post({type:'placeAttribute', key:attribute.id, ...placement});
+      else void placeAttribute(attribute.id, placement);
+      return;
+    }
     if (attribute) { controller.openEditor('addDataFields', target.operation.parent, attribute, {parent:target.operation.parent,before:target.operation.before}); return; }
     if (target.operation.kind === 'addElement') void insert(target.operation);
     else void controller.change([target.operation]);
+  }
+  async function placeAttribute(id, placement) {
+    const attribute = index().byData.get(id);
+    if (!attribute || !canInsert()) return;
+    const operation = fieldAdditions(state.editSchema, [attribute], placement.parent, placement.before)[0];
+    if (!operation) return;
+    const result = await controller.change([operation]);
+    if (result?.target?.kind === 'element') controller.focusElementTitle(result.target.id);
+  }
+  function remoteGesture(id) {
+    clear();
+    if (id && state.role === 'preview' && index().byData.has(id)) {
+      dragged = {type:attributeMime, key:id, revision:state.revision, session:state.formSessionId};
+    }
   }
   function addAttribute(attribute) {
     const root = rows().values().next().value;
@@ -342,5 +374,5 @@ export function createFormDrag(controller, index) {
     const placement = selectedInsertion(kind);
     if (placement) void insert(placement.operation);
   }
-  return { start, over, leave, drop, clear, movable, addAttribute, selectedInsertion, addKind };
+  return { start, over, leave, drop, clear, remoteGesture, placeAttribute, movable, addAttribute, selectedInsertion, addKind };
 }

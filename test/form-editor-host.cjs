@@ -442,10 +442,12 @@ exports.run = async () => {
         const { left, right, top, bottom, width, height } = table.getBoundingClientRect();
         return { left, right, top, bottom, width, height, title: table.querySelector('th')?.textContent };
       });
-      const firstRow = tables.filter(table => Math.abs(table.top - tables[0].top) < 1);
+      // Frequently used properties span the pane above the responsive columns.
+      const columnTop = tables.find(table => table.width < container.clientWidth * .8).top;
+      const firstRow = tables.filter(table => Math.abs(table.top - columnTop) < 1);
       const highestBottom = Math.max(...firstRow.map(table => table.bottom));
       return { columns: getComputedStyle(container).gridTemplateColumns.split(' ').length, tables,
-        fillsGap: tables.some(table => table.top > tables[0].top + 1 && table.top < highestBottom - 1) };
+        fillsGap: tables.some(table => table.top > columnTop + 1 && table.top < highestBottom - 1) };
     });
     assert.ok(packed.columns >= 2, 'whole categories use multiple columns');
     assert.ok(packed.fillsGap, 'next category fills the space below a shorter first-row category: ' + JSON.stringify(packed.tables));
@@ -533,16 +535,18 @@ exports.run = async () => {
     await until(async () => /name="EditorLeaf"[^]*?name="Name"/.test(await read()) && !view.editor.dirty, 'move within siblings');
     await until(() => dom(ui, () => document.querySelector('[data-edit-action=moveUp]')?.disabled), 'up disabled at first child');
     assert.equal(await drag(ui, '[data-form-attribute="attributes:Name"]', group, 0.5), 'inside');
+    await submit(ui);
     await until(async () => /name="EditorGroup"[^]*?<DataPath>Name<\/DataPath>/.test(await read()) && !view.editor.dirty, 'attribute drop creates a bound child');
     assert.match(await read(), /<Attribute name="Name"/);
     assert.equal(await drag(ui, '[data-form-attribute="attributes:Name"]', 'Action', 0.05), 'before');
-    await until(async () => /name="Name2"[^]*?<DataPath>Name<\/DataPath>[^]*?name="Action"/.test(await read()) && !view.editor.dirty, 'attribute drop uses line insertion');
+    await submit(ui);
+    await until(async () => /name="Name3"[^]*?<DataPath>Name<\/DataPath>[^]*?name="Action"/.test(await read()) && !view.editor.dirty, 'attribute drop uses line insertion');
     const beforeRemoval = await read();
     await until(() => namedRow(ui, group, 'contextmenu'), 'delete nested group');
     assert.ok(await click(ui, action('remove')));
     assert.ok(await click(ui, 'dialog input[type=checkbox][required]'));
     await submit(ui);
-    await until(async () => { const xml = await read(); return !xml.includes('name="EditorGroup"') && !xml.includes('name="Name1"') && !view.editor.dirty; }, 'entire deleted subtree disappears');
+    await until(async () => { const xml = await read(); return !xml.includes('name="EditorGroup"') && !xml.includes('name="Name2"') && !view.editor.dirty; }, 'entire deleted subtree disappears');
     assert.match(await read(), /<Attribute name="Name"/);
     await until(() => click(ui, action('undo')), 'saved undo command available');
     await until(async () => await read() === beforeRemoval && !view.editor.status.saving, 'undo restores complete subtree bytes on disk');
@@ -552,8 +556,17 @@ exports.run = async () => {
     assert.ok((await read()).includes('<!-- keep this -->\r\n'));
     await until(() => dom(ui, () => !document.querySelector('[data-edit-action=undo]')?.disabled), 'saved undo available');
     await until(() => click(ui, action('undo')), 'saved undo command available');
-    await until(async () => !(await read()).includes('name="Name2"'), 'saved undo affects only last action');
+    await until(async () => !(await read()).includes('name="Name3"'), 'saved undo affects only last action');
     await until(() => dom(ui, () => !document.querySelector('[data-edit-action=redo]')?.disabled), 'saved redo available');
+    // Hold only the real Redo reply, so a fast host can exercise the same
+    // open-menu transition as a slow one. The editor and its publication run normally.
+    let finishRedo;
+    const receive = view.editor.receive;
+    view.editor.receive = function (message, respond) {
+      if (message.action !== 'redo') return receive.call(this, message, respond);
+      delete this.receive;
+      return receive.call(this, message, result => { finishRedo = () => respond(result); });
+    };
     await until(() => click(ui, action('redo')), 'saved redo command available');
     await until(async () => await read() === current, 'saved redo restores exact XML');
 
@@ -590,7 +603,10 @@ exports.run = async () => {
       return true;
     }, ru ? ruLabel : en, scope);
     await until(() => click(ui, action('formMenu')), 'form menu opens');
-    await until(() => click(ui, action('appearance')), 'open conditional appearance for the form');
+    await until(() => typeof finishRedo === 'function', 'committed Redo reply');
+    assert.equal(await dom(ui, () => document.querySelector('[data-edit-action=appearance]')?.disabled), true);
+    finishRedo();
+    await until(() => click(ui, action('appearance')), 'same open menu enables conditional appearance after Redo');
     assert.ok(await appearanceButton('Add rule', 'Добавить правило'));
     assert.ok(await setValue(ui, 'dialog .form-edit-settings select', 'background', 'change'));
     assert.ok(await appearanceButton('Add', 'Добавить', '.form-edit-settings'));
@@ -659,13 +675,63 @@ exports.run = async () => {
     await until(() => namedRow(ui, 'Name'), 'field after dirty alias conflict');
     await until(() => setValue(ui, title, 'Saved after alias'), 'edit after dirty alias conflict');
     await until(async () => (await read()).includes('Saved after alias') && !restored.editor.dirty, 'automatic save resumes after dirty alias conflict');
+    const files = vscode.workspace.getConfiguration('files', vscode.Uri.file(file));
+    const userRules = files.inspect('readonlyInclude')?.globalValue;
+    const protectedXml = await read();
+    try {
+      await files.update('readonlyInclude', { ...userRules, '**/Form.xml': true }, vscode.ConfigurationTarget.Global);
+      await until(() => vscode.workspace.getConfiguration('files', vscode.Uri.file(file))
+        .get('readonlyInclude')?.['**/Form.xml'] === true, 'user XML write restriction');
+      let blocked;
+      await restored.editor.receive({ action: 'change', id: 903, operations: [{
+        kind: 'setProperty', target: { kind: 'root' }, property: {
+          key: { name: 'Width', namespace: 'http://v8.1c.ru/8.3/xcf/logform' }, qualifiers: [], value: { Text: '75' },
+        },
+      }] }, result => { blocked = result; });
+      assert.equal(blocked?.message, 'editLocked', JSON.stringify(blocked));
+      assert.equal(await read(), protectedXml);
+      await until(() => !restored.editor.schema?.writable, 'the open designer observes the user rule');
+
+      // Open a fresh designer while the rule is already active. Removing the rule
+      // must enable this same panel without Refresh or another source edit.
+      restored.frames.get('main').panel.dispose();
+      ui.close();
+      await until(() => service.views.size === 0, 'close the restricted designer');
+      await vscode.window.showTextDocument(document, { preview: false });
+      await vscode.commands.executeCommand('eska.explorer.previewForm');
+      await until(() => {
+        restored = [...service.views.values()][0];
+        return restored?.phase === 'ready' && restored.editor?.status.notice === 'editLocked';
+      }, 'open designer under an existing write restriction');
+      assert.ok(!restored.editor.schema?.writable);
+      ui = await frame({ state: { title: restored.frames.get('main').panel.title } });
+      await files.update('readonlyInclude', userRules, vscode.ConfigurationTarget.Global);
+      await until(() => restored.editor.schema?.writable, 'authoring resumes on removal of a pre-existing restriction');
+      await files.update('readonlyInclude', { ...userRules, '**/Form.xml': true }, vscode.ConfigurationTarget.Global);
+      await files.update('readonlyInclude', userRules, vscode.ConfigurationTarget.Global);
+      assert.equal(await read(), protectedXml);
+      await until(() => namedRow(ui, 'Name'), 'field in the unlocked panel');
+      await until(() => dom(ui, selector => {
+        const input = document.querySelector(selector);
+        if (!input || input.disabled || input.readOnly) return false;
+        input.scrollIntoView({ block: 'nearest' });
+        return true;
+      }, title), 'title input is enabled after rapid rule changes');
+      await ui.pointer(title, true);
+      await until(() => dom(ui, selector => document.activeElement === document.querySelector(selector), title), 'unlocked title has focus');
+      await ui.key('a', 'KeyA', 65, 2);
+      await ui.typeText('Saved after unlock');
+      await until(async () => (await read()).includes('Saved after unlock') && !restored.editor.status.saving, 'unlocked editor autosaves');
+    } finally {
+      await files.update('readonlyInclude', userRules, vscode.ConfigurationTarget.Global);
+    }
     restored.frames.get('main').panel.dispose();
     await until(() => service.views.size === 0, 'close ordinary fixture before testing long form');
     await checkLongForm(fixture, service);
     await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({
       passed: true, locale: vscode.env.language, nativeWindow: true, automaticSave: true, localizedDefaultRoundtrip: true, packedProperties: true,
       exactSave: true, savedUndoRedo: true, propertySearch: true, attributeDrop: ['inside', 'before'],
-      savedReopen: true, dirtySourceAlias: true, conditionalAppearance: true, previewAutoScroll: [75, 125],
+      savedReopen: true, dirtySourceAlias: true, userReadonlyUnlock: true, conditionalAppearance: true, previewAutoScroll: [75, 125],
     }));
   } finally { ui.close(); floating?.close(); }
 };

@@ -99,6 +99,17 @@ exports.run = async function () {
       }
     })()`);
   }
+  async function showProjectChanges() {
+    await expandProviders();
+    // Keep the project resource inside the virtualized native Changes viewport.
+    await ui.workbench(`(() => {
+      const ordinary = [...document.querySelectorAll('.scm-view .monaco-list-row[aria-level="1"][aria-expanded="true"]')]
+        .find(row => row.querySelector('.label-name')?.textContent === ${JSON.stringify(path.basename(fixture.ordinary))});
+      const twistie = ordinary?.querySelector('.monaco-tl-twistie');
+      if (twistie) for (const type of ['mousedown', 'mouseup', 'click'])
+        twistie.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: type === 'mousedown' ? 1 : 0 }));
+    })()`);
+  }
   const hasModule = () => ui.webview("[...document.querySelectorAll('.scm-row .scm-label')].some(node => node.textContent.includes('ObjectModule') || node.textContent.includes('МодульОбъекта'))");
   async function rowContext() {
     const context = () => ui.webview("JSON.parse([...document.querySelectorAll('.scm-row')].find(row => row.querySelector('.scm-label')?.textContent.includes('ObjectModule') || row.querySelector('.scm-label')?.textContent.includes('МодульОбъекта')).dataset.vscodeContext)");
@@ -129,6 +140,14 @@ exports.run = async function () {
     checks.push('default-eska-only-manifested-root');
     const originalBranch = (await git(fixture.root, 'branch', '--show-current')).trim();
     await git(fixture.root, 'branch', 'host-status-topic');
+    await selectRepository(fixture.ordinary);
+    const ordinaryBranch = (await git(fixture.ordinary, 'branch', '--show-current')).trim();
+    await until(() => nativeRepo(fixture.ordinary)?.state.HEAD?.name === ordinaryBranch, 'ordinary Git model initialized');
+    await expectBranch(ordinaryBranch);
+    // Complete the initial Git status before changing HEAD while the other root is selected.
+    await nativeRepo(fixture.ordinary).status();
+    await selectRepository(fixture.root);
+    await expectBranch(originalBranch);
     await git(fixture.ordinary, 'switch', '-c', 'ordinary-native');
     const monitorPids = (await monitors())?.map(item => item.pid);
     if (monitorPids) assert.equal(monitorPids.length, 1, 'one existing ESKA monitor');
@@ -144,6 +163,7 @@ exports.run = async function () {
     await git(fixture.root, 'switch', originalBranch);
     await expectBranch(originalBranch);
     await selectRepository(fixture.ordinary);
+    await until(() => nativeRepo(fixture.ordinary)?.state.HEAD?.name === 'ordinary-native', 'ordinary Git model observes external switch');
     await expectBranch('ordinary-native');
     await selectRepository(fixture.root);
     await expectBranch(originalBranch);
@@ -214,6 +234,7 @@ exports.run = async function () {
     await fs.appendFile(fixture.module, '// vscode mode\r\n');
     await until(() => nativeRepo(fixture.root)?.state.workingTreeChanges.some(change => change.uri.fsPath === fixture.module), 'vscode mode native update');
     assert.equal(nativeRepo(fixture.root).inputBox.value, retainedDraft, 'vscode provider receives existing ESKA draft');
+    await showProjectChanges();
     await until(() => nativeRow('ObjectModule.bsl'), 'vscode mode native module row visible');
     await selectRepository(fixture.root);
     await expectBranch(originalBranch);
@@ -223,7 +244,7 @@ exports.run = async function () {
     ui.close();
     await command('eska.explorer.scm.focus');
     ui = await attachScm();
-    await expandProviders();
+    await showProjectChanges();
     await until(() => nativeRow('ObjectModule.bsl'), 'both mode native row visible');
     await until(hasModule, 'both mode ESKA panel active');
     await until(() => ui.webview("document.querySelector('textarea').value === " + JSON.stringify(retainedDraft)), 'draft survives both mode');
@@ -254,6 +275,11 @@ exports.run = async function () {
         await command('eska.explorer.scm.focus');
         ui = await attachScm();
         await expectBranch(originalBranch);
+        // The preceding mode assertions leave a tracked change; branch switches require a clean fixture.
+        assert.deepEqual((await git(fixture.root, 'diff', '--name-only', '-z')).split('\0').filter(Boolean), [relative]);
+        const committedModule = await fs.readFile(fixture.module);
+        await git(fixture.root, 'commit', '-qm', 'Record mode-switch fixture edit', '--', relative);
+        assert.equal(await git(fixture.root, 'status', '--porcelain'), '');
         await git(fixture.root, 'branch', 'host-status-git-disabled');
         await pickBranch('host-status-git-disabled');
         await pickBranch(originalBranch);
@@ -265,7 +291,8 @@ exports.run = async function () {
         await setMode('eska');
         await expectOwners([], true);
         if (process.platform === 'linux') assert.equal((await monitors()).length, 1, 'Git disabled retains one monitor');
-        await fs.writeFile(fixture.module, changed);
+        assert.deepEqual(await fs.readFile(fixture.module), committedModule);
+        assert.equal(await git(fixture.root, 'status', '--porcelain'), '');
         await until(async () => !(await hasModule()), 'ESKA independent clean snapshot with Git disabled');
         await fs.appendFile(fixture.module, '// git.enabled=false autonomy\r\n');
         await until(hasModule, 'ESKA watches changes with Git disabled');

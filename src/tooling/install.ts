@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { compareVersions } from "../installation.js";
 import { isRecord } from "../protocol.js";
 import type { DiagnosticLog } from "../diagnostics.js";
-import { COMPONENTS, PROJECT_CONFIG, ToolFailure, assertCurrent, exactKeys, stableVersion, TOOL_NAMES, type NativeTarget, type ToolKind, type ComponentName } from "./contracts.js";
+import { COMPONENTS, PROJECT_CONFIG, ToolFailure, assertCurrent, exactKeys, stableVersion, TOOL_NAMES, type NativeTarget, type ToolKind, type InstallKind, type ComponentName } from "./contracts.js";
 import { componentPackage, unpackComponent, type ComponentPackage } from "./archive.js";
 import { checksum, destination, fileHash, installationLock, readMetadata, recoverAbandonedClaim, writeJson } from "./files.js";
 import { inspectAnalyzer, inspectComponentContract, type ToolInfo } from "./inspect.js";
@@ -15,10 +15,10 @@ interface ComponentReceipt { schema_version: 1; method: "component-archive"; arc
 interface AnalyzerReceipt { schema_version: 1; method: "upstream-binary"; version: string; target: NativeTarget; sha256: string; size: number; files: Record<string, string> }
 
 /** Analyzer files have their own private root; the T97 root keeps only ESKA component receipts. */
-export function toolRoot(root: string, kind: ToolKind): string { return kind === "analyzer" ? join(root, "analyzer") : root; }
+export function toolRoot(root: string, kind: InstallKind): string { return kind === "analyzer" ? join(root, "analyzer") : root; }
 
 /** Stable paths are independent of whichever executable a user explicitly selected. */
-export function managedPath(root: string, kind: ToolKind, target?: NativeTarget): string {
+export function managedPath(root: string, kind: InstallKind, target?: NativeTarget): string {
   const windows = target ? target.includes("windows") : process.platform === "win32";
   return join(toolRoot(root, kind), "bin", `${TOOL_NAMES[kind]}${windows ? ".exe" : ""}`);
 }
@@ -70,7 +70,7 @@ async function verifyFiles(root: string, files: Map<string, string>): Promise<vo
 
 /** Reject unmanaged collisions, pending recovery, downgrades and changed payloads under the same version. */
 async function preflight(root: string, old: Map<string, string>, next: Iterable<string>, current: string | undefined,
-  release: ToolRelease, same: boolean): Promise<void> {
+  release: ToolRelease<InstallKind>, same: boolean): Promise<void> {
   const pending = await pendingTransactions(root);
   if (pending.length) throw new ToolFailure("recovery", pending[0]);
   if (current && (compareVersions(release.version, current) < 0 || (release.version === current && !same))) throw new ToolFailure("incompatible", "version-replacement");
@@ -85,43 +85,70 @@ async function receiptHash(root: string, name: string, files: Map<string, string
 }
 
 /** Only exact downloaded bytes can enter the staging/probe/publication sequence. */
-function verified(release: ToolRelease, data: Buffer, kind: ToolKind): void {
+function verified(release: ToolRelease<InstallKind>, data: Buffer, kind: InstallKind): void {
   if (release.kind !== kind || release.restriction || !release.asset || release.target !== hostTarget()) throw new ToolFailure("incompatible", "release");
   if (data.length !== release.asset.size || createHash("sha256").update(data).digest("hex") !== checksum(release.asset.sha256)) throw new ToolFailure("checksum");
 }
 
-/** Install one native component archive without the monolith, Python, Cargo, Git or a platform runtime. */
-export async function installComponent(root: string, data: Buffer, release: ToolRelease, log: DiagnosticLog, signal?: AbortSignal): Promise<ToolInfo> {
+interface NativePackage { data: Buffer; release: ToolRelease<InstallKind> }
+
+/** A receipt-backed VCS and Project share a claim, a rollback journal and a release version. */
+export async function installComponent(root: string, data: Buffer, release: ToolRelease, log: DiagnosticLog, signal?: AbortSignal,
+  vcsData?: Buffer | null): Promise<ToolInfo> {
   if (release.kind === "analyzer") throw new ToolFailure("incompatible", "component-kind");
-  const kind = release.kind, tool = TOOL_NAMES[kind];
-  verified(release, data, kind);
+  const packages: NativePackage[] = [{ data, release }];
+  if (vcsData) {
+    if (release.kind !== "project" || !release.vcsAsset) throw new ToolFailure("releaseUnavailable", "eska-vcs");
+    packages.push({ data: vcsData, release: { kind: "vcs", target: release.target, version: release.version, asset: release.vcsAsset } });
+  }
+  for (const pkg of packages) verified(pkg.release, pkg.data, pkg.release.kind);
   return installationLock(root, signal, async () => {
+    if (vcsData !== undefined && Boolean(await componentReceipt(root, release.target, "eska-vcs")) !== Boolean(vcsData)) {
+      throw new ToolFailure("busy", "eska-vcs");
+    }
     const stage = await mkdtemp(join(root, ".eska-component-"));
     try {
-      const payload = join(stage, "payload"), value = await unpackComponent(data, payload, release.target, signal, tool);
-      if (value.version !== release.version) throw new ToolFailure("incompatible", "release-version");
-      await compatibleNeighbours(root, release.target, tool);
-      const previous = await componentReceipt(root, release.target, tool), old = previous ? componentFiles(previous.package) : new Map<string, string>();
-      const next = componentFiles(value), same = previous?.archive_sha256 === release.asset!.sha256;
-      await preflight(root, old, next.keys(), previous?.package.version, release, same);
-      const path = managedPath(root, kind, release.target);
-      // The probe uses stage as its cwd; finally must not remove it before every child exits.
-      if (same) return await inspectComponentContract(path, stage, value.contract, log, signal);
-      const space = await statfs(root), required = [...value.files, ...(previous?.package.files ?? [])].reduce((sum, item) => sum + item.size, 0);
-      if (space.bavail * space.bsize < required + 16 * 1024 * 1024) throw new ToolFailure("io", "space");
-      const executable = value.files.find(item => item.executable)!;
-      await inspectComponentContract(join(payload, executable.path), stage, value.contract, log, signal);
-      const receipt = { schema_version: 1, method: "component-archive", archive_sha256: release.asset!.sha256, package: value };
-      await writeJson(join(stage, "receipt.json"), receipt);
-      const receiptName = `components/${tool}.json`;
-      if (previous) await receiptHash(root, receiptName, old);
-      const incoming = new Map(value.files.map(item => [item.executable ? item.path : `share/eska/${value.tool}/${item.path.slice(9)}`, join(payload, item.path)]));
-      incoming.set(receiptName, join(stage, "receipt.json"));
+      const oldFiles = new Map<string, string>(), incoming = new Map<string, string>();
+      const probes: (() => Promise<ToolInfo>)[] = [];
+      let required = 0;
+      for (const pkg of packages) {
+        const tool = TOOL_NAMES[pkg.release.kind];
+        if (tool === "bsl-analyzer-app") throw new ToolFailure("incompatible", tool);
+        const payload = join(stage, tool), value = await unpackComponent(pkg.data, payload, release.target, signal, tool);
+        if (value.version !== release.version) throw new ToolFailure("incompatible", "release-version");
+        await compatibleNeighbours(root, release.target, tool);
+        const previous = await componentReceipt(root, release.target, tool);
+        const old = previous ? componentFiles(previous.package) : new Map<string, string>();
+        const next = componentFiles(value), same = previous?.archive_sha256 === pkg.release.asset!.sha256;
+        await preflight(root, old, next.keys(), previous?.package.version, pkg.release, same);
+        const path = managedPath(root, pkg.release.kind, release.target);
+        probes.push(async () => {
+          await verifyFiles(root, next);
+          return inspectComponentContract(path, stage, value.contract, log, signal);
+        });
+        if (same) continue;
+        required += [...value.files, ...(previous?.package.files ?? [])].reduce((sum, file) => sum + file.size, 0);
+        const executable = value.files.find(file => file.executable)!;
+        await inspectComponentContract(join(payload, executable.path), stage, value.contract, log, signal);
+        const receipt = join(payload, "receipt.json"), name = `components/${tool}.json`;
+        await writeJson(receipt, { schema_version: 1, method: "component-archive", archive_sha256: pkg.release.asset!.sha256, package: value });
+        if (previous) await receiptHash(root, name, old);
+        for (const [key, hash] of old) oldFiles.set(key, hash);
+        for (const file of value.files) {
+          incoming.set(file.executable ? file.path : `share/eska/${tool}/${file.path.slice(9)}`, join(payload, file.path));
+        }
+        incoming.set(name, receipt);
+      }
       let info: ToolInfo | undefined;
-      await publishTransaction(root, stage, tool, release.target, old, incoming, async () => {
-        await verifyFiles(root, next);
-        info = await inspectComponentContract(path, stage, value.contract, log, signal);
-      }, signal);
+      const verify = async () => {
+        for (const probe of probes) { const inspected = await probe(); info ??= inspected; }
+      };
+      if (incoming.size) {
+        const space = await statfs(root);
+        if (space.bavail * space.bsize < required + 16 * 1024 * 1024) throw new ToolFailure("io", "space");
+        await publishTransaction(root, stage, vcsData ? "project-and-vcs" : TOOL_NAMES[release.kind], release.target,
+          oldFiles, incoming, verify, signal);
+      } else await verify();
       return info!;
     } finally { await cleanStage(stage); }
   });
@@ -190,7 +217,7 @@ export async function installAnalyzer(root: string, data: Buffer, release: ToolR
 }
 
 /** Managed version lookup is local; selecting a custom executable never adopts it into these receipts. */
-export async function managedVersion(root: string, kind: ToolKind, target = hostTarget()): Promise<string | undefined> {
+export async function managedVersion(root: string, kind: InstallKind, target = hostTarget()): Promise<string | undefined> {
   return kind === "analyzer" ? (await analyzerReceipt(toolRoot(root, kind), target))?.version : (await componentReceipt(root, target, TOOL_NAMES[kind]))?.package.version;
 }
 

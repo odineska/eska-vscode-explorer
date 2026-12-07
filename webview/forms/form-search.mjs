@@ -21,17 +21,22 @@ export function searchForm(index, state, query, limit = 100) {
     return terms.every(term => haystack.includes(term));
   };
   const results = [];
-  const schema = state.editSchema, editNodes = formEditIndex(schema);
+  const schema = state.editSchema;
+  let editNodes;
   const append = (kind, row, title, context, property) => {
     if (results.length < limit) results.push({ kind, row, title, context, property });
   };
   for (const row of index.nodes.values()) {
-    if (matches(row.search)) append('element', row, row.title || row.label, row.path);
+    if (terms.every(term => row.search.includes(term))) append('element', row, row.title || row.label, row.path);
+    if (results.length >= limit) return results;
   }
   for (const row of index.byData.values()) {
-    if (matches(row.search)) append(row.section, row, row.label, row.type ? row.displayPath + ' · ' + row.type.search : row.displayPath);
+    if (terms.every(term => row.search.includes(term))) append(row.section, row, row.label, row.type ? row.displayPath + ' · ' + row.type.search : row.displayPath);
+    if (results.length >= limit) return results;
   }
   function findProperties(row, target, kind, properties, path) {
+    if (!properties.length) return;
+    editNodes ??= formEditIndex(schema);
     const available = new Map(formCatalogue(schema, editNodes.get(targetKey(target))).map(field => [field.name, field]));
     for (const item of properties) {
       const name = item.key.name;
