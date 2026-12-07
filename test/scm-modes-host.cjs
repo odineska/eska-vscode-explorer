@@ -224,6 +224,14 @@ exports.run = async function () {
     await command('eska.explorer.scm.focus');
     ui = await attachScm();
     await expandProviders();
+    // Free space in the virtualized native Changes view for the repository under test.
+    await ui.workbench(`(() => {
+      const ordinary = [...document.querySelectorAll('.scm-view .monaco-list-row[aria-level="1"][aria-expanded="true"]')]
+        .find(row => row.querySelector('.label-name')?.textContent === ${JSON.stringify(path.basename(fixture.ordinary))});
+      const twistie = ordinary?.querySelector('.monaco-tl-twistie');
+      if (twistie) for (const type of ['mousedown', 'mouseup', 'click'])
+        twistie.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: type === 'mousedown' ? 1 : 0 }));
+    })()`);
     await until(() => nativeRow('ObjectModule.bsl'), 'both mode native row visible');
     await until(hasModule, 'both mode ESKA panel active');
     await until(() => ui.webview("document.querySelector('textarea').value === " + JSON.stringify(retainedDraft)), 'draft survives both mode');
@@ -254,6 +262,11 @@ exports.run = async function () {
         await command('eska.explorer.scm.focus');
         ui = await attachScm();
         await expectBranch(originalBranch);
+        // The preceding mode assertions leave a tracked change; branch switches require a clean fixture.
+        assert.deepEqual((await git(fixture.root, 'diff', '--name-only', '-z')).split('\0').filter(Boolean), [relative]);
+        const committedModule = await fs.readFile(fixture.module);
+        await git(fixture.root, 'commit', '-qm', 'Record mode-switch fixture edit', '--', relative);
+        assert.equal(await git(fixture.root, 'status', '--porcelain'), '');
         await git(fixture.root, 'branch', 'host-status-git-disabled');
         await pickBranch('host-status-git-disabled');
         await pickBranch(originalBranch);
@@ -265,7 +278,8 @@ exports.run = async function () {
         await setMode('eska');
         await expectOwners([], true);
         if (process.platform === 'linux') assert.equal((await monitors()).length, 1, 'Git disabled retains one monitor');
-        await fs.writeFile(fixture.module, changed);
+        assert.deepEqual(await fs.readFile(fixture.module), committedModule);
+        assert.equal(await git(fixture.root, 'status', '--porcelain'), '');
         await until(async () => !(await hasModule()), 'ESKA independent clean snapshot with Git disabled');
         await fs.appendFile(fixture.module, '// git.enabled=false autonomy\r\n');
         await until(hasModule, 'ESKA watches changes with Git disabled');
