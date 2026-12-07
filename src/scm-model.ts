@@ -90,7 +90,13 @@ function changeUris(change: GitChange) {
   return [change.uri, change.originalUri, ...(change.renameUri ? [change.renameUri] : [])];
 }
 
+export function caseOnlyIndexRename(change: GitChange): boolean {
+  return change.status === Status.IndexRenamed && change.originalUri.fsPath !== change.uri.fsPath
+    && sourceKey(change.originalUri.fsPath) === sourceKey(change.uri.fsPath);
+}
+
 export function changeIdentity(change: GitChange, group: ChangeGroup): string {
+  if (caseOnlyIndexRename(change)) return JSON.stringify([group, change.originalUri.fsPath, change.uri.fsPath, change.status]);
   return JSON.stringify([group, sourceKey(change.uri.fsPath), sourceKey(change.originalUri.fsPath),
     change.renameUri ? sourceKey(change.renameUri.fsPath) : null, change.status]);
 }
@@ -109,6 +115,10 @@ export function permits(group: ChangeGroup, action: ChangeAction): boolean {
 /** Names are presentation only; the actual Git URIs are never replaced with synthetic paths. */
 export function changeCaption(change: GitChange, labels: ReadonlyMap<string, string>): string {
   const title = (path: string): string => labels.get(sourceKey(path)) ?? basename(path);
+  if (caseOnlyIndexRename(change)) {
+    const from = change.originalUri.fsPath, to = change.uri.fsPath;
+    return basename(from) === basename(to) ? from + " → " + to : basename(from) + " → " + basename(to);
+  }
   const current = title(change.uri.fsPath);
   return (change.status === Status.IndexRenamed || change.status === Status.IntentToRename) && sourceKey(change.uri.fsPath) !== sourceKey(change.originalUri.fsPath)
     ? `${title(change.originalUri.fsPath)} → ${current}` : current;

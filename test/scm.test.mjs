@@ -361,6 +361,32 @@ test('only an unchanged ordinary staged row can survive a view revision for Unst
   assert.deepEqual(repo.calls, []); // Unsupported under lock must never fall back to a path-only write.
 });
 
+test('current Unstage never falls back after another writer replaces the selected blob', async t => {
+  const repo = repository(root, []);
+  repo.scmProvider = 'eska';
+  const version = { head: 'a'.repeat(40), headRef: 'refs/heads/main', id: 'b'.repeat(40), mode: 0o100644 };
+  const displayed = { ...change(file, Status.IndexModified), indexEntry: version };
+  repo.state.indexChanges = [displayed];
+  let staged = version.id, guarded = 0;
+  repo.unstageModified = async (_uri, expected, validate) => {
+    await validate();
+    assert.deepEqual(expected, version);
+    guarded++;
+    // The last status still describes the click. An independent writer wins
+    // before the UI handles the backend refusal, as in the real CLI race.
+    staged = 'c'.repeat(40);
+    return false;
+  };
+  repo.revert = async () => { staged = version.head; };
+  const h = setup([repo]); t.after(() => h.provider.dispose()); await h.ready();
+  await h.command('unstage', h.rows()[0]);
+  assert.equal(guarded, 1);
+  assert.equal(staged, 'c'.repeat(40));
+  assert.equal(h.errors.length, 1);
+  assert.equal(h.rows().length, 1);
+  assert.deepEqual(repo.calls, []);
+});
+
 test('old Unstage tokens expire on blob, mode, HEAD, path, rename and removal, including a row that returns', async t => {
   const repo = repository(root, []);
   repo.scmProvider = 'eska';

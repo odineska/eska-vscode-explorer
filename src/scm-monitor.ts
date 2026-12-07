@@ -57,8 +57,9 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
     catch (error) { if (error instanceof ExplorerError && error.code === "unsupportedPath") return undefined; throw error; }
   };
   const entryKey = (value: Record<string, unknown>, field: string, encoding: string): string => JSON.stringify([value[encoding], value[field]]);
-  const entries = new Map<string, { value: Record<string, unknown>; path: string | undefined }>();
-  const decodedPaths = new Set<string>();
+  const entries = new Map<string, { value: Record<string, unknown>; path: string | undefined; indexPosition: number }>();
+  const decodedPaths = new Map<string, string>();
+  const caseCollisions = new Set<string>();
   const mergeChanges: GitChange[] = [], indexChanges: GitChange[] = [], workingTreeChanges: GitChange[] = [], untrackedChanges: GitChange[] = [];
   const versions = new Map<number, IndexEntryVersion>();
   if (value.index_entries !== undefined) {
@@ -76,12 +77,18 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
       || !(change.index === null || kinds.has(change.index)) || !(change.worktree === null || kinds.has(change.worktree))
       || change.index === null && change.worktree === null) return invalid();
     const path = pathOf(change, "path", "path_encoding"), key = entryKey(change, "path", "path_encoding");
-    if (entries.has(key) || path !== undefined && decodedPaths.has(sourceKey(path))) return invalid();
-    entries.set(key, { value: change, path });
+    if (entries.has(key)) return invalid();
+    entries.set(key, { value: change, path, indexPosition: indexChanges.length });
     const version = versions.get(position);
     if (version && (change.index !== "modified" || change.worktree === "conflict")) return invalid();
     if (path === undefined) continue;
-    decodedPaths.add(sourceKey(path));
+    const physicalKey = sourceKey(path), previous = decodedPaths.get(physicalKey);
+    if (previous !== undefined) {
+      // Two spellings may share one Windows file only for a verified index rename below.
+      if (previous === path || caseCollisions.has(physicalKey)) return invalid();
+      caseCollisions.add(physicalKey);
+    }
+    decodedPaths.set(physicalKey, path);
     const uri = vscode.Uri.file(path);
     const add = (items: GitChange[], status: number): void => {
       items.push({ uri, originalUri: uri, status, ...(status === Status.IndexModified && version && { indexEntry: version }) });
@@ -92,7 +99,6 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
     else if (change.worktree !== null) add(workingTreeChanges, change.worktree === "deleted" ? Status.Deleted : change.worktree === "type_changed" ? Status.TypeChanged
       : change.worktree === "added" || change.worktree === "intent_to_add" ? Status.IntentToAdd : Status.Modified);
   }
-  const indexPositions = new Map(indexChanges.map((change, index) => [sourceKey(change.uri.fsPath), index]));
   const mergePositions = new Map(mergeChanges.map((change, index) => [sourceKey(change.uri.fsPath), index]));
   const removedIndex = new Set<number>();
   if (value.renames !== undefined) {
@@ -104,16 +110,21 @@ export function parseScmSnapshot(value: unknown, root: string): ScmMonitorSnapsh
       const fromKey = entryKey(rename, "from", "from_encoding"), toKey = entryKey(rename, "to", "to_encoding");
       const old = entries.get(fromKey), current = entries.get(toKey);
       if (!old || !current || old.value.index !== "deleted" || current.value.index !== "added"
+        || old.value.worktree === "conflict" || current.value.worktree === "conflict"
         || fromKey === toKey || used.has(fromKey) || used.has(toKey)) return invalid();
       used.add(fromKey); used.add(toKey);
       if (from === undefined || to === undefined) continue;
-      const oldIndex = indexPositions.get(sourceKey(from)), newIndex = indexPositions.get(sourceKey(to));
-      if (oldIndex === undefined || newIndex === undefined) return invalid();
+      if (sourceKey(from) === sourceKey(to)) {
+        if (from === to || old.value.worktree !== null || !caseCollisions.delete(sourceKey(from))) return invalid();
+      }
+      const oldIndex = old.indexPosition, newIndex = current.indexPosition;
+      if (indexChanges[oldIndex]?.status !== Status.IndexDeleted || indexChanges[newIndex]?.status !== Status.IndexAdded) return invalid();
       const uri = vscode.Uri.file(to), originalUri = vscode.Uri.file(from);
       indexChanges[newIndex] = { uri, originalUri, renameUri: uri, status: Status.IndexRenamed };
       removedIndex.add(oldIndex);
     }
   }
+  if (caseCollisions.size) return invalid();
   if (value.conflicts !== undefined) {
     if (!Array.isArray(value.conflicts)) return invalid();
     const used = new Set<string>();

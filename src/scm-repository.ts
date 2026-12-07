@@ -62,7 +62,7 @@ export async function scmBridge(executable: string, root: string, operation: str
 /** Discover the Git root through a read-only backend capability probe. */
 export async function discoverScmRoot(projectRoot: string, projectExecutable: string, signal?: AbortSignal): Promise<{
   root: string; executable: string; mutationsAvailable: boolean; branchesAvailable: boolean; lineStagingAvailable: boolean; branchActionsAvailable: boolean;
-  safeSwitchAvailable: boolean; historyAvailable: boolean; historyMessageAvailable: boolean; indexBlobsAvailable: boolean;
+  safeSwitchAvailable: boolean; historyAvailable: boolean; historyMessageAvailable: boolean; indexBlobsAvailable: boolean; exactUnstageAvailable: boolean;
 } | undefined> {
   try {
     const executable = await findTool("eska-vcs", "eska-vcs", dirname(projectExecutable));
@@ -79,7 +79,7 @@ export async function discoverScmRoot(projectRoot: string, projectExecutable: st
       if (sourceKey(await realpath(aliasRoot)) !== sourceKey(root)) return;
       root = aliasRoot;
     }
-    return { root, executable, mutationsAvailable: data.mutations_available === true,
+    return { root, executable, exactUnstageAvailable: data.exact_unstage_available === true, mutationsAvailable: data.mutations_available === true,
       branchesAvailable: data.branches_available === true, lineStagingAvailable: data.line_staging_available === true,
       branchActionsAvailable: data.branch_actions_available === true, safeSwitchAvailable: data.clean_switch_available === true,
       historyAvailable: data.history_available === true, indexBlobsAvailable: data.index_blobs_available === true, historyMessageAvailable: data.history_message_available === true };
@@ -114,6 +114,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   kind?: NonNullable<GitRepository["kind"]>;
   historyAvailable = false;
   historyMessageAvailable = false;
+  exactUnstageAvailable = false;
   indexBlobsAvailable = false;
   private indexDiff: ScmIndexBlobs | undefined;
   readonly rootUri: vscode.Uri;
@@ -404,6 +405,8 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
   }
   async unstageModified(uri: vscode.Uri, expected: IndexEntryVersion, validate: () => void | Promise<void>): Promise<boolean> {
     if (!this.mutationsAvailable) throw new Error(this.text("scmFailed"));
+    if (!this.exactUnstageAvailable || !expected.headRef) throw new Error(this.text("scmUnstageUpdate"));
+    const headRef = expected.headRef;
     const path = this.path(uri);
     if (this.pending) await this.pending;
     if (this.writing) throw new Error(this.text("scmChanged"));
@@ -413,7 +416,7 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
       try {
         await validate();
         try {
-          const result = await this.request("scm-unstage-modified", ["--head", expected.head, ...(expected.headRef ? ["--head-ref", expected.headRef] : []), "--blob", expected.id,
+          const result = await this.request("scm-unstage-modified", ["--exact-path", "--head", expected.head, "--head-ref", headRef, "--blob", expected.id,
             "--mode", String(expected.mode), "--", path]);
           if (typeof result.applied !== "boolean") throw new Error(this.text("scmFailed"));
           applied = result.applied;

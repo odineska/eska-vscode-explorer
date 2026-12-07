@@ -186,11 +186,12 @@ test('confirmed unstage invalidates only the selected index URI before full stat
   });
   const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
   const provider = new EskaScmFileSystemProvider(() => repo);
+  repo.exactUnstageAvailable = true;
   const uri = vscode.Uri.file(resolve(root, 'selected')), other = vscode.Uri.file(resolve(root, 'neighbor'));
   const target = repo.toGitUri(uri, '~'), neighbor = repo.toGitUri(other, '~'), head = repo.toGitUri(uri, 'HEAD');
   for (const file of [target, neighbor, head]) await provider.readFile(file);
   const events = []; provider.onDidChangeFile(list => events.push(...list.map(e => e.uri)));
-  const pending = repo.unstageModified(uri, { head:'a'.repeat(40), id:'b'.repeat(40), mode:0o100644 }, () => {});
+  const pending = repo.unstageModified(uri, { head:'a'.repeat(40), headRef:'refs/heads/main', id:'b'.repeat(40), mode:0o100644 }, () => {});
   await until(() => release);
   assert.equal(events.length, 1); assert.equal(events[0], target);
   assert.equal(Buffer.from(await provider.readFile(target)).toString(), 'after');
@@ -204,7 +205,8 @@ test('a synchronous Unstage refusal leaves the repository ready for another acti
   const { EskaRepository, vscode, calls } = load(false, '', args => args[3] === 'scm-unstage-modified'
     ? { applied: true } : snapshot('a'));
   const root = resolve('repo'), repo = new EskaRepository(root, '/eska-vcs', key => key);
-  const uri = vscode.Uri.file(resolve(root, 'selected')), version = { head: 'a'.repeat(40), id: 'b'.repeat(40), mode: 0o100644 };
+  repo.exactUnstageAvailable = true;
+  const uri = vscode.Uri.file(resolve(root, 'selected')), version = { head: 'a'.repeat(40), headRef:'refs/heads/main', id: 'b'.repeat(40), mode: 0o100644 };
   try {
     await assert.rejects(repo.unstageModified(uri, version, () => { throw Error('stale'); }), /stale/);
     assert.equal(calls.length, 0);
