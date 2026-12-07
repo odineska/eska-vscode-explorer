@@ -1634,11 +1634,17 @@ button { cursor: default; }
 .scm-form-diff nav,.scm-form-diff>table{grid-column:1/-1}
 .scm-form-diff aside button{display:block;text-align:start;width:100%}
 .scm-form-diff :is(nav,aside) button[aria-pressed=true]{outline:1px solid var(--vscode-focusBorder)}
-.diff-previews{display:flex;min-width:0;overflow:auto}
-.diff-previews article{flex:1;min-width:0;overflow:auto}
+body[data-mode="scm"] #root { overflow: auto; }
+/* The renderer measures its viewport. Give both revisions a height independent of their content. */
+.diff-previews { display: flex; min-width: 0; height: max(12rem, 65vh); }
+.diff-previews article { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .scm-form-diff>table td,.scm-form-diff>table th{text-align:start;overflow-wrap:anywhere;vertical-align:top}
 @media(max-width:800px){.scm-form-diff .wide-mode{display:none}}
-.diff-previews :is([data-element],[data-form-drop-root])::after{position:absolute;inset-block-start:0;inset-inline-end:0;pointer-events:none;z-index:3;font:bold 13px/1.1 sans-serif;background:var(--vscode-editor-background);border-radius:2px}
+.diff-previews :has(> .form-change-badge) { position: relative; }
+.form-change-badge {
+  position: absolute; inset-block-start: 0; inset-inline-end: 0; z-index: 3; pointer-events: none;
+  font: bold 13px/1.1 sans-serif; background: var(--vscode-editor-background); border-radius: 2px;
+}
 .scm-form-diff aside{max-height:65vh;overflow:auto}
 .scm-form-diff{gap:12px;padding:16px}
 .scm-form-diff nav{display:flex;align-items:center;gap:4px;padding-bottom:10px;border-bottom:1px solid var(--vscode-panel-border,#aaa6)}
