@@ -14,7 +14,7 @@ const bundleOptions = { bundle: true, metafile: true, legalComments: "inline", m
 // The installed VSIX must never resolve runtime dependencies from the development checkout.
 const result = await build({ ...bundleOptions, entryPoints: ["src/extension.ts"], outfile: "out/extension.js",
   // Keep function and class names available in extension-host stack traces.
-  minifyIdentifiers: true, keepNames: true,
+  minifyIdentifiers: true, keepNames: true, charset: "utf8",
   platform: "node", target: "node22", format: "cjs", external: ["vscode"] });
 const browserOptions = { ...bundleOptions, outdir: "out", minifyIdentifiers: true,
   platform: "browser", target: "chrome140", format: "iife",
