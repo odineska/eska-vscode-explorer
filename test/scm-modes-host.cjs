@@ -144,9 +144,11 @@ exports.run = async function () {
     const ordinaryBranch = (await git(fixture.ordinary, 'branch', '--show-current')).trim();
     await until(() => nativeRepo(fixture.ordinary)?.state.HEAD?.name === ordinaryBranch, 'ordinary Git model initialized');
     await expectBranch(ordinaryBranch);
+    // Complete the initial Git status before changing HEAD while the other root is selected.
+    await nativeRepo(fixture.ordinary).status();
+    await selectRepository(fixture.root);
+    await expectBranch(originalBranch);
     await git(fixture.ordinary, 'switch', '-c', 'ordinary-native');
-    await until(() => nativeRepo(fixture.ordinary)?.state.HEAD?.name === 'ordinary-native', 'ordinary Git model observes external switch');
-    await expectBranch('ordinary-native');
     const monitorPids = (await monitors())?.map(item => item.pid);
     if (monitorPids) assert.equal(monitorPids.length, 1, 'one existing ESKA monitor');
     await selectRepository(fixture.root);
@@ -161,6 +163,7 @@ exports.run = async function () {
     await git(fixture.root, 'switch', originalBranch);
     await expectBranch(originalBranch);
     await selectRepository(fixture.ordinary);
+    await until(() => nativeRepo(fixture.ordinary)?.state.HEAD?.name === 'ordinary-native', 'ordinary Git model observes external switch');
     await expectBranch('ordinary-native');
     await selectRepository(fixture.root);
     await expectBranch(originalBranch);
