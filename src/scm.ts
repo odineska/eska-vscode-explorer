@@ -190,6 +190,10 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     return owner?.rootUri.scheme === "file" && sourceKey(owner.rootUri.fsPath) === sourceKey(root);
   }
 
+  withPausedVcs<T>(path: string, action: () => Promise<T>): Promise<T> {
+    return this.monitors.withPausedExecutable(path, action);
+  }
+
   private displayedChanges(repository: GitRepository, group: ChangeGroup) {
     const snapshot = this.monitors.get(repository.rootUri.fsPath);
     if (!snapshot) return changes(repository, group);

@@ -171,6 +171,7 @@ export class ScmMonitorLines {
 }
 interface Session {
   target: ScmMonitorTarget; child?: ChildProcessWithoutNullStreams; snapshot?: ScmMonitorSnapshot;
+  executable?: string; pausedFor?: string;
   flushTimer?: NodeJS.Timeout; reconcileTimer?: NodeJS.Timeout;
   paths: Set<string>; pathBytes: number; refresh: boolean; blocked: boolean;
 }
@@ -180,6 +181,8 @@ const newSession = (target: ScmMonitorTarget): Session => ({ target, paths: new 
 export class ScmMonitors implements vscode.Disposable {
   private readonly sessions = new Map<string, Session>();
   private disposed = false;
+  private readonly paused = new Set<string>();
+  private readonly children = new Map<ChildProcessWithoutNullStreams, { key: string; closed: Promise<void> }>();
   private events: vscode.Disposable[] = [];
   constructor(private readonly changed: (root: string) => void, private readonly log: (message: string) => void) {}
   synchronize(targets: readonly ScmMonitorTarget[]): void {
@@ -194,6 +197,34 @@ export class ScmMonitors implements vscode.Disposable {
     }
     this.synchronizeEvents();
   }
+  /** Drain only this host's monitors using the executable being replaced, including children already stopping. */
+  async withPausedExecutable<T>(path: string, action: () => Promise<T>): Promise<T> {
+    const key = sourceKey(realpathSync(path));
+    if (this.paused.has(key)) throw new Error("SCM component update in progress");
+    this.paused.add(key);
+    const closed = Promise.all([...this.children.values()].filter(child => child.key === key).map(child => child.closed));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      for (const session of this.sessions.values()) if (session.executable === key) {
+        session.pausedFor = key;
+        this.stop(session);
+      }
+      await Promise.race([closed, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("SCM monitor did not close")), 10000);
+      })]);
+      return await action();
+    } finally {
+      clearTimeout(timer);
+      void closed.then(() => {
+        this.paused.delete(key);
+        for (const [id, session] of this.sessions) if (session.pausedFor === key && !this.disposed) {
+          delete session.pausedFor;
+          void this.start(id, session);
+        }
+      });
+    }
+  }
+
   get(root: string): ScmMonitorSnapshot | undefined { return this.sessions.get(sourceKey(root))?.snapshot; }
   restart(root: string): void {
     const key = sourceKey(root), old = this.sessions.get(key);
@@ -257,8 +288,12 @@ export class ScmMonitors implements vscode.Disposable {
       const executable = await findTool("eska-vcs", "eska-vcs", dirname(session.target.projectExecutable));
       if (!current()) return;
       if (!executable) { fail("unavailable"); return; }
+      session.executable = sourceKey(executable);
+      if (this.paused.has(session.executable)) { session.pausedFor = session.executable; return; }
       const child = spawn(executable, ["--project-dir", session.target.root, "monitor", "--events-stdin", "--format", "json"], { cwd: session.target.root, shell: false, windowsHide: true });
       session.child = child;
+      const closed = new Promise<void>(resolve => child.once("close", () => { this.children.delete(child); resolve(); }));
+      this.children.set(child, { key: session.executable, closed });
       const active = (): boolean => current() && session.child === child;
       // The view can use its existing Git state while a large checkout's first status is read.
       const lines = new ScmMonitorLines(value => {
@@ -287,7 +322,7 @@ export class ScmMonitors implements vscode.Disposable {
   private stop(session: Session): void {
     if (session.flushTimer) clearTimeout(session.flushTimer); delete session.flushTimer;
     if (session.reconcileTimer) clearInterval(session.reconcileTimer); delete session.reconcileTimer;
-    session.paths.clear(); session.pathBytes = 0; session.refresh = false;
+    session.paths.clear(); session.pathBytes = 0; session.refresh = false; session.blocked = false;
     const child = session.child; delete session.child;
     if (child) { child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy(); child.kill(); }
   }

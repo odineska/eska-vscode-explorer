@@ -62,6 +62,12 @@ test("release selection never substitutes the monolith or an unverified analyzer
   const name = `eska-project-0.14.3-${target}.zip`;
   value.assets.push({ name, size: 1, state: "uploaded", digest: "sha256:" + "a".repeat(64), browser_download_url: `https://github.com/odineska/eska/releases/download/v0.14.3/${name}` });
   assert.equal(parseRelease("project", target, value).asset.sha256, "a".repeat(64));
+  const vcsName = `eska-vcs-0.14.3-${target}.zip`;
+  value.assets.push({ name: vcsName, size: 1, state: "uploaded", digest: "sha256:" + "c".repeat(64),
+    browser_download_url: `https://github.com/odineska/eska/releases/download/v0.14.3/${vcsName}` });
+  assert.equal(parseRelease("project", target, value).vcsAsset.sha256, "c".repeat(64));
+  value.assets[1].browser_download_url = value.assets[1].browser_download_url.replace("/odineska/", "/other/");
+  assert.equal(parseRelease("project", target, value).vcsAsset, undefined);
   const officialUrl = value.assets[0].browser_download_url;
   for (const owner of ["1c-tooling", "unrelated-owner"]) {
     value.assets[0].browser_download_url = officialUrl.replace("/odineska/", `/${owner}/`);
@@ -261,4 +267,23 @@ test("formatter release selects only the exact independent asset", () => {
   assert.equal(parseRelease("formatter",target,release).restriction,`missing-asset:${name}`);
   release.assets.push({name,size:100,state:"uploaded",digest:"sha256:"+"a".repeat(64),browser_download_url:`https://github.com/odineska/eska/releases/download/v0.18.0/${name}`});
   assert.equal(parseRelease("formatter",target,release).asset.name,name);
+});
+
+test("failed verification of a paired update restores both executables and their receipts", async t => {
+  const prefix = await fixture(t), stage = await mkdtemp(join(prefix, ".eska-component-"));
+  await mkdir(join(prefix, "bin")); await mkdir(join(prefix, "components"));
+  const previous = new Map(), incoming = new Map();
+  for (const tool of ["eska-project", "eska-vcs"]) {
+    for (const name of [`bin/${tool}${process.platform === "win32" ? ".exe" : ""}`, `components/${tool}.json`]) {
+      const file = join(prefix, name), staged = join(stage, String(incoming.size));
+      await writeFile(file, "old " + name);
+      previous.set(name, await fileHash(file));
+      await writeFile(staged, "new " + name); incoming.set(name, staged);
+    }
+  }
+  await assert.rejects(publishTransaction(prefix, stage, "project-and-vcs", hostTarget(), previous, incoming, async () => {
+    for (const name of previous.keys()) assert.equal(await readFile(join(prefix, name), "utf8"), "new " + name);
+    throw new Error("VCS verification failed");
+  }), /VCS verification failed/);
+  for (const name of previous.keys()) assert.equal(await readFile(join(prefix, name), "utf8"), "old " + name);
 });

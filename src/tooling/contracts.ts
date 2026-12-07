@@ -1,7 +1,8 @@
 import { isRecord } from "../protocol.js";
 
 export type ToolKind = "project" | "analyzer" | "formatter" | "debugger";
-export const TOOL_NAMES = { project: "eska-project", analyzer: "bsl-analyzer-app", formatter: "eska-fmt", debugger: "eska-debug" } as const;
+export type InstallKind = ToolKind | "vcs";
+export const TOOL_NAMES = { vcs: "eska-vcs", project: "eska-project", analyzer: "bsl-analyzer-app", formatter: "eska-fmt", debugger: "eska-debug" } as const;
 export const COMPONENTS = ["eska", "eska-project", "eska-check", "eska-build", "eska-vcs", "eska-fmt", "eska-debug"] as const;
 export const PROJECT_CONFIG = "designer-xml-4";
 export const TARGETS = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl",
@@ -18,7 +19,7 @@ export class ToolFailure extends Error {
   }
 }
 
-export type ComponentName = "eska-project" | "eska-fmt" | "eska-debug";
+export type ComponentName = "eska-vcs" | "eska-project" | "eska-fmt" | "eska-debug";
 export interface ComponentContract {
   schema_version: 2;
   tool: ComponentName;

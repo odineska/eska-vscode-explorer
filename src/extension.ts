@@ -184,7 +184,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
         if (kind === "project") { await this.connect(false); this.git.retryScm(); }
         else if (kind === "formatter") await this.formatting.stop();
         else if (kind === "analyzer") await this.language.restart(false);
-      });
+      }, (path, install) => this.git.withPausedVcs(path, () => this.scm.withPausedVcs(path, install)));
     this.disposables.push(this.tooling);
     this.language = new LanguageService(context, this.connection, this.tooling, this.output, (text, level) => this.output[level ?? "info"](text),
       this.support, roots => this.registerLanguagePolicyRoots(roots));

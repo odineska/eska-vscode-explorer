@@ -4,12 +4,13 @@ import { dirname, join } from "node:path";
 import { ToolFailure, assertCurrent, exactKeys, type ComponentName, type NativeTarget } from "./contracts.js";
 import { checksum, destination, fileHash, readMetadata, relativePath, writeJson } from "./files.js";
 
-type JournalTool = ComponentName | "bsl-analyzer-app";
+type JournalTool = ComponentName | "bsl-analyzer-app" | "project-and-vcs";
 interface Entry { path: string; old: string | null; new: string | null; backup: string | null }
 interface Journal { schema_version: 1; tool: JournalTool; target: NativeTarget; phase: "prepared" | "committed" | "rolled-back"; entries: Entry[] }
 
 /** Shared executables and private notices are the full write boundary, including during recovery. */
 function allowed(tool: JournalTool, target: NativeTarget, name: string): boolean {
+  if (tool === "project-and-vcs") return allowed("eska-project", target, name) || allowed("eska-vcs", target, name);
   relativePath(name);
   const binary = `${tool}${target.includes("windows") ? ".exe" : ""}`;
   return name === `bin/${binary}` || name === `components/${tool}.json` || name.startsWith(`share/eska/${tool}/`);
@@ -27,13 +28,13 @@ async function journalRead(stage: string, tool: JournalTool, target: NativeTarge
   if (!(await lstat(stage)).isDirectory()) throw new ToolFailure("recovery", stage);
   const value = await readMetadata(join(stage, "journal.json"), 8 * 1024 * 1024);
   exactKeys(value, ["schema_version", "tool", "target", "phase", "entries"]);
-  if (value.schema_version !== 1 || value.tool !== tool || value.target !== target
+  if (value.schema_version !== 1 || (value.tool !== tool && !(tool === "eska-project" && value.tool === "project-and-vcs")) || value.target !== target
     || !["prepared", "committed", "rolled-back"].includes(value.phase as string) || !Array.isArray(value.entries)
     || value.entries.length > 16385) throw new ToolFailure("recovery", stage);
   const names = new Set<string>();
   for (const [index, entry] of value.entries.entries()) {
     exactKeys(entry, ["path", "old", "new", "backup"]);
-    if (typeof entry.path !== "string" || !allowed(tool, target, entry.path) || names.has(entry.path.toLowerCase())
+    if (typeof entry.path !== "string" || !allowed(value.tool as JournalTool, target, entry.path) || names.has(entry.path.toLowerCase())
       || (entry.old === null && entry.new === null) || entry.backup !== (entry.old === null ? null : `backup/${index}`)) throw new ToolFailure("recovery", stage);
     names.add(entry.path.toLowerCase());
     if (entry.old !== null) checksum(entry.old);
@@ -53,6 +54,9 @@ export async function restoreTransaction(root: string, stage: string, tool: Jour
   }
   for (const [index, entry] of [...journal.entries.entries()].reverse()) {
     const path = await destination(root, entry.path);
+    const live = await fileHash(path);
+    if (live !== entry.new && live !== entry.old) throw new ToolFailure("recovery", stage);
+    if (live === entry.old) continue; // An unchanged (possibly locked) executable needs no replacement.
     if (!entry.backup) await rm(path, { force: true });
     else {
       const backup = join(stage, entry.backup), temporary = join(stage, `restore-${index}`);

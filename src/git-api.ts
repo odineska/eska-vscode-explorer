@@ -265,6 +265,10 @@ export class GitRepositories implements vscode.Disposable {
     this.schedule();
   }
   modeFor(root: string): ScmMode | undefined { return this.modes.get(sourceKey(root)); }
+  withPausedVcs<T>(path: string, action: () => Promise<T>): Promise<T> {
+    return this.monitors.withPausedExecutable(path, action);
+  }
+
   /** Explicit refresh retries terminal sessions and tools installed at an unchanged path. */
   retryScm(): void {
     if (!this.projectsConfigured) return;

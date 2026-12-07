@@ -38,7 +38,8 @@ export class ToolingSetup implements vscode.Disposable {
 
   constructor(private readonly context: vscode.ExtensionContext, private readonly log: DiagnosticLog,
     private readonly repaint: () => void, private readonly stop: (kind: ToolKind) => Promise<void>,
-    private readonly restart: (kind: ToolKind) => Promise<void>) {}
+    private readonly restart: (kind: ToolKind) => Promise<void>,
+    private readonly withPausedVcs: <T>(path: string, action: () => Promise<T>) => Promise<T>) {}
 
   /** Component names are stable identities; all surrounding instructions use the editor locale. */
   private text(key: MessageKey, ...values: string[]): string { return message(vscode.env.language, key, ...values); }
@@ -169,6 +170,12 @@ export class ToolingSetup implements vscode.Disposable {
     finally { this.checking.delete(kind); }
   }
 
+  private async needsVcsUpdate(kind: ToolKind, version: string): Promise<boolean> {
+    if (kind !== "project") return false;
+    const installed = await managedVersion(this.root, "vcs");
+    return installed !== undefined && compareVersions(installed, version) < 0;
+  }
+
   /** Manual checks ignore the daily interval; neither component shares a busy flag with its peer. */
   async check(kind: ToolKind, manual = true, claimed = false): Promise<void> {
     if (this.disposed || this.updating || !vscode.workspace.isTrusted || this.installing.has(kind) || (!claimed && this.checking.has(kind))) return;
@@ -212,7 +219,7 @@ export class ToolingSetup implements vscode.Disposable {
       }
       const { release, installed } = result;
       state.available = release.version;
-      if (installed && compareVersions(release.version, installed) <= 0) {
+      if (installed && compareVersions(release.version, installed) <= 0 && !(await this.needsVcsUpdate(kind, release.version))) {
         if (manual) void vscode.window.showInformationMessage(this.text("toolCurrent", TOOL_NAMES[kind], installed));
         return;
       }
@@ -295,7 +302,7 @@ export class ToolingSetup implements vscode.Disposable {
       const release = await latestToolRelease(kind, undefined, signal);
       assertCurrent(signal);
       this.states[kind].available = release.version;
-      if (installed && compareVersions(release.version, installed) <= 0) return;
+      if (installed && compareVersions(release.version, installed) <= 0 && !(await this.needsVcsUpdate(kind, release.version))) return;
       if (release.restriction || !release.asset) throw new ToolFailure("releaseUnavailable", this.restriction(release));
       await this.perform(release, signal);
     } finally { delete this.states[kind].activity; this.render(); }
@@ -396,10 +403,16 @@ export class ToolingSetup implements vscode.Disposable {
           if (token.isCancellationRequested) cancelled.abort();
           const data = await downloadAsset(release.asset!, combined);
           assertCurrent(combined);
-          if (kind === "debugger" || used && selected) { await this.stop(kind); stopped = true; }
-          assertCurrent(combined);
-          const info = kind !== "analyzer" ? await installComponent(this.root, data, release, this.log, combined)
-            : await installAnalyzer(this.root, data, release, join(this.context.extensionPath, "resources", "analyzer-notices"), combined);
+          const paired = kind === "project" && await managedVersion(this.root, "vcs") !== undefined;
+          if (paired && !release.vcsAsset) throw new ToolFailure("releaseUnavailable", "eska-vcs");
+          const vcsData = paired ? await downloadAsset(release.vcsAsset!, combined) : null;
+          const install = async () => {
+            if (kind === "debugger" || used && selected) { await this.stop(kind); stopped = true; }
+            assertCurrent(combined);
+            return kind !== "analyzer" ? installComponent(this.root, data, release, this.log, combined, kind === "project" ? vcsData : undefined)
+              : installAnalyzer(this.root, data, release, join(this.context.extensionPath, "resources", "analyzer-notices"), combined);
+          };
+          const info = paired ? await this.withPausedVcs(managedPath(this.root, "vcs", release.target), install) : await install();
           assertCurrent(combined);
           if (used) {
             const current = this.states[kind];

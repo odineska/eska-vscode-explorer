@@ -57,9 +57,10 @@ async function fixture(t) {
   const timestamps = new Map(), requests = [], actions = [], terminalPaths = [];
   const setup = new ToolingSetup({ extensionPath: resolve("."), environmentVariableCollection: { prepend(...args) { terminalPaths.push(args); } }, globalState: {
     get(key, fallback) { return timestamps.get(key) ?? fallback; }, async update(key, value) { timestamps.set(key, value); },
-  } }, () => {}, () => {}, async kind => actions.push(["stop", kind]), async kind => actions.push(["restart", kind]));
+  } }, () => {}, () => {}, async kind => actions.push(["stop", kind]), async kind => actions.push(["restart", kind]),
+  async (path, action) => { actions.push(["pause", path]); try { return await action(); } finally { actions.push(["resume", path]); } });
   deferCleanup(t, () => setup.shutdown());
-  replace(t, installation, "managedVersion", async (_root, kind) => kind === "project" ? "0.14.3" : "0.4.0");
+  replace(t, installation, "managedVersion", async (_root, kind) => kind === "project" ? "0.14.3" : kind === "vcs" ? undefined : "0.4.0");
   replace(t, releases, "latestToolRelease", async kind => { requests.push(kind); return { kind, version: kind === "project" ? "0.14.3" : "0.4.0", target: releases.hostTarget() }; });
   return { setup, timestamps, requests, actions, terminalPaths };
 }
@@ -142,7 +143,7 @@ test("a blocked or failed check never suppresses its peer or clears the language
 
 test("approved project updates stop and restart only the selected managed component", async t => {
   const { setup, actions } = await fixture(t), target = releases.hostTarget();
-  replace(t, installation, "managedVersion", async () => "0.14.2");
+  replace(t, installation, "managedVersion", async (_root, kind) => kind === "vcs" ? undefined : "0.14.2");
   replace(t, releases, "latestToolRelease", async kind => ({ kind, version: "0.14.3", target, asset: { name: "component", sha256: "a".repeat(64), size: 1, url: "https://example.invalid/component" } }));
   replace(t, releases, "downloadAsset", async (_asset, signal) => { assert.equal(signal.aborted, false); return Buffer.from("candidate"); });
   let installed = 0;
@@ -307,7 +308,7 @@ test("one component menu exposes all selected versions and routes every action w
 test("one click updates project, formatter and Analyzer without component choices or install prompts", async t => {
   const { setup, requests, actions } = await fixture(t), installed = [];
   ui.settings = { checkForUpdates: false, checkForAnalyzerUpdates: false, checkForFormatterUpdates: false };
-  replace(t, installation, "managedVersion", async () => "0.18.0");
+  replace(t, installation, "managedVersion", async (_root, kind) => kind === "vcs" ? undefined : "0.18.0");
   replace(t, releases, "latestToolRelease", async kind => {
     requests.push(kind);
     return { kind, version: "0.20.0", target: releases.hostTarget(), asset: { name: kind } };
@@ -460,4 +461,22 @@ test("update entrypoint installs an uncatalogued Analyzer and preserves policy a
   assert.match(await readFile(probeLog, "utf8"), /contract 0\.4\.99/);
   assert.match(await readFile(probeLog, "utf8"), /contract 0\.4\.100/);
   assert.ok(ui.messages.some(text => /incompatible/i.test(text)));
+});
+
+test("a current project repairs an older receipt-owned VCS from the same release", async t => {
+  const { setup, actions } = await fixture(t), target = releases.hostTarget();
+  const project = installation.managedPath(setup.root, "project"), vcs = installation.managedPath(setup.root, "vcs");
+  setup.states.project.info = { kind: "project", path: project, version: "0.47.0" };
+  replace(t, installation, "managedVersion", async (_root, kind) => kind === "vcs" ? "0.46.2" : "0.47.0");
+  replace(t, releases, "latestToolRelease", async kind => ({ kind, version: "0.47.0", target, asset: { name: "project" }, vcsAsset: { name: "vcs" } }));
+  replace(t, releases, "downloadAsset", async asset => Buffer.from(asset.name));
+  replace(t, installation, "installComponent", async (_root, data, release, _log, signal, vcsData) => {
+    assert.equal(signal.aborted, false);
+    assert.deepEqual([data.toString(), vcsData.toString(), release.version], ["project", "vcs", "0.47.0"]);
+    actions.push(["published"]);
+    return setup.states.project.info;
+  });
+  ui.approved = true;
+  await setup.check("project");
+  assert.deepEqual(actions, [["pause", vcs], ["stop", "project"], ["published"], ["resume", vcs], ["restart", "project"]]);
 });
