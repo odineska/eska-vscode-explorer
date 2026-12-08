@@ -89,6 +89,7 @@ export function TableSearch(props) {
     </span>
     <NativeLabel text={paint()?.hint ?? placeholder()} placement="tableSearch" enabled={native()} calibrated={calibrated()}
       font={compact() ? { ...font(), points: 8.25 } : font()} runtime={props.controller.nativeText}/>
+    {!standalone() && props.controller.changeBadge?.(props.node)}
     <NativeInputCorners paint={paint()} rightOffset="-1px"/>
   </div>;
 }

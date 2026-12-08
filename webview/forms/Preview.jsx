@@ -261,6 +261,7 @@ export function Preview(props) {
         data-vertical-scroll={layout.nativeFormScroll() ? scalar(root(), 'VerticalScroll') || undefined : undefined}
         style={frameStyle()}
         onClick={() => props.controller.select(root(), true)}>
+        {props.controller.changeBadge?.(root())}
         <div class="taxi-form-shadow" aria-hidden="true"/>
         <div class="taxi-form-title" role="heading" aria-level="2" aria-label={caption(root(), state)}><NativeLabel enabled={state.os === 'linux' && !usesVersion85Layout(state)} placement="formTitle" text={caption(root(),state)} font={{points:8.25,weight:700}} runtime={props.controller.nativeText}/></div>
         <div class={["taxi-form-content", { 'taxi-form-content--commands': hasCommands() }]}
@@ -1199,6 +1200,7 @@ export function Element(props) {
       <Match when={node().kind?.endsWith('Field')}><Field {...props}/></Match>
       <Match when={addition()}><StandaloneAddition node={node()} controller={props.controller}/></Match>
     </Switch>
+    {props.controller.changeBadge?.(node())}
     <Show when={props.controller.focusIndices?.().get(node().key)}>{number =>
       <span class="form-focus-number" aria-hidden="true">{number()}</span>}
     </Show>

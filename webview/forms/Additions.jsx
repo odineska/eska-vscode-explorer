@@ -44,6 +44,7 @@ function StatusStrip(props) {
   return <div ref={strip} class={["taxi-table-search-controls", { 'taxi-view-status--standalone': props.standalone }]}
     data-element={node().key} data-view-status="" style={style()}
     onClick={event => { event.stopPropagation(); props.controller.select(node()); }}>
+    {!props.standalone && props.controller.changeBadge?.(node())}
     <For each={labels()}>{label => <ViewStatusChip label={label} width={chipWidth(label)}
       preferred={label.width === undefined ? 0 : label.width + 28} font={node().presentation.font}
       foreground={!!property(node(), 'TextColor')} active={flag(node(), 'Enabled')} controller={props.controller}/>}</For>

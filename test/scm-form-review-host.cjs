@@ -13,7 +13,7 @@ exports.run = async () => {
   const renamed = path.join(source, '..', '..', '..', 'Renamed', 'Ext', 'Form.xml');
   const git = (...args) => execFileSync('git', args, { cwd: fixture.root });
   await fs.writeFile(source, original);
-  git('add', '--', source);
+  git('add', '--', source, fixture.form.second);
   git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'form');
   await fs.mkdir(path.dirname(renamed), { recursive: true });
   git('mv', source, renamed);
@@ -29,6 +29,12 @@ exports.run = async () => {
   const work = staged.replace(workingBefore, 'RC work title');
   assert.notEqual(work, staged);
   await fs.writeFile(renamed, work);
+  // A plain working-tree modification: move one existing label between pages.
+  const second = await fs.readFile(fixture.form.second, 'utf8');
+  const label = '<LabelDecoration name="Label" id="6"><Title>First page</Title></LabelDecoration>';
+  assert.ok(second.includes(label));
+  const moved = second.replace(label, '').replace('<LabelDecoration name="SecondLabel"', label + '<LabelDecoration name="SecondLabel"');
+  await fs.writeFile(fixture.form.second, moved);
   const indexPath = path.join(fixture.root, '.git', 'index');
   const index = await fs.readFile(indexPath);
 
@@ -48,6 +54,7 @@ exports.run = async () => {
     await vscode.commands.executeCommand('eska.explorer.scm.diff', { ...context, webview: 'eska.explorer.scm' });
   }
   const xmlOpened = () => vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputTextDiff;
+  let verifiedModes;
   try {
     for (const group of ['index', 'working']) {
       await open(group);
@@ -80,8 +87,65 @@ exports.run = async () => {
     await until(xmlOpened, 'XML fallback');
     assert.equal(await fs.readFile(renamed, 'utf8'), '<broken');
     assert.deepEqual(await fs.readFile(indexPath), index);
+    if (process.env.ESKA_ACCEPT_XML_ONLY !== '1') {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+      await vscode.commands.executeCommand('eska.explorer.scm.focus');
+      const target = '.scm-row-target[title*="Second"]';
+      await until(() => scm.webview(`!!document.querySelector(${JSON.stringify(target)})`), 'modified form in SCM');
+      const changes = await frame({ selector: target, state: {} });
+      try {
+        await changes.evaluate(`document.querySelector(${JSON.stringify(target)}).scrollIntoView({block:'nearest'})`);
+        await changes.pointer(target, true);
+      } finally { changes.close(); }
+      const ui = await frame({ selector: '.scm-form-diff', state: {} });
+      try {
+        verifiedModes = await exerciseMove(ui);
+      } finally { ui.close(); }
+      assert.equal(await fs.readFile(fixture.form.second, 'utf8'), moved);
+      assert.deepEqual(await fs.readFile(indexPath), index);
+    }
   } finally {
     scm.close();
   }
-  await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: true }));
+  await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: true, verifiedModes }));
 };
+
+async function exerciseMove(ui) {
+  const panel = '.scm-form-diff', row = panel + ' aside button';
+  assert.equal(await ui.evaluate("document.querySelectorAll('.scm-form-diff aside button').length"), 1);
+  assert.match(await ui.evaluate("document.querySelector('.scm-form-diff aside button').textContent"), /↗ Label/);
+  const wide = await ui.evaluate("getComputedStyle(document.querySelector('.wide-mode')).display !== 'none'");
+  for (const index of wide ? [1, 0, 2, 1] : [1, 0, 1]) {
+    const button = panel + ' nav button:nth-child(' + (index + 1) + ')';
+    await ui.pointer(button, true);
+    await until(() => ui.evaluate(`document.querySelector(${JSON.stringify(button)}).getAttribute('aria-pressed') === 'true'`), 'comparison mode');
+    const samples = await ui.evaluate(`(async () => {
+      const sizes = [];
+      for (let tick = 0; tick < 12; tick++) {
+        await new Promise(requestAnimationFrame);
+        sizes.push([...document.querySelectorAll('.diff-previews .preview-scroll')].map(view => view.clientHeight));
+      }
+      return sizes;
+    })()`);
+    for (const sample of samples) {
+      assert.equal(sample.length, index === 2 ? 2 : 1);
+      sample.forEach((height, side) => assert.ok(height > 120 && Math.abs(height - samples.at(-1)[side]) <= 20,
+        'viewport stays allocated while the renderer measures its contents: ' + JSON.stringify(samples)));
+    }
+    assert.ok(await ui.evaluate(`[...document.querySelectorAll('.diff-previews .taxi-form-frame')].every(form =>
+      form.querySelector('input') && getComputedStyle(form, '::after').backgroundColor === 'rgba(0, 0, 0, 0)')`),
+      'selection paint must leave the actual form visible');
+  }
+  await ui.pointer(row, true);
+  if (wide) await ui.pointer(panel + ' nav .wide-mode', true);
+  await until(() => ui.evaluate(`document.querySelectorAll('.diff-previews article').length === ${wide ? 2 : 1}
+    && [...document.querySelectorAll('.diff-previews article')].every(article => {
+    const badge = article.querySelector('.taxi-selected > .form-change-badge');
+    if (!badge || badge.textContent !== '↗') return false;
+    const bounds = badge.getBoundingClientRect();
+    return bounds.width > 0 && bounds.width < 32 && bounds.height > 0 && bounds.height < 32;
+  })`), 'moved element is revealed with a small badge on each visible revision');
+  assert.ok(await ui.evaluate(`['First','Other'].every(parent => document.querySelector('.scm-form-diff tbody').textContent.includes(parent))`));
+  return wide ? ['before', 'after', 'both'] : ['before', 'after'];
+}

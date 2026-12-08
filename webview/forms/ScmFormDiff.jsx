@@ -22,6 +22,11 @@ export function ScmFormDiff({payload, xml, nativeText, scheduleInputBorderPaint}
     local.receive({data:{...payload, model, type:'state', sequence:1, phase:'ready', profile:'taxi-8.3.27'}});
     onCleanup(local.dispose);
     return {...comparisonController(local, 'taxi-8.3.27'), nativeText, scheduleInputBorderPaint,
+      changeBadge(node) {
+        const row = byIdentity.get(node.key);
+        if (row) return <span aria-hidden="true" class="form-change-badge"
+          style={{color: `var(--vscode-${colors[row.mark]},${fallbackColors[row.mark]})`}}>{row.mark}</span>;
+      },
       select(node) {
         const row = byIdentity.get(key(node));
         if (row) choose(row);
@@ -40,10 +45,6 @@ export function ScmFormDiff({payload, xml, nativeText, scheduleInputBorderPaint}
         element.scrollIntoView({block:'nearest',inline:'nearest'});
     });
   }
-  const badges = rows.map(row => {
-    const selector = '.diff-previews :is([data-element="' + CSS.escape(key(row.after ?? row.before)) + '"],[data-form-drop-root="' + CSS.escape(key(row.after ?? row.before)) + '"])::after';
-    return selector + '{content:"' + row.mark + '";color:var(--vscode-' + colors[row.mark] + ',' + fallbackColors[row.mark] + ')}';
-  }).join('\n');
   return <main ref={view} class="scm-form-diff">
     <nav>{labels.slice(0,3).map((label,i) =>
       <button class={i===2?'wide-mode':''} aria-pressed={String(mode()===i)} onClick={() => setMode(i)}>{label}</button>)}
@@ -62,7 +63,6 @@ export function ScmFormDiff({payload, xml, nativeText, scheduleInputBorderPaint}
         <Show when={sides[i]} fallback={<p>∅</p>}>{() => <Preview controller={sides[i]}/>}</Show>
       </article></Show>}</For>
     </section>
-    <style>{badges}</style>
     <table><thead><tr>{[labels[4],labels[0],labels[1]].map(label => <th>{label}</th>)}</tr></thead>
       <tbody><For each={selected()?.properties ?? []}>{property =>
         <tr>{property.map(value => <td>{value ?? '∅'}</td>)}</tr>}</For></tbody>
