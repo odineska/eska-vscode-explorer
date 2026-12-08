@@ -2,6 +2,12 @@
 
 Версии и записи формируются автоматически из Conventional Commits через Knope.
 
+## 0.1.47 (2026-12-08)
+
+### Исправлено
+
+- keep SCM comparison previews visible and stable
+
 ## 0.1.46 (2026-12-07)
 
 ### Добавлено
