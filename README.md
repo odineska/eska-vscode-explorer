@@ -1,5 +1,8 @@
 # ESKA: 1C Explorer
 
+[![OpenYellow](https://openyellow.openintegrations.dev/data/badges/1375666861.svg)](https://openyellow.org/grid?filter=top&repo=1375666861)
+[![Open VSX](https://img.shields.io/open-vsx/v/1c-tooling/eska-explorer?label=Open%20VSX)](https://open-vsx.org/extension/1c-tooling/eska-explorer)
+
 Расширение для работы с конфигурациями, расширениями, обработками и отчётами 1С в VS Code и VSCodium. Откройте выгрузку Designer XML в виде дерева метаданных. Из карточки объекта можно перейти к модулю, из формы открыть обработчик события, а из строки BSL вынести запрос в отдельную вкладку.
 
 Проект в активной разработке. [Установить из Open VSX](https://open-vsx.org/extension/1c-tooling/eska-explorer) · [Скачать VSIX](https://github.com/odineska/eska-vscode-explorer/releases) · [Пошаговое руководство](https://odineska.tech/eska/docs/explorer/)
