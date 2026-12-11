@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   analyzerCatalogForVersion,
-  analyzerCatalogVersions, diagnosticSeverityField
+  analyzerCatalogVersion, analyzerCatalogVersions, diagnosticSeverityField
 } from '../webview/settings/analyzer-catalog.mjs';
 
 test('analyzer settings catalogs preserve supported project keys and rule parameter paths', () => {
@@ -38,7 +38,7 @@ test('analyzer catalog gates settings that differ between confirmed releases', (
   assert.equal(ruleFor('0.4.1', 'CalculationRegisterVirtualTableWithoutRecorder'), undefined);
   assert.deepEqual(ruleFor('0.4.2', 'CalculationRegisterVirtualTableWithoutRecorder').parameters[0].path,
     ['onlyInModulesWritingRegister']);
-  assert.equal(analyzerCatalogForVersion('0.4.8'), undefined);
+  assert.equal(analyzerCatalogForVersion('0.4.9'), undefined);
 });
 
 
@@ -111,7 +111,27 @@ test('0.4.7 settings match published defaults without changing previous catalogs
   for (const version of analyzerCatalogVersions) {
     const option = analyzerCatalogForVersion(version).analyzerGroups.flatMap(group => group.fields)
       .find(field => field.path.join('.') === 'features.map_key_types');
-    assert.equal(Boolean(option), version === '0.4.7', version);
+    assert.equal(Boolean(option), ['0.4.7', '0.4.8'].includes(version), version);
     if (option) assert.equal(option.default, true);
+  }
+});
+
+test('0.4.8 adds exactly three enabled rules with no configurable parameters', () => {
+  const ids = ['DuplicateInterception', 'DuplicateMethodDeclaration', 'MissingNotifyHandler'];
+  assert.equal(analyzerCatalogVersion, '0.4.8');
+  const current = analyzerCatalogForVersion(analyzerCatalogVersion);
+  const previous = analyzerCatalogForVersion('0.4.7');
+  assert.equal(previous.diagnosticCatalog.length, 228);
+  assert.equal(current.diagnosticCatalog.length, 231);
+  assert.deepEqual(current.analyzerGroups, previous.analyzerGroups);
+  assert.deepEqual(current.diagnosticCatalog.filter(rule => !ids.includes(rule.id)), previous.diagnosticCatalog);
+  for (const id of ids) {
+    for (const version of analyzerCatalogVersions.slice(0, -1)) {
+      assert.equal(analyzerCatalogForVersion(version).diagnosticCatalog.some(rule => rule.id === id), false, version);
+    }
+    const rule = current.diagnosticCatalog.find(rule => rule.id === id);
+    assert.equal(rule.defaultEnabled, true);
+    assert.deepEqual(rule.parameters, []);
+    assert.deepEqual(diagnosticSeverityField(id).path, ['diagnostics', 'metadataOverrides', id, 'lspSeverity']);
   }
 });

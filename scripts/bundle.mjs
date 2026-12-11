@@ -1,4 +1,4 @@
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import { transformAsync } from "@babel/core";
 import solid from "@solidjs/babel-plugin";
 import { readFile, readdir, writeFile, rm } from "node:fs/promises";
@@ -21,8 +21,13 @@ const browserOptions = { ...bundleOptions, outdir: "out", minifyIdentifiers: tru
   loader: { ".ttf": "file", ".wasm": "file" }, assetNames: "form-fonts/[name]-[hash]",
   conditions: ["browser", "production"], define: { "process.env.NODE_ENV": '"production"' },
   plugins: [{ name: "solid-jsx", setup(builder) {
-    builder.onLoad({ filter: /\.jsx$/ }, async args => {
-      const result = await transformAsync(await readFile(args.path, "utf8"), { filename: args.path,
+    builder.onLoad({ filter: /\.[jt]sx$/ }, async args => {
+      const input = await readFile(args.path, "utf8");
+      // Type-check separately; strip TS here without replacing Solid's JSX transform.
+      const jsx = args.path.endsWith(".tsx") ? (await transform(input, {
+        loader: "tsx", jsx: "preserve", sourcefile: args.path,
+      })).code : input;
+      const result = await transformAsync(jsx, { filename: args.path,
         plugins: [[solid, { generate: "dom", hydratable: false }]], babelrc: false, configFile: false });
       if (!result?.code) throw new Error(`Cannot compile Solid component: ${args.path}`);
       return { contents: result.code, loader: "js" };

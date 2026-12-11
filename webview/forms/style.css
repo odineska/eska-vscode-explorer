@@ -1630,30 +1630,110 @@ button { cursor: default; }
   color: #e5f8ff;
 }
 
-.scm-form-diff{display:grid;grid-template-columns:minmax(10em,20%) minmax(0,1fr);gap:8px;padding:8px}
-.scm-form-diff nav,.scm-form-diff>table{grid-column:1/-1}
-.scm-form-diff aside button{display:block;text-align:start;width:100%}
-.scm-form-diff :is(nav,aside) button[aria-pressed=true]{outline:1px solid var(--vscode-focusBorder)}
+
 body[data-mode="scm"] #root { overflow: auto; }
-/* The renderer measures its viewport. Give both revisions a height independent of their content. */
-.diff-previews { display: flex; min-width: 0; height: max(12rem, 65vh); }
-.diff-previews article { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.scm-form-diff>table td,.scm-form-diff>table th{text-align:start;overflow-wrap:anywhere;vertical-align:top}
-@media(max-width:800px){.scm-form-diff .wide-mode{display:none}}
-.diff-previews :has(> .form-change-badge) { position: relative; }
-.form-change-badge {
-  position: absolute; inset-block-start: 0; inset-inline-end: 0; z-index: 3; pointer-events: none;
-  font: bold 13px/1.1 sans-serif; background: var(--vscode-editor-background); border-radius: 2px;
+.scm-form-diff {
+  --scm-divider: var(--vscode-panel-border, #80808056);
+  display: grid;
+  grid-template-columns: minmax(0, min(42%, var(--scm-list-width))) 8px minmax(0, 1fr);
+  gap: 0 4px;
+  padding: 12px;
 }
-.scm-form-diff aside{max-height:65vh;overflow:auto}
-.scm-form-diff{gap:12px;padding:16px}
-.scm-form-diff nav{display:flex;align-items:center;gap:4px;padding-bottom:10px;border-bottom:1px solid var(--vscode-panel-border,#aaa6)}
-.scm-form-diff :is(nav,aside) button{font:inherit;color:inherit;background:transparent;border:1px solid transparent;border-radius:3px;padding:4px 9px;cursor:pointer}
-.scm-form-diff :is(nav,aside) button:hover{background:var(--vscode-toolbar-hoverBackground,#80808020)}
-.scm-form-diff :is(nav,aside) button[aria-pressed=true]{background:var(--vscode-list-activeSelectionBackground,#356596);color:var(--vscode-list-activeSelectionForeground,white)}
-.scm-form-diff nav button:last-child{margin-inline-start:auto;border-color:var(--vscode-panel-border,#aaa6)}
-.scm-form-diff h3{font-size:1em;margin:0 0 8px}
-.scm-form-diff article{padding-inline:4px}
-.scm-form-diff>table{width:100%;border-collapse:collapse;table-layout:fixed}
-.scm-form-diff>table th,.scm-form-diff>table td{padding:6px 8px;border-bottom:1px solid var(--vscode-panel-border,#aaa6)}
-.scm-form-diff>table thead{background:var(--vscode-sideBar-background,#80808012)}
+.scm-form-diff > header, .scm-form-inspector { grid-column: 1 / -1; }
+.scm-form-diff h2 { font-size: 15px; margin: 0 0 8px; }
+.scm-form-diff h3 { font-size: inherit; margin: 0; overflow-wrap: anywhere; }
+.scm-form-diff small { font-size: .92em; opacity: .8; }
+.scm-form-diff nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block-end: 8px; border-block-end: 1px solid var(--scm-divider); }
+.scm-form-diff nav button { display: inline-flex; gap: 6px; align-items: center; }
+.scm-form-diff nav label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.scm-form-diff nav select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, var(--scm-divider)); }
+.scm-form-diff :is(header,aside,.scm-form-inspector) button {
+  font: inherit; color: inherit; background: transparent; border: 1px solid transparent;
+  border-radius: 3px; padding: 4px 8px; cursor: pointer;
+}
+.scm-form-diff button:disabled { opacity: .6; cursor: default; }
+.scm-form-diff :is(header,aside,.scm-form-inspector) button:not(:disabled):hover { background: var(--vscode-toolbar-hoverBackground, #80808020); }
+.scm-form-diff :is(header,aside) button[aria-pressed=true] {
+  background: var(--vscode-list-activeSelectionBackground,#356596);
+  color: var(--vscode-list-activeSelectionForeground,white);
+}
+.scm-form-diff button:focus-visible, .scm-form-diff summary:focus-visible, .scm-form-diff select:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px;
+}
+.scm-form-notice { display: block; min-height: 1.4em; color: var(--vscode-descriptionForeground); }
+.scm-form-diff aside { overflow-y: auto; overflow-x: hidden; max-height: max(14rem, 65vh); }
+.scm-form-diff summary { cursor: pointer; font-weight: 600; padding: 4px 3px; }
+.scm-form-group { display: grid; gap: 2px; margin-block: 6px 12px; }
+.scm-form-group h3 { padding-inline: 5px; color: var(--vscode-descriptionForeground); }
+.scm-form-change { display: flex; min-width: 0; align-items: flex-start; }
+.scm-form-diff aside .scm-form-row {
+  display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: start; gap: 6px;
+  flex: 1; text-align: start; min-width: 0; padding: 4px;
+}
+.scm-form-row {
+  --scm-list-added: #17613c; --scm-list-deleted: #aa312d;
+  --scm-list-changed: #805600; --scm-list-moved: #205ba7;
+}
+body:is(.vscode-dark,.vscode-high-contrast) .scm-form-row {
+  --scm-list-added: #79dfa6; --scm-list-deleted: #ffa194;
+  --scm-list-changed: #f1c96e; --scm-list-moved: #9dcaff;
+}
+.scm-form-row svg { margin-block-start: .16em; }
+.scm-form-row svg[data-scm-icon="+"] { color: var(--scm-list-added); }
+.scm-form-row svg[data-scm-icon="−"] { color: var(--scm-list-deleted); }
+.scm-form-row svg[data-scm-icon="~"] { color: var(--scm-list-changed); }
+.scm-form-row svg[data-scm-icon="↗"] { color: var(--scm-list-moved); }
+.scm-form-row[aria-pressed=true] svg.scm-form-change-icon { color: inherit; }
+.scm-form-row small, .scm-form-row strong { display: block; overflow-wrap: anywhere; }
+.scm-form-diff aside .scm-form-subtree { flex: none; padding-inline: 3px; }
+.scm-form-resize-list { cursor: col-resize; touch-action: none; border-inline-start: 1px solid var(--scm-divider); }
+.scm-form-resize-inspector { height: 7px; cursor: row-resize; touch-action: none; border-block-end: 1px solid var(--scm-divider); }
+/* Like the ordinary Preview header, nothing in the status layer participates in form allocation. */
+.diff-previews { display: flex; min-width: 0; gap: 4px; height: max(14rem, 65vh); }
+.diff-previews article { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.diff-previews article + article { border-inline-start: 1px solid var(--scm-divider); padding-inline-start: 4px; }
+.diff-previews .preview-scroll { flex: 1; min-height: 0; }
+.scm-form-context { margin: 3px 0 6px; font-size: .92em; color: var(--vscode-descriptionForeground); }
+.diff-previews :has(> .form-change-badge) { position: relative; }
+/* The status glyphs contrast with the form surface, not the editor chrome.
+   Taxi stays light in dark VS Code. Only the matching native 8.5 dark surface switches palette. */
+.diff-previews .taxi-preview {
+  --scm-mark-added: #17613c;
+  --scm-mark-deleted: #aa312d;
+  --scm-mark-changed: #805600;
+  --scm-mark-moved: #205ba7;
+}
+body:is(.vscode-dark,.vscode-high-contrast) .diff-previews .taxi-preview[data-profile="version-8.5"][data-preview-theme="vscode"],
+.diff-previews .taxi-preview[data-profile="version-8.5"][data-preview-theme="dark"] {
+  --scm-mark-added: #79dfa6;
+  --scm-mark-deleted: #ffa194;
+  --scm-mark-changed: #f1c96e;
+  --scm-mark-moved: #9dcaff;
+}
+.form-change-badge[data-scm-mark="+"] { --scm-change-color: var(--scm-mark-added); }
+.form-change-badge[data-scm-mark="−"] { --scm-change-color: var(--scm-mark-deleted); }
+.form-change-badge[data-scm-mark="~"] { --scm-change-color: var(--scm-mark-changed); }
+.form-change-badge[data-scm-mark="↗"] { --scm-change-color: var(--scm-mark-moved); }
+.form-change-badge {
+  position: absolute; inset: 0; border: 1px solid var(--scm-change-color);
+  border-radius: 2px; z-index: 3; pointer-events: none;
+}
+.form-change-badge > button {
+  position: absolute; inset-block-start: 0; inset-inline-end: 0; transform: translateX(100%);
+  display: inline-grid; place-items: center; pointer-events: auto; width: 15px; height: 15px; padding: 0;
+  appearance: none; color: var(--scm-change-color); background: transparent; border: 0; border-radius: 3px; cursor: pointer;
+}
+.form-change-badge > button svg { width: 12px; height: 12px; }
+.scm-form-inspector details { max-height: var(--scm-inspection-height); overflow: auto; }
+.scm-form-inspector-toolbar { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; }
+.scm-form-inspector-toolbar span { flex: 1; min-width: 120px; white-space: normal; overflow-wrap: anywhere; }
+.scm-form-inspector table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.scm-form-inspector td, .scm-form-inspector th { text-align: start; overflow-wrap: anywhere; white-space: pre-wrap; vertical-align: top; padding: 6px 8px; border-block-end: 1px solid var(--scm-divider); }
+.scm-form-inspector thead { background: var(--vscode-sideBar-background,#80808012); }
+@media(max-width: 620px) {
+  .scm-form-diff { grid-template-columns: minmax(0, 1fr); }
+  .scm-form-diff aside { max-height: 28vh; }
+  .scm-form-resize-list { display: none; }
+  .diff-previews--paired { flex-direction: column; height: max(28rem, 92vh); }
+  .diff-previews article + article { border-inline-start: 0; border-block-start: 1px solid var(--scm-divider); padding: 4px 0 0; }
+}

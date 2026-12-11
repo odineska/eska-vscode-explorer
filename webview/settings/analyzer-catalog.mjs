@@ -1,6 +1,6 @@
 // Canonical TOML keys from upstream project-model for these releases.
 // Diagnostic parameters come from the rules' settings readers.
-export const analyzerCatalogVersion = '0.4.7';
+export const analyzerCatalogVersion = '0.4.8';
 
 const label = (ru, en) => ({ ru, en });
 const field = (path, type, ru, en, options) => ({
@@ -156,6 +156,10 @@ export const analyzerGroups = [
 
 // Each rule is a boolean or a table of its parameters. A table enables the rule.
 const diagnosticRows = [
+  ["DuplicateInterception", "Повторный перехват метода в расширении", "Duplicate method interception in an extension", true],
+  ["DuplicateMethodDeclaration", "Повторное объявление метода", "Duplicate method declaration", true],
+  ["MissingNotifyHandler", "Не найден обработчик оповещения", "Missing notification handler", true],
+
   ["AtClientAtServerFormMethod", "Недоступный метод формы с директивой &НаКлиентеНаСервере", "Unreachable form method with &AtClientAtServer", true],
   ["PostingWhileDataExchangeLoading", "Проведение при загрузке данных", "Posting while data exchange is loading", true],
   ["UnboundFormEventHandler", "Непривязанный обработчик события формы", "Unbound form event handler", true],
@@ -572,7 +576,7 @@ export const diagnosticCatalog = diagnosticRows.map(([id, ru, en, defaultEnabled
 }));
 
 // Upstream 0.2.67 reads a smaller project-model TOML contract. The default data
-// above tracks 0.4.7. Version-specific fields are gated below.
+// above tracks 0.4.8. Version-specific fields are gated below.
 const fieldsUnavailableIn0267 = new Set([
   'source.exclude', 'source.exclude_globs', 'min_platform_version', 'compatibility_mode',
   'source.configuration', 'source.externals', 'platform_help.source', 'platform_help.path',
@@ -604,10 +608,13 @@ const introduced = {
   FormDataHasNoMetadataMethod: '0.4.7',
   ValueIsFilledOfBoolean: '0.4.7',
   TypeNameComparedAsText: '0.4.7',
+  DuplicateInterception: '0.4.8',
+  DuplicateMethodDeclaration: '0.4.8',
+  MissingNotifyHandler: '0.4.8',
 };
 
 export const analyzerCatalogVersions = Object.freeze([
-  '0.2.67', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7'
+  '0.2.67', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8'
 ]);
 
 // Only these presentation levels affect findings; upstream grade/type are not effective overrides.

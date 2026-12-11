@@ -29,6 +29,7 @@ export interface GitRepository {
   add(paths: string[]): Promise<void>;
   revert(paths: string[]): Promise<void>;
   prepareIndexDiff?(uris: readonly vscode.Uri[]): void;
+  readComparisonBlob?(uri: vscode.Uri, revision: string): Promise<Buffer | null>;
   unstageModified?(uri: vscode.Uri, expected: IndexEntryVersion, validate: () => void | Promise<void>): Promise<boolean>;
   clean(paths: string[]): Promise<void>;
 }
