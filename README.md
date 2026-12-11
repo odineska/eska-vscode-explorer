@@ -11,7 +11,17 @@
 
 На демоконфигурациях 1С показаны действия в VS Code. В новых роликах видны курсор и клики. Нажмите на превью, чтобы открыть видео с паузой и перемоткой.
 
-[Настройка панели](https://odineska.tech/eska/docs/#demo-setup) · [Навигация по дереву](https://odineska.tech/eska/docs/#demo-tree) · [«Такси» и интерфейс 1С 8.5](https://odineska.tech/eska/docs/#demo-forms)
+### Подключить проект в Explorer
+
+Откройте папку с eska.toml, подключите проект ESKA из палитры команд и сверните обычное дерево файлов, чтобы освободить место для дерева 1С.
+
+[![Подключить проект в Explorer. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-setup.gif)](https://odineska.tech/eska/docs/#demo-setup)
+
+### Открыть модуль объекта из дерева
+
+Раскройте «Справочники», затем «Товары» и «Модули». Откройте модуль объекта по имени, не разыскивая ObjectModule.bsl в файловом дереве.
+
+[![Открыть модуль объекта из дерева. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-tree.gif)](https://odineska.tech/eska/docs/#demo-tree)
 
 ### Посмотреть тип стандартного реквизита
 
@@ -24,6 +34,12 @@
 Откройте свойства справочника «Товары» и перейдите от «Синоним» к соответствующему блоку XML.
 
 [![Перейти от свойства к XML. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-properties.gif)](https://odineska.tech/eska/docs/#demo-properties)
+
+### Сравнить «Такси» и интерфейс 1С 8.5
+
+В редакторе формы «Заказ покупателя» на демоконфигурации «Демо торговля» нажмите «Сравнить интерфейсы». Слева — «Такси», справа — интерфейс 1С 8.5. Переключите тему 1С 8.5 на тёмную и вернитесь к форме.
+
+[![Сравнить «Такси» и интерфейс 1С 8.5. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-forms.gif)](https://odineska.tech/eska/docs/#demo-forms)
 
 ### Изменить заголовок поля формы
 
@@ -48,6 +64,12 @@
 Предрелизная сборка Explorer. На демоконфигурации «Демо торговля» откройте сравнение формы из «Изменений 1С». Посмотрите исходную и новую версии рядом, выберите изменение поля «Склад», отключите и включите метки. Откройте сравнение в отдельном окне и верните во вкладку.
 
 [![Сравнить версии формы в Explorer. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-form-diff.gif)](https://odineska.tech/eska/docs/#demo-form-diff)
+
+### Следить за реструктуризацией тестовой базы
+
+Отдельная демонстрация CLI ESKA: `eska-build apply` показывает этапы обновления тестовой базы 1С и реструктуризацию объекта.
+
+[![Следить за реструктуризацией тестовой базы. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/eska-apply.gif)](https://odineska.tech/eska/docs/#demo-apply)
 
 ## Первый проект
 
