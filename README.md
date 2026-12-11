@@ -7,39 +7,47 @@
 
 Проект в активной разработке. [Установить из Open VSX](https://open-vsx.org/extension/1c-tooling/eska-explorer) · [Скачать VSIX](https://github.com/odineska/eska-vscode-explorer/releases) · [Пошаговое руководство](https://odineska.tech/eska/docs/explorer/)
 
-## Пять действий в редакторе
+## Скринкасты
 
-Каждый ролик снят на двух копиях «Демонстрационного приложения» 2.0.0.21 для платформы 8.5.4.2072. Сначала показан интерфейс «Такси», затем «Воздушный». Нажмите на изображение, чтобы открыть видео с паузой и перемоткой.
+На демоконфигурациях 1С показаны действия в VS Code. В новых роликах видны курсор и клики. Нажмите на превью, чтобы открыть видео с паузой и перемоткой.
+
+[Настройка панели](https://odineska.tech/eska/docs/#demo-setup) · [Навигация по дереву](https://odineska.tech/eska/docs/#demo-tree) · [«Такси» и интерфейс 1С 8.5](https://odineska.tech/eska/docs/#demo-forms)
 
 ### Посмотреть тип стандартного реквизита
 
-В справочнике «Товары» раскройте стандартные реквизиты. В свойствах реквизита «Код» видны тип «Строка» и длина 9.
+Раскройте стандартные реквизиты справочника «Товары». В свойствах «Пометка удаления» виден тип «Булево».
 
-[![Посмотреть тип стандартного реквизита. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-standard-attributes.gif)](https://odineska.tech/eska/docs/#demo-standard-attributes)
+[![Посмотреть тип стандартного реквизита. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-standard-attributes.gif)](https://odineska.tech/eska/docs/#demo-standard-attributes)
 
-### Перейти от свойства к его записи в XML
+### Перейти от свойства к XML
 
-В карточке справочника «Товары» перейдите от свойства «Имя» к его определению в XML.
+Откройте свойства справочника «Товары» и перейдите от «Синоним» к соответствующему блоку XML.
 
-[![Перейти от свойства к его записи в XML. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-properties.gif)](https://odineska.tech/eska/docs/#demo-properties)
+[![Перейти от свойства к XML. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-properties.gif)](https://odineska.tech/eska/docs/#demo-properties)
 
-### Изменить заголовок поля на форме заказа
+### Изменить заголовок поля формы
 
-Измените заголовок «Покупатель» на «Клиент» в редакторе формы. Посмотрите, как меняется предпросмотр, затем отмените правку.
+В форме «Заказ покупателя» измените заголовок поля «Склад» на «Склад отгрузки». Новый заголовок сразу виден в предпросмотре и автоматически сохраняется в XML.
 
-[![Изменить заголовок поля на форме заказа. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-form-edit.gif)](https://odineska.tech/eska/docs/#demo-form-edit)
+[![Изменить заголовок поля формы. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-form-edit.gif)](https://odineska.tech/eska/docs/#demo-form-edit)
 
-### Отредактировать запрос внутри модуля BSL
+### Добавить сортировку и сохранить запрос
 
-Откройте запрос из общего модуля «Пользователи», добавьте сортировку по наименованию и сохраните её в исходном BSL.
+В конструкторе запроса из общего модуля «РаботаСЗаказами» добавьте сортировку по наименованию товаров, примените правку и сохраните её в BSL через Ctrl+S.
 
-[![Отредактировать запрос внутри модуля BSL. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-query.gif)](https://odineska.tech/eska/docs/#demo-query)
+[![Добавить сортировку и сохранить запрос. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-query.gif)](https://odineska.tech/eska/docs/#demo-query)
 
-### Различить два изменённых файла ObjectModule.bsl
+### Открыть изменения и граф коммитов
 
-В панели Git откройте изменения модулей справочников «Контрагенты» и «Товары».
+Предрелизная сборка Explorer в режиме vscode. Откройте изменения модулей «Контрагенты» и «Товары» по именам объектов 1С, затем откройте коммит в графе ESKA.
 
-[![Различить два изменённых файла ObjectModule.bsl. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-scm.gif)](https://odineska.tech/eska/docs/#demo-scm)
+[![Открыть изменения и граф коммитов. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-scm.gif)](https://odineska.tech/eska/docs/#demo-scm)
+
+### Сравнить версии формы в Explorer
+
+Предрелизная сборка Explorer. На демоконфигурации «Демо торговля» откройте сравнение формы из «Изменений 1С». Посмотрите исходную и новую версии рядом, выберите изменение поля «Склад», отключите и включите метки. Откройте сравнение в отдельном окне и верните во вкладку.
+
+[![Сравнить версии формы в Explorer. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-12-11/explorer-form-diff.gif)](https://odineska.tech/eska/docs/#demo-form-diff)
 
 ## Первый проект
 
