@@ -9,7 +9,7 @@ import { runInNewContext } from 'node:vm';
 import { resolve, relative, join, isAbsolute, sep, win32 } from 'node:path';
 import { sourceKey } from '../out/source.js';
 import { message } from '../out/messages.js';
-import { changeCaption, changeIdentity, insideRepository, matchChanges, monitoredChanges } from '../out/scm-model.js';
+import { changeCaption, changeIdentity, insideRepository, matchChanges } from '../out/scm-model.js';
 import { Status } from '../out/git-status.js';
 import { SCM_GENERATE, SCM_SELECT_GENERATOR } from '../out/scm-commit-generators.js';
 
@@ -61,10 +61,29 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
   const registered = new Map(), invoked = [], warnings = [], errors = [], snapshots = [], settings = new Map(), progress = [];
   const gitChanged = new EventEmitter(), received = new EventEmitter();
   const projects = trees.map(tree => tree.connection.state.target).map(target => ({ root: target.path, projectExecutable: target.executable, mode: 'both' }));
+  const observed = new Map(), monitor = {
+    update(root, snapshot) {
+      const repository = repositories.find(repo => repo.rootUri.fsPath === root);
+      const data = observed.get(root) ?? { ...repository, state: {} };
+      const mode = settings.get('git.untrackedChanges') ?? 'mixed';
+      data.state = { HEAD: { name: snapshot.branch }, mergeChanges: snapshot.mergeChanges, indexChanges: snapshot.indexChanges,
+        workingTreeChanges: mode === 'mixed' ? [...snapshot.workingTreeChanges, ...snapshot.untrackedChanges] : snapshot.workingTreeChanges,
+        untrackedChanges: mode === 'separate' ? snapshot.untrackedChanges : [] };
+      observed.set(root, data); gitChanged.fire(repository);
+    },
+  };
   const git = { canUseNativeToolbar: () => true, async runNativeToolbarCommand(repo, id) {
     invoked.push([id, repo.rootUri.fsPath]);
     if (id.startsWith('gigacode.')) repo.inputBox.value = 'Сгенерировано';
-  }, retryScm() {}, modeFor: root => projects.find(project => containsPath(root, project.root))?.mode, onDidChange: gitChanged.event, get repositories() { return this.api.repositories; },
+  }, retryScm() {}, refreshPanelRepository(repo) { return repo.status(); }, modeFor: root => projects.find(project => containsPath(root, project.root))?.mode, onDidChange: gitChanged.event, get repositories() { return this.api.repositories; },
+    get scmPanelSources() {
+      return this.repositories.map(repo => this.scmPanelSource(repo.rootUri.fsPath)).filter(Boolean);
+    },
+    scmPanelSource(root) {
+      const repository = this.repositories.find(repo => repo.rootUri.fsPath === root), mode = this.modeFor(root);
+      if (!repository || !mode) return;
+      return { root, repository, data: mode === "vscode" ? repository : observed.get(root) ?? repository, state: "ready", mode };
+    },
     api: { repositories, getRepository(value) {
       return [...this.repositories].sort((a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length).find(repo =>
         containsPath(repo.rootUri.fsPath, value.fsPath));
@@ -93,21 +112,14 @@ function setup(repositories = [repository()], trees = [context()], manifests = n
     commands: { registerCommand: (name, callback) => { registered.set(name, callback); return disposable; },
       executeCommand: async (...args) => { invoked.push(args); } } };
   const fileActions = load('scm-file-actions', { vscode }, { Error });
-  const observed = new Map(), monitor = { targets: [] }, save = { calls: [], modes: [], run: async () => true };
-  class ScmMonitors {
-    constructor(changed) { monitor.update = (root, snapshot) => { observed.set(root, snapshot); changed(root); }; }
-    synchronize(targets) { monitor.targets = targets; }
-    get(root) { return observed.get(root); }
-    restart() {}
-    dispose() {}
-  }
+  const save = { calls: [], modes: [], run: async () => true };
   const { MetadataChanges } = load('scm', { vscode, './git-api.js': {}, './scm-file-actions.js': fileActions, './scm-repository.js': { SCM_CHECKOUT: 'eska.explorer.scm.checkout' }, './scm-line-staging.js': {},
     ...(commitGenerator ? {
       './scm-staged-patch.js': { ...createRequire(import.meta.url)('../out/scm-staged-patch.js'), readStagedPatch: commitGenerator.read },
     } : {}),
     './scm-commit-generators.js': { ...createRequire(import.meta.url)('../out/scm-commit-generators.js'),
       detectCommitGenerators: async () => commitGenerator?.installed() ?? [] },
-    './scm-monitor.js': { ScmMonitors }, './scm-save.js': { ScmSaveError: class extends Error {}, async saveScmScope(scope, input) {
+    './scm-save.js': { ScmSaveError: class extends Error {}, async saveScmScope(scope, input) {
       scope.validate(); save.calls.push([scope, input]); const saved = await save.run(scope, input);
       if (saved) { save.modes.push(await scope.refresh()); scope.validate(); }
       return saved;
@@ -539,7 +551,6 @@ test('monitor changes reach the semantic list before the native Git status and r
   let scans = 0;
   repo.status = async () => { scans++; };
   await h.ready();
-  assert.equal(h.monitor.targets[0].root, root);
   const snapshot = { branch: 'monitor-branch', mergeChanges: [], indexChanges: [], workingTreeChanges: [change()], untrackedChanges: [] };
   h.monitor.update(root, snapshot);
   await h.ready();
@@ -553,7 +564,6 @@ test('monitor changes reach the semantic list before the native Git status and r
   assert.equal(scans, 0);
   h.view.visible = false;
   h.visibility.fire();
-  assert.equal(h.monitor.targets.length, 0);
   const shown = h.snapshot(), lookups = h.trees[0].requests.length;
   h.monitor.update(root, { ...snapshot, workingTreeChanges: [change('hidden.bsl')] });
   await h.provider.publish();
@@ -584,19 +594,25 @@ test('native Windows paths, UNC, Cyrillic and spaces retain path boundaries', ()
 test('one Git observer follows enablement, repository lifetime and disposal without duplicate subscriptions', async () => {
   const enabled = new EventEmitter(), opened = new EventEmitter(), closed = new EventEmitter(), state = new EventEmitter();
   const repo = { rootUri: uri(root), state: { onDidChange: state.event } }, api = { repositories: [repo], onDidOpenRepository: opened.event, onDidCloseRepository: closed.event };
-  const extension = { enabled: true, onDidChangeEnablement: enabled.event, getAPI: () => api };
+  let cloneManagerReady = true;
+  const extension = { enabled: true, onDidChangeEnablement: enabled.event, getAPI() {
+    if (!cloneManagerReady) throw new Error('Git model not found');
+    return api;
+  } };
   const { GitRepositories } = load('git-api', {
     vscode: { EventEmitter, extensions: { getExtension: () => ({ activate: async () => extension }) } },
     './scm-repository.js': {}, './scm-branches.js': {}, './scm-monitor.js': { ScmMonitors: class { dispose() {} } },
-  }, { AbortController });
+  }, { AbortController, queueMicrotask });
   const observer = new GitRepositories(); await new Promise(resolve => setImmediate(resolve));
   const facade = observer.api; assert.deepEqual(Array.from(facade.repositories), [repo]); assert.equal(state.callbacks.size, 1);
   opened.fire({ ...repo }); assert.equal(state.callbacks.size, 1);
   assert.equal(observer.repositories[0], repo);
   closed.fire({ ...repo }); assert.equal(state.callbacks.size, 0); opened.fire({ ...repo }); assert.equal(state.callbacks.size, 1);
   assert.notEqual(observer.repositories[0], repo);
-  extension.enabled = false; enabled.fire(false); assert.equal(observer.api, facade); assert.equal(facade.repositories.length, 0); assert.equal(state.callbacks.size, 0);
-  extension.enabled = true; enabled.fire(true); assert.equal(state.callbacks.size, 1);
+  extension.enabled = false; enabled.fire(false); await Promise.resolve();
+  assert.equal(observer.api, facade); assert.equal(facade.repositories.length, 0); assert.equal(state.callbacks.size, 0);
+  cloneManagerReady = false; extension.enabled = true; enabled.fire(true); cloneManagerReady = true;
+  await Promise.resolve(); assert.equal(state.callbacks.size, 1);
   observer.dispose(); assert.equal(state.callbacks.size, 0); assert.equal(enabled.callbacks.size, 0); assert.equal(opened.callbacks.size, 0);
 });
 
@@ -660,14 +676,14 @@ test('a previously confirmed native conflict changing type makes the selection s
   for (const monitored of [false, true]) {
     const repo = repository(root, []), h = setup([repo]);
     t.after(() => h.provider.dispose());
-    repo.state.mergeChanges = [change('conflict.bsl', Status.BothModified)];
+    repo.state.mergeChanges = [change('conflict.bsl', Status.DeletedByUs)];
     await h.ready();
     if (monitored) {
-      h.monitor.update(root, { mergeChanges: [change('conflict.bsl', Status.BothModified)],
+      h.monitor.update(root, { mergeChanges: [change('conflict.bsl', Status.DeletedByUs)],
         indexChanges: [], workingTreeChanges: [], untrackedChanges: [] });
       await h.provider.publish();
     }
-    repo.status = async () => { repo.state.mergeChanges = [change('conflict.bsl', Status.DeletedByUs)]; };
+    repo.status = async () => { repo.state.mergeChanges = [change('conflict.bsl', Status.DeletedByThem)]; };
     await h.command('stage', h.rows()[0]);
     assert.deepEqual(h.errors, [message(h.vscode.env.language, 'scmChanged')]);
     assert.equal(h.warnings.length, 0);
@@ -717,11 +733,11 @@ test('separate untracked paths cannot complete a rename in the working group', (
   const repo = repository(root, []), old = change('old.bsl', Status.Deleted), added = change('new.bsl', Status.Untracked);
   const rename = change('new.bsl', Status.IntentToRename, 'old.bsl');
   repo.state.workingTreeChanges = [rename];
-  const snapshot = { mergeChanges: [], indexChanges: [], workingTreeChanges: [old], untrackedChanges: [added] };
-  assert.deepEqual(monitoredChanges(repo, 'working', snapshot, 'separate'), [old]);
-  assert.deepEqual(monitoredChanges(repo, 'untracked', snapshot, 'separate'), [added]);
-  assert.deepEqual(monitoredChanges(repo, 'working', snapshot, 'mixed'), [rename]);
   assert.equal(matchChanges(repo, 'working', [old]).size, 0);
+  assert.equal(matchChanges(repo, 'untracked', [added]).size, 0);
+  const mixed = matchChanges(repo, 'working', [old, added]);
+  assert.equal(mixed.get(changeIdentity(old, 'working')), rename);
+  assert.equal(mixed.get(changeIdentity(added, 'working')), rename);
 });
 
 test('save refreshes native HEAD around prompts and rejects same-commit branch switches or failed status', async t => {

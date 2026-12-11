@@ -2,7 +2,6 @@ import { basename } from "node:path";
 import { sourceKey } from "./source.js";
 import { relativeFile } from "./reveal.js";
 import type { GitChange, GitRepository } from "./git-api.js";
-import type { ScmMonitorSnapshot } from "./scm-monitor.js";
 import { Status } from "./git-status.js";
 
 export type ChangeGroup = "merge" | "index" | "working" | "untracked";
@@ -13,22 +12,6 @@ export type ChangeAction = "open" | "diff" | "stage" | "unstage" | "discard";
 export function changes(repository: GitRepository, group: ChangeGroup): readonly GitChange[] {
   return group === "merge" ? repository.state.mergeChanges : group === "index" ? repository.state.indexChanges
     : group === "working" ? repository.state.workingTreeChanges : repository.state.untrackedChanges ?? [];
-}
-
-/** Use native rename endpoints and conflict detail only when the monitored paths still agree. */
-export function monitoredChanges(repository: GitRepository, group: ChangeGroup, snapshot: ScmMonitorSnapshot,
-  untracked: string): readonly GitChange[] {
-  const files = group === "merge" ? snapshot.mergeChanges : group === "index" ? snapshot.indexChanges
-    : group === "working" ? untracked === "mixed" ? [...snapshot.workingTreeChanges, ...snapshot.untrackedChanges] : snapshot.workingTreeChanges
-      : untracked === "separate" ? snapshot.untrackedChanges : [];
-  const matched = matchChanges(repository, group, files);
-  if (!matched.size) return files;
-  const result = new Map<string, GitChange>();
-  for (const file of files) {
-    const change = matched.get(changeIdentity(file, group)) ?? file;
-    result.set(changeIdentity(change, group), change);
-  }
-  return [...result.values()];
 }
 
 /** Identify paths claimed by a single change. An ambiguous endpoint cannot justify a rename. */

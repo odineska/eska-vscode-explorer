@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { historyGraph, historyDate } from '../webview/scm-history/model.mjs';
+import { historyGraph, historyDate } from '../out/scm-history-model.js';
 const commit = (id, ...parents) => ({ id, parents });
 test('merge parents retain lanes through continuation pages and converge', () => {
   const first = [commit('merge', 'left', 'right'), commit('left', 'base')];
@@ -23,4 +23,14 @@ test('disconnected tips, octopus merges and out-of-range dates remain stable', (
   assert.equal(historyGraph(commits).rows[1].column, 3);
   assert.equal(historyDate(Number.MAX_SAFE_INTEGER).iso, undefined);
   assert.equal(historyDate(0).iso, '1970-01-01T00:00:00.000Z');
+});
+
+test('wide merge lanes use the same positions and report page width', () => {
+  const tips = Array.from({ length: 128 }, (_, i) => String(i));
+  const result = historyGraph([commit('0', '128'), commit('1', '129')], tips);
+  assert.equal(result.width, 128);
+  assert.equal(result.rows[0].edges.length, 128);
+  assert.deepEqual(result.rows[0].edges[0], { from: 1, to: 1, node: false });
+  assert.deepEqual(result.rows[0].edges.at(-1), { from: 0, to: 0, node: true, parent: '128' });
+  assert.deepEqual(result.lanes.slice(0, 3), ['128', '129', '2']);
 });

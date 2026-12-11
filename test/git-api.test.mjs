@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
-function setup({ pendingFormPaths, folders = ['/repo'], nativeRoots = ['/repo'], mutations = true, fail = false, ignored = [], gitEnabled = true, nativeAvailable = true, apiKeepsClosed = false, wrapNativeRepository = false, oldCli = false, safeSwitch = true, trusted = true, recovery = [] } = {}) {
+function setup({ pendingFormPaths, folders = ['/repo'], nativeRoots = ['/repo'], mutations = true, fail = false, ignored = [], gitEnabled = true, nativeAvailable = true, apiKeepsClosed = false, wrapNativeRepository = false, oldCli = false, safeSwitch = true, trusted = true, recovery = [], delayMonitor = false } = {}) {
   class Emitter {
     listeners = new Set(); event = callback => { this.listeners.add(callback); return { dispose: () => this.listeners.delete(callback) }; };
     fire(value) { for (const callback of this.listeners) callback(value); } dispose() { this.listeners.clear(); }
@@ -15,6 +15,7 @@ function setup({ pendingFormPaths, folders = ['/repo'], nativeRoots = ['/repo'],
   let monitor, discoveries = 0, providerOptions, resolveReader;
   const closedRoots = new Set(recovery.map(value => typeof value === 'string' ? value : value.root));
   const repo = root => { const changed = new Emitter(); return { rootUri: Uri.file(root), inputBox: { value: '' }, state: { indexChanges: [], onDidChange: changed.event },
+    async log() { return []; }, async getRefs() { return []; }, async getCommit() { return { message: 'native' }; },
     async status() { this.state.indexChanges = await readIndex(this); }, emitState() { changed.fire(); } }; };
   const repositories = nativeRoots.map(repo);
   const wrap = repo => repo && wrapNativeRepository ? { ...repo } : repo;
@@ -52,8 +53,12 @@ function setup({ pendingFormPaths, folders = ['/repo'], nativeRoots = ['/repo'],
   runInNewContext('(function(require,module,exports){' + readFileSync(url, 'utf8') + '\n})', { process, AbortController, setTimeout, clearTimeout, queueMicrotask })(name => {
     if (name === 'vscode') return vscode;
     if (name === './scm-branches.js') return {};
-    if (name === './scm-monitor.js') return { ScmMonitors: class { snapshots = new Map(); constructor(changed) { this.changed = changed; monitor = this; } synchronize(targets) { for (const target of targets) { if (!this.snapshots.has(target.root)) { if (!fail) this.snapshots.set(target.root, {}); queueMicrotask(() => this.changed(target.root)); } } } get(root) { return this.snapshots.get(root); } dispose() {} } };
+    if (name === './scm-monitor.js') return { ScmMonitors: class { snapshots = new Map(); constructor(changed) { this.changed = changed; monitor = this; } synchronize(targets) {
+      for (const root of this.snapshots.keys()) if (!targets.some(target => target.root === root)) this.snapshots.delete(root);
+      for (const target of targets) { if (!delayMonitor && !this.snapshots.has(target.root)) { if (!fail) this.snapshots.set(target.root, {}); queueMicrotask(() => this.changed(target.root)); } }
+    } get(root) { return this.snapshots.get(root); } dispose() {} } };
     if (name === './source.js') return { sourceKey: path => path };
+    if (name === './scm-native-history.js') return require(name);
     if (name === './scm-repository.js') return { EskaRepository, EskaScmFileSystemProvider: class { constructor(resolve) { resolveReader = resolve; } dispose() {} }, SCM_SCHEME: 'eska-scm', SCM_CHECKOUT: 'eska.explorer.scm.checkout',
       discoverScmRoot: async () => { discoveries++; return oldCli ? undefined : { root: '/repo', executable: '/eska-vcs', mutationsAvailable: mutations, branchesAvailable: true, safeSwitchAvailable: safeSwitch }; } };
     return require(name);
@@ -61,7 +66,7 @@ function setup({ pendingFormPaths, folders = ['/repo'], nativeRoots = ['/repo'],
   const owner = new module.exports.GitRepositories(pendingFormPaths);
   owner.configureScm({ workspaceState: { get: (key, fallback) => storage.get(key) ?? fallback, update: async (key, value) => { storage.set(key, value); } } }, key => key, () => {});
   const settled = async () => { for (let i = 0; i < 25; i++) await new Promise(resolve => setImmediate(resolve)); };
-  return { owner, calls, repositories, setGenerate(value) { generate = value; }, setReadIndex(value) { readIndex = value; }, setWarning(value) { warning = value; }, settled, EskaRepository, Uri, commands, notices, picks, vscode, reader: root => resolveReader(root), setPick(value) { pick = value; }, providerOptions: () => providerOptions, discoveryCount: () => discoveries, openNative: root => native.openRepository(Uri.file(root)), duplicateNative: root => open.fire(repo(root)), setOldCli: value => { oldCli = value; }, setFailure: value => { fail = value; }, failMonitor(root) { monitor.snapshots.delete(root); monitor.changed(root); }, contains: module.exports.containsScmRoot };
+  return { owner, calls, repositories, setGenerate(value) { generate = value; }, setReadIndex(value) { readIndex = value; }, setWarning(value) { warning = value; }, settled, EskaRepository, Uri, commands, notices, picks, vscode, reader: root => resolveReader(root), setPick(value) { pick = value; }, providerOptions: () => providerOptions, discoveryCount: () => discoveries, openNative: root => native.openRepository(Uri.file(root)), duplicateNative: root => open.fire(repo(root)), setOldCli: value => { oldCli = value; }, setFailure: value => { fail = value; }, failMonitor(root) { monitor.snapshots.delete(root); monitor.changed(root); }, readyMonitor(root) { monitor.snapshots.set(root, {}); monitor.changed(root); }, contains: module.exports.containsScmRoot };
 }
 test('takes ownership only after valid status and restores draft on mode change', async () => {
   const { owner, calls, repositories, settled, EskaRepository } = setup();
@@ -428,13 +433,74 @@ test('ESKA retains the native repository kind for worktree menus', async t => {
   assert.equal(h.owner.repositories[0].kind, 'worktree');
 });
 
-test('history belongs only to repositories owned by the autonomous ESKA mode', async t => {
+test('both panels choose one independent source in each mode', async t => {
   const h = setup();
   t.after(async () => { await h.owner.releaseScm(); h.owner.dispose(); });
   for (const mode of ['eska', 'both', 'vscode', 'eska']) {
     h.owner.setScmProjects([{ root: '/repo', projectExecutable: '/project', mode }]);
     await h.settled();
-    assert.equal(h.owner.historyRepositories.length, mode === 'eska' ? 1 : 0);
-    if (mode === 'eska') assert.equal(h.owner.historyRepositories[0], h.owner.repositories[0]);
+    const [source] = h.owner.scmPanelSources;
+    assert.equal(source.state, 'ready');
+    assert.equal(source.mode, mode);
+    assert.equal(source.repository, h.owner.repositories[0]);
+    assert.equal(source.data instanceof h.EskaRepository, mode !== 'vscode');
+    if (mode === 'vscode') assert.notEqual(source.history, source.data);
+    else assert.equal(source.history, source.data);
+    assert.equal(h.repositories.length, mode === 'eska' ? 0 : 1);
   }
+});
+
+test('both stays on ESKA for loading and terminal failures, without affecting a separate native project', async t => {
+  const h = setup({ delayMonitor: true, folders: ['/repo', '/other'], nativeRoots: ['/repo', '/other'] });
+  t.after(async () => { await h.owner.releaseScm(); h.owner.dispose(); });
+  const targets = [{ root: '/repo', projectExecutable: '/project', mode: 'both' },
+    { root: '/other', projectExecutable: '/missing', mode: 'vscode' }];
+  h.owner.setScmProjects(targets);
+  await h.settled();
+  assert.equal(h.owner.scmPanelSource('/repo').state, 'loading');
+  assert.equal(h.owner.scmPanelSource('/repo').data, undefined);
+  assert.equal(h.owner.scmPanelSource('/other').state, 'ready');
+  assert.equal(h.owner.scmPanelSource('/other').data, h.repositories.find(repo => repo.rootUri.fsPath === '/other'));
+  h.failMonitor('/repo'); await h.settled();
+  assert.equal(h.owner.scmPanelSource('/repo').state, 'unavailable');
+  assert.equal(h.owner.scmPanelSource('/repo').data, undefined);
+  h.owner.retryScm(); await h.settled();
+  assert.equal(h.owner.scmPanelSource('/repo').state, 'loading');
+  h.readyMonitor('/repo'); await h.settled();
+  assert.ok(h.owner.scmPanelSource('/repo').data instanceof h.EskaRepository);
+  h.owner.setScmProjects(targets.map(target => ({ ...target, mode: 'vscode' }))); await h.settled();
+  assert.equal(h.owner.scmPanelSource('/repo').data, h.repositories.find(repo => repo.rootUri.fsPath === '/repo'));
+  assert.equal(h.repositories.length, 2);
+});
+
+test('startup recovery does not overwrite a newer native draft', async t => {
+  const h = setup({ recovery: [{ root: '/repo', draft: 'previous ESKA draft' }] });
+  t.after(async () => { await h.owner.releaseScm(); h.owner.dispose(); });
+  h.repositories[0].inputBox.value = 'new native draft';
+  h.owner.setScmProjects([{ root: '/repo', projectExecutable: '/missing', mode: 'vscode' }]);
+  await h.settled();
+  assert.equal(h.repositories[0].inputBox.value, 'new native draft');
+});
+
+test('vscode mode never starts ESKA on explicit Git disablement', async t => {
+  const h = setup({ gitEnabled: false });
+  t.after(async () => { await h.owner.releaseScm(); h.owner.dispose(); });
+  h.owner.setScmProjects([{ root: '/repo', projectExecutable: '/project', mode: 'vscode' }]);
+  await h.settled();
+  assert.equal(h.owner.scmPanelSource('/repo').state, 'unavailable');
+  assert.equal(h.owner.scmPanelSource('/repo').history, undefined);
+  assert.equal(h.discoveryCount(), 0);
+  assert.deepEqual(h.calls, []);
+});
+
+test('one shared checkout uses both with vscode listed first and no native repository', async t => {
+  const h = setup({ nativeRoots: [], folders: ['/repo/one', '/repo/two'] });
+  t.after(async () => { await h.owner.releaseScm(); h.owner.dispose(); });
+  h.owner.setScmProjects([{ root: '/repo/one', projectExecutable: '/old', mode: 'vscode' },
+    { root: '/repo/two', projectExecutable: '/project', mode: 'eska' }]);
+  await h.settled();
+  assert.equal(h.owner.scmPanelSources.length, 1);
+  assert.equal(h.owner.scmPanelSource('/repo').mode, 'both');
+  assert.ok(h.owner.scmPanelSource('/repo').data instanceof h.EskaRepository);
+  assert.equal(h.discoveryCount(), 1);
 });

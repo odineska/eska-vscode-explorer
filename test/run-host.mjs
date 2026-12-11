@@ -343,6 +343,7 @@ try {
     } }));
   }
   if (basename(suite) === "scm-modes-host.cjs") {
+    fixture.form = await (await import("./form-fixture.mjs")).createFormSource(fixture);
     const ordinary = join(root, "ordinary");
     await mkdir(ordinary);
     await writeFile(join(ordinary, "ordinary.txt"), "ordinary baseline\n");

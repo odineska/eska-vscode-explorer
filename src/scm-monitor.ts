@@ -295,7 +295,6 @@ export class ScmMonitors implements vscode.Disposable {
       const closed = new Promise<void>(resolve => child.once("close", () => { this.children.delete(child); resolve(); }));
       this.children.set(child, { key: session.executable, closed });
       const active = (): boolean => current() && session.child === child;
-      // The view can use its existing Git state while a large checkout's first status is read.
       const lines = new ScmMonitorLines(value => {
         if (!active()) return;
         if (isRecord(value) && value.schema_version === 1 && value.kind === "error" && typeof value.code === "string") throw new Error("SCM monitor terminal error");

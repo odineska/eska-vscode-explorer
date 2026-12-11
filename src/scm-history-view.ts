@@ -10,6 +10,8 @@ export interface HistoryProvider {
   history(repositoryId: string, cursor: string | undefined, signal: AbortSignal): Promise<HistoryPage>;
   commitMessage(repositoryId: string, commit: string, signal: AbortSignal): Promise<string>;
   readonly onDidChange: vscode.Event<void>;
+  retry?(): void;
+  loading?(repositoryId: string): boolean;
 }
 export type HistoryLabel = "title" | "repository" | "loadMore" | "loading" | "empty" | "noRepositories" | "retry" | "commit"
   | "author" | "date" | "hash" | "parents" | "closeDetails" | "loadingMessage";
@@ -56,7 +58,10 @@ export class ScmHistoryView implements vscode.WebviewViewProvider, vscode.Dispos
     }), panel.webview.onDidReceiveMessage((value: unknown) => {
       if (!value || typeof value !== "object" || !("type" in value)) return;
       const request = value as { type: unknown; repository?: unknown; commit?: unknown; sequence?: unknown };
-      if (request.type === "ready" || request.type === "refresh") this.refresh();
+      if (request.type === "ready" || request.type === "refresh") {
+        if (request.type === "refresh") this.provider.retry?.();
+        this.refresh();
+      }
       else if (request.type === "more" && this.cursor && !this.busy) void this.load(this.cursor);
       else if (request.type === "repository" && typeof request.repository === "string" && this.provider.repositories().some(repo => repo.id === request.repository)) {
         this.repository = request.repository; this.refresh();
@@ -70,6 +75,10 @@ export class ScmHistoryView implements vscode.WebviewViewProvider, vscode.Dispos
     })];
   }
 
+  get visibleRepository(): string | undefined {
+    return this.panel?.visible ? this.repository : undefined;
+  }
+
   refresh(): void {
     if (this.disposed || !this.panel?.visible) return;
     this.generation++; this.controller?.abort(); this.messageController?.abort();
@@ -77,7 +86,10 @@ export class ScmHistoryView implements vscode.WebviewViewProvider, vscode.Dispos
     if (!repositories.some(repo => repo.id === this.repository)) this.repository = repositories[0]?.id;
     this.pendingReset = true;
     this.seen.clear(); this.cursor = null; this.error = undefined; this.busy = false;
-    if (this.repository) void this.load(undefined); else void this.publish();
+    if (this.repository && this.provider.loading?.(this.repository)) {
+      this.busy = true; void this.publish();
+    } else if (this.repository) void this.load(undefined);
+    else void this.publish();
   }
 
   private async load(cursor: string | undefined): Promise<void> {

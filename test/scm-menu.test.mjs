@@ -37,14 +37,14 @@ function visibleCommands(menu, scope) {
 test("1C changes retain their SCM view identity and use native webview menus", async () => {
   const { contributes } = await json("package.json");
   const mode = contributes.configuration.properties["eska.explorer.scm.mode"];
-  assert.equal(mode.default, "eska");
+  assert.equal(mode.default, "vscode");
   assert.equal(mode.scope, "resource");
   assert.deepEqual(mode.enum, ["eska", "vscode", "both"]);
   const view = contributes.views.scm.find(entry => entry.id === viewId);
   assert.deepEqual(view, {
     id: viewId,
     name: "%scmView%",
-    when: "eska.hasProject && !eska.scmNativeOnly",
+    when: "eska.hasProject",
     visibility: "visible",
     type: "webview",
   });
@@ -57,7 +57,7 @@ test("1C changes retain their SCM view identity and use native webview menus", a
   const lineStaging = "isInDiffEditor && eska.scmCanStageLines";
   for (const { command } of scmCommands) {
     const when = command === commandId("stageLines") ? lineStaging
-      : [commandId("refresh"), commandId("compareRevisions")].includes(command) ? "eska.hasProject && !eska.scmNativeOnly" : "false";
+      : [commandId("refresh"), commandId("compareRevisions")].includes(command) ? "eska.hasProject" : "false";
     assert.deepEqual(palette.filter(item => item.command === command), [{ command, when }]);
   }
   for (const menu of ["editor/title", "editor/context"]) {
