@@ -539,6 +539,12 @@ export class EskaRepository implements GitRepository, vscode.Disposable {
       async (path, signal) => decodeBlob(await scmBridge(this.executable, this.rootUri.fsPath, "scm-blob",
         ["--revision", "index", "--", path], signal), this.text("scmFailed")));
   }
+  async readComparisonBlob(uri: vscode.Uri, revision: string): Promise<Buffer | null> {
+    // Unlike ordinary diff views, a contextual capture cannot accept a possibly
+    // stale UI cache and distinguishes an absent file from an empty descriptor.
+    const data = await this.request("scm-blob", ["--revision", revision, "--", this.path(uri)]);
+    return data.content === null ? null : decodeBlob(data, this.text("scmFailed"));
+  }
   readBlob(uri: vscode.Uri, revision: Revision): Promise<Uint8Array> {
     const path = this.path(uri);
     if (revision === "empty") return Promise.resolve(new Uint8Array());

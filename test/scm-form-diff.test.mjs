@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareForms } from '../webview/forms/scm-form-diff.mjs';
+import { compareForms } from '../out/form-preview/scm-comparison.js';
 
 const node = (name, id, children=[], properties=[]) => ({name, identity:{key:id===null?{kind:'root'}:{value:String(id)}},
   xmlName:{name:'Field'},properties,children,auxiliary:[]});
@@ -11,12 +11,25 @@ test('snapshot lists a deleted Fax, moved Comment, changed Amount handler and in
   const before=form([{...a,children:[fax,comment,amount]},b]);
   const after=form([{...a,children:[node('New',6),{...amount,properties:[event('New')]}]},{...b,children:[comment]}]);
   const rows=compareForms(before,after);
-  assert.deepEqual(rows.map(r=>[r.key,r.mark]),[['3','−'],['4','↗'],['5','~'],['6','+']]);
-  assert.deepEqual(rows[1].properties,[['↗','A','B']]);
+  assert.deepEqual(rows.map(r=>[(r.after ?? r.before).name,r.mark]),[['Fax','−'],['Comment','↗'],['Amount','~'],['New','+']]);
+  assert.deepEqual(rows[1].properties,[['Parent','Form / A','Form / B'],['Position',2,1]]);
   assert.deepEqual(rows[2].properties,[['Events','Old','New']]);
   assert.ok(compareForms(null,after).every(r=>r.mark==='+'));
   assert.ok(compareForms(before,null).every(r=>r.mark==='−'));
   assert.deepEqual(compareForms(before,before),[]);
+});
+
+test('extension nodes sharing numeric ids are distinct and a moved edited node keeps both changes', () => {
+  const base = {...node('Base',3),identity:{source:'base',part:'form',key:{value:'3'}}};
+  const ext = {...node('Ext',3,[],[event('Old')]),identity:{source:'extension',part:'form',key:{value:'3'}}};
+  const left = node('Left',1,[base,ext]), right = node('Right',2);
+  const before = {...form([left,right]), commands:[{name:'Update',properties:[event('Old')]}]};
+  const after = {...form([node('Left',1,[base]),node('Right',2,[{...ext,properties:[event('New')]}])]),
+    commands:[{name:'Update',properties:[event('New')]}]};
+  const rows = compareForms(before,after);
+  assert.deepEqual(rows.map(row=>[row.after?.name ?? row.definition,row.mark]),[['Ext','↗'],['Update','~']]);
+  assert.equal(rows[0].altered,true);
+  assert.deepEqual(rows[1].properties,[['Events','Old','New']]);
 });
 
 import { formVersionUris } from '../out/form-preview/scm-versions.js';

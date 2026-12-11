@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createWriteStream } from "node:fs";
 import { appendFile, mkdtemp, rm, readFile, writeFile, cp, mkdir, symlink } from "node:fs/promises";
 import { resolve, join, isAbsolute, basename } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { addCommonModules, addDocumentModules, createTreeProject } from "./fixture.mjs";
 import { verifyRuntime } from "./installed-runtime.mjs";
 
@@ -18,6 +18,7 @@ const nativeToolSettings = {
   ...(process.env.ESKA_TEST_DEBUG_BINARY ? { "eska.explorer.debugExecutable": process.env.ESKA_TEST_DEBUG_BINARY } : {}),
 };
 const locale = process.env.ESKA_HOST_LOCALE;
+const nativeFormContext = process.env.ESKA_HOST_NATIVE_FORM_CONTEXT === "1" && basename(suite) === "scm-form-context-host.cjs";
 if (locale && !["ru", "en"].includes(locale)) throw new Error("ESKA_HOST_LOCALE must be ru or en.");
 if (!["project", "legacy"].includes(backend)) throw new Error("ESKA_TEST_BACKEND must be project or legacy.");
 if (!isAbsolute(globalBinary)) throw new Error("ESKA_HOST_GLOBAL_BINARY must be absolute.");
@@ -34,12 +35,12 @@ try {
     "workbench.startupEditor": "none", "onboarding.enabled": false,
     "telemetry.telemetryLevel": "off", "extensions.autoUpdate": false,
     "extensions.autoCheckUpdates": false, "update.mode": "none",
-    ...(["scm-form-review-host.cjs", "scm-lines-host.cjs", "scm-history-host.cjs"].includes(basename(suite)) ? { "git.enabled": false, "eska.explorer.scm.mode": "eska" } : {}),
+    ...(!nativeFormContext && ["scm-form-review-host.cjs", "scm-form-context-host.cjs", "scm-lines-host.cjs", "scm-history-host.cjs"].includes(basename(suite)) ? { "git.enabled": false, "eska.explorer.scm.mode": "eska" } : {}),
     ...(["scm-view-host.cjs", "scm-host.cjs", "decorations-host.cjs", "project-commands-host.cjs", "support-visual-host.cjs"].includes(basename(suite))
       ? { "eska.explorer.scm.mode": "both" } : {}),
   }));
   const fixture = await createTreeProject(join(root, "project"), ["language-reference-host.cjs", "language-library-host.cjs", "language-add-host.cjs"].includes(basename(suite)) ? "processing" : process.env.ESKA_HOST_PROJECT_TYPE ?? "configuration");
-  if (basename(suite) === "scm-history-host.cjs") await (await import(suite)).prepare(fixture);
+  if (basename(suite) === "scm-history-host.cjs") await (await import(pathToFileURL(suite).href)).prepare(fixture);
   // Auto-activation can open metadata before the suite starts; publish this fixture first.
   if (basename(suite) === "module-tab-labels-host.cjs") {
     fixture.documentModules = await addDocumentModules(fixture);
@@ -111,6 +112,7 @@ try {
     await writeFile(fixture.module, `\ufeffПроцедура Test()\r\nQ = "SELECT ${fields}\r\n|FROM (SELECT 1 AS NestedValue) AS Child";\r\nКонецПроцедуры\r\n`);
   }
   if (["scm-form-review-host.cjs", "form-page-search-host.cjs", "form-compound-workflow-host.cjs", "form-selection-workflow-host.cjs", "form-interaction-host.cjs", "form-property-layout-host.cjs", "form-checkout-host.cjs", "form-preview-uri-host.cjs", "form-profile-host.cjs", "form-command-set-host.cjs", "form-editor-host.cjs", "form-preview-window-host.cjs", "form-handler-authoring-host.cjs", "form-preview-host.cjs", "form-multiple-windows-host.cjs", "form-lifecycle-host.cjs", "form-reconnect-host.cjs", "form-restore-host.cjs", "form-detached-space-host.cjs", "form-property-catalogue-host.cjs"].includes(basename(suite))) fixture.form = await (await import("./form-fixture.mjs")).createFormSource(fixture);
+  if (basename(suite) === "scm-form-context-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createPictureFormSource(fixture);
   if (basename(suite) === "form-profile-host.cjs") {
     const projectFile = join(fixture.root, "eska.toml");
     await appendFile(projectFile, '\n[build]\nplatform_version="8.5.4"\n');
@@ -134,7 +136,7 @@ try {
   if (basename(suite) === "form-palette-host.cjs") fixture.formGallery = await (await import("./form-fixture.mjs")).createPaletteGallery(fixture);
   if (basename(suite) === "form-style-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createStyleFormSource(fixture);
   if (basename(suite) === "form-style-palette-host.cjs") fixture.formPalette = await (await import("./form-fixture.mjs")).createStylePaletteGallery(fixture);
-  if (basename(suite) === "form-style-items-host.cjs") fixture.form = await (await import(suite)).prepare(fixture);
+  if (basename(suite) === "form-style-items-host.cjs") fixture.form = await (await import(pathToFileURL(suite).href)).prepare(fixture);
   if (basename(suite) === "form-style-color-roles-host.cjs") fixture.form = await (await import("./form-fixture.mjs")).createStyleColorRolesSource(fixture);
   if (basename(suite) === "form-tab-borders-host.cjs") fixture.tabBorders = await (await import("./form-fixture.mjs")).createTabBordersGallery(fixture);
   if (basename(suite) === "form-input-borders-host.cjs") fixture.inputBorders = await (await import("./form-fixture.mjs")).createInputBordersGallery(fixture);
@@ -314,9 +316,10 @@ try {
   }
   let workspace = workspaceFolder;
   let secondFixture;
-  if (["scm-lines-host.cjs", "scm-form-review-host.cjs"].includes(basename(suite))) {
+  if (["scm-lines-host.cjs", "scm-form-review-host.cjs", "scm-form-context-host.cjs"].includes(basename(suite))) {
     // Discovery happens at activation; the repository must exist before the host starts.
     await run("git", ["init"], { cwd: fixture.root });
+    if (basename(suite) === "scm-form-context-host.cjs") await (await import(pathToFileURL(suite).href)).prepare(fixture);
   }
   if (basename(suite) === "scm-diff-restore-host.cjs") {
     const git = (...args) => run("git", args, { cwd: fixture.root });

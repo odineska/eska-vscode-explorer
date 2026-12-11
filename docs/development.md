@@ -11,6 +11,11 @@ esbuild 0.28.2 включает `yauzl` 3.4.0, `vscode-languageclient` 11.0.0 и
 JSX компилирует `@solidjs/babel-plugin` с Babel 8.1.2. Для сборки под Node.js
 Babel поддерживает версии `^22.18.0 || >=24.11.0`.
 
+Для нового кода используйте TypeScript: `.ts` для логики, `.tsx` для
+Solid-компонентов. При существенной переработке JS-модуля переносите его на TS
+вместе с тестами. Для `.tsx` сборщик сохраняет JSX до прохода Solid; типы
+новых компонентов проверяет отдельный `tsconfig.webview.json`.
+
 При обновлении рабочей копии с прежним `node_modules` выполните
 `bun install --frozen-lockfile --ignore-scripts --force`. Обычная установка
 Bun 1.4.4 может оставить у `vscode-languageclient` старую вложенную копию

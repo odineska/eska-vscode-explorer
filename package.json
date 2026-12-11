@@ -41,8 +41,8 @@
     }
   },
   "scripts": {
-    "compile": "node scripts/support-icons.mjs && tsc -p . && node scripts/bundle.mjs",
-    "check": "tsc -p . --noEmit",
+    "compile": "node scripts/support-icons.mjs && tsc -p . && tsc -p tsconfig.webview.json && node scripts/bundle.mjs",
+    "check": "tsc -p . --noEmit && tsc -p tsconfig.webview.json",
     "test": "bun run --bun compile && bun test",
     "test:node": "npm run compile && node --test test/*.test.mjs",
     "test:integration": "bun run --bun compile && bun test test/integration.test.mjs test/tree.test.mjs test/search.test.mjs",

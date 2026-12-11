@@ -215,13 +215,14 @@ export function controller(api, listen = true) {
     const path = formElementPath(state.model?.root, selected);
     if (!path.length) return;
     const pages = pageSelections(state.model.root, selected);
-    const collapsed = { ...state.ui.collapsed };
-    for (const node of path.slice(0, -1)) if (collapsed[node.key]) collapsed[node.key] = false;
+    const expand = path.slice(0, -1).filter(node => state.ui.collapsed[node.key]);
     selectIdentity(identity, true);
-    set(draft => {
-      Object.assign(draft.ui.pages, pages);
-      draft.ui.collapsed = collapsed;
-    });
+    if (expand.length || Object.entries(pages).some(([page, selected]) => state.ui.pages[page] !== selected)) {
+      set(draft => {
+        for (const [page, selected] of Object.entries(pages)) if (draft.ui.pages[page] !== selected) draft.ui.pages[page] = selected;
+        for (const node of expand) draft.ui.collapsed[node.key] = false;
+      });
+    }
     shareNavigation();
     setPreviewReveal(selected);
   }
