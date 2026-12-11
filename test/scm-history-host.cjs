@@ -215,8 +215,34 @@ exports.run = async function () {
       await nativeGit.openRepository(vscode.Uri.file(fixture.root));
       await until(() => nativeGit.repositories.some(repo => repo.rootUri.fsPath === fixture.root), `native repository open in ${mode}`);
       checks.push(`native-repository-${mode}`);
-      await until(() => ui.workbench(`![...document.querySelectorAll('.pane-header')].some(node => node.innerText.toLowerCase().includes(${JSON.stringify(vscode.env.language.startsWith('ru') ? 'eska: граф коммитов' : 'eska: commit graph')}) && node.parentElement.getBoundingClientRect().height > 0)`), `history hidden in ${mode}`);
-      checks.push(`hidden-${mode}`);
+      if (mode === 'vscode') {
+        const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(key)));
+        const git = async (...args) => (await execFile('git', args, { cwd: fixture.root, env: gitEnv })).stdout.trim();
+        const offHead = await git('commit-tree', 'HEAD^{tree}', '-p', base, '-m', 'History off-HEAD only');
+        await git('update-ref', 'refs/remotes/origin/off-head', offHead);
+        await git('tag', '-a', 'history-annotated', '-m', 'Annotated fixture', offHead);
+        assert.equal(await git('rev-parse', 'HEAD'), merge);
+        assert.notEqual(await git('rev-parse', 'history-annotated'), offHead);
+        const native = nativeGit.repositories.find(repo => repo.rootUri.fsPath === fixture.root);
+        await native.status();
+        await command('eska.explorer.scmHistory.focus');
+        ui.close();
+        ui = await attachHistory();
+        await command('eska.explorer.scmHistory.refresh');
+        await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 100 && document.querySelector('.history-more') && !document.querySelector('.history-more').disabled`), 'native first page');
+        await ui.webview("document.querySelector('.history-more').click()");
+        await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 110 && document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')`), 'native page includes off-HEAD and peeled tag');
+        const ids = await ui.webview("[...document.querySelectorAll('.history-row')].map(row => row.dataset.id)");
+        assert.equal(new Set(ids).size, 110, 'native graph contains no duplicate commits');
+        assert.equal(await ui.webview(`document.querySelector('[data-id="${offHead}"]')?.textContent.includes('origin/off-head')`), true);
+        await clickCommit(merge);
+        await until(async () => (await messageText())?.trimEnd() === mergeMessage.trimEnd(), 'native full commit message');
+        checks.push('native-pagination-off-head-peeled-tag-detail');
+      } else {
+        await command('eska.explorer.scmHistory.refresh');
+        await until(() => ui.webview(`document.querySelector('[data-id="${merge}"]')?.textContent.includes('History actual merge')`), 'history visible using ESKA in both');
+      }
+      checks.push(`history-visible-${mode}`);
     }
     await config.update('scm.mode', 'eska', vscode.ConfigurationTarget.Workspace);
     await command('eska.explorer.scmHistory.focus');
@@ -224,7 +250,7 @@ exports.run = async function () {
     checks.push('restored-eska');
     await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: true, checks, version: vscode.version, topology: { base, main, feature, merge, parents: [main, feature] } }));
   } catch (error) {
-    await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: false, checks, error: String(error.stack ?? error), dom: ui ? await ui.workbench(`({text:document.body.innerText,headers:[...document.querySelectorAll('.pane-header')].map(header=>({html:header.outerHTML,parent:header.parentElement.className,rect:header.getBoundingClientRect().toJSON()}))})`).catch(String) : undefined }));
+    await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: false, checks, error: String(error.stack ?? error), webview: ui ? await ui.webview('document.body.innerText').catch(String) : undefined, dom: ui ? await ui.workbench(`({text:document.body.innerText,headers:[...document.querySelectorAll('.pane-header')].map(header=>({html:header.outerHTML,parent:header.parentElement.className,rect:header.getBoundingClientRect().toJSON()}))})`).catch(String) : undefined }));
     throw error;
   } finally { ui?.close(); }
 };

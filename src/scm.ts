@@ -3,10 +3,9 @@ import { basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { GitRepositories, type GitChange, type GitRepository, type ScmProject } from "./git-api.js";
 import { gitStatus, Status } from "./git-status.js";
-import { changeCaption, changeGroups, changeIdentity, changes, insideRepository, matchChanges, monitoredChanges, type ChangeGroup } from "./scm-model.js";
+import { changeCaption, changeGroups, changeIdentity, changes, insideRepository, matchChanges, type ChangeGroup } from "./scm-model.js";
 import { button, fileActions, fileInline, fileMenu, groupActions, groupCommands, isFileAction, isFileMutation, isGroupAction, type FileAction, type ScmAction } from "./scm-actions.js";
 import { executeFileAction, openGroupChanges } from "./scm-file-actions.js";
-import { ScmMonitors } from "./scm-monitor.js";
 import { ScmProgress } from "./scm-progress.js";
 import { SCM_CHECKOUT } from "./scm-repository.js";
 import { GIGACODE_EXTENSION, GIGACODE_GENERATE, GIT_EXTENSION, findToolbarCommand, toolbarFromManifest,
@@ -23,7 +22,7 @@ import { hasDirtySource, nativePath, resolveSourcePath, sourceKey } from "./sour
 import { relativeFile } from "./reveal.js";
 import type { MetadataTree, ProjectTree } from "./tree.js";
 
-interface RepositoryEntry { kind: "repository"; key: string; repository: GitRepository; groups: GroupEntry[]; branch: string | undefined }
+interface RepositoryEntry { kind: "repository"; key: string; repository: GitRepository; source: GitRepository; groups: GroupEntry[]; branch: string | undefined }
 interface GroupEntry { kind: "group"; key: string; parent: RepositoryEntry; group: ChangeGroup; entries: ChangeEntry[] }
 export interface ChangeEntry { kind: "change"; key: string; parent: GroupEntry; change: GitChange; label: string; fromMonitor: boolean; unstageToken?: string }
 type Entry = RepositoryEntry | GroupEntry | ChangeEntry;
@@ -67,7 +66,6 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   private revision = 0;
   private readonly repositoryTokens = new WeakMap<GitRepository, string>();
   private readonly deferredDrafts = new Map<GitRepository, { value: string; editId: number }>();
-  private readonly monitors: ScmMonitors;
   private labelCache = new WeakMap<ProjectTree, { source: string; names: Map<string, Captions | null> }>();
   private pending: Promise<RepositoryEntry[]> | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -83,9 +81,8 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
 
   constructor(private readonly context: vscode.ExtensionContext, private readonly git: GitRepositories, private readonly language: () => string,
     private readonly ensureTree: () => Promise<void>, private readonly log: (text: string) => void) {
-    this.monitors = new ScmMonitors(() => this.invalidate(), log);
-    this.subscriptions.push(this.monitors, vscode.window.registerWebviewViewProvider(prefix, this), git.onDidChange(repository => {
-      if (!repository || this.relevant(repository)) this.invalidate();
+    this.subscriptions.push(vscode.window.registerWebviewViewProvider(prefix, this), git.onDidChange(repository => {
+      if (!repository || git.scmPanelSource(repository.rootUri.fsPath)) this.invalidate();
     }),
       vscode.workspace.onDidChangeConfiguration(event => {
         if (event.affectsConfiguration("eska.explorer.treeLanguage") || event.affectsConfiguration("eska.explorer.scm")
@@ -115,10 +112,10 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
           void this.connect();
           this.invalidate();
           void this.refreshCommitGenerators().then(() => this.publish()).catch(error => this.log(String(error)));
-        } else { this.monitors.synchronize([]); this.progress.cancel(); }
+        } else { this.progress.cancel(); }
       }),
       view.onDidDispose(() => { if (this.view === view) {
-        this.view = undefined; this.ready = false; this.monitors.synchronize([]); this.progress.cancel(); this.invalidate();
+        this.view = undefined; this.ready = false; this.progress.cancel(); this.invalidate();
       } }));
     const nonce = randomBytes(16).toString("hex");
     const uri = (...parts: string[]) => view.webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, ...parts));
@@ -150,7 +147,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   }
 
   private async connect(): Promise<void> {
-    if (this.trees.length || this.disposed || !this.projects.some(project => project.mode !== "vscode")) return;
+    if (this.trees.length || this.disposed || !this.projects.length) return;
     try { await this.ensureTree(); } catch (error) { this.log(String(error)); }
   }
 
@@ -178,9 +175,9 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
   }
 
   private relevant(repository: GitRepository): boolean {
-    const mode = this.git.modeFor(repository.rootUri.fsPath);
-    return repository.rootUri.scheme === "file" && mode !== undefined && mode !== "vscode"
-      && this.projects.some(project => project.mode !== "vscode" && this.owns(repository, project.root));
+    const source = this.git.scmPanelSource(repository.rootUri.fsPath);
+    return repository.rootUri.scheme === "file" && source?.state === "ready" && source.repository === repository
+      && this.projects.some(project => this.owns(repository, project.root));
   }
 
   private owns(repository: GitRepository, path: string): boolean {
@@ -190,42 +187,29 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
     return owner?.rootUri.scheme === "file" && sourceKey(owner.rootUri.fsPath) === sourceKey(root);
   }
 
-  withPausedVcs<T>(path: string, action: () => Promise<T>): Promise<T> {
-    return this.monitors.withPausedExecutable(path, action);
-  }
-
   private displayedChanges(repository: GitRepository, group: ChangeGroup) {
-    const snapshot = this.monitors.get(repository.rootUri.fsPath);
-    if (!snapshot) return changes(repository, group);
-    const mode = vscode.workspace.getConfiguration("git", repository.rootUri).get<string>("untrackedChanges", "mixed");
-    return monitoredChanges(repository, group, snapshot, mode);
+    const source = this.git.scmPanelSource(repository.rootUri.fsPath);
+    return source?.data ? changes(source.data, group) : [];
   }
 
   private async load(revision: number): Promise<RepositoryEntry[]> {
     const contexts = this.contexts();
     const roots: RepositoryEntry[] = [];
-    const repositories = this.git.repositories.filter(repository => this.relevant(repository));
-    this.monitors.synchronize(this.view?.visible && vscode.workspace.isTrusted ? repositories.flatMap(repository => {
-      if (repository.scmProvider === "eska") return [];
-      const project = this.projects.find(candidate => candidate.mode !== "vscode" && this.owns(repository, candidate.root));
-      return project ? [{ root: repository.rootUri.fsPath, projectExecutable: project.projectExecutable }] : [];
-    }) : []);
-    for (const repository of repositories) {
-      const snapshot = this.monitors.get(repository.rootUri.fsPath);
-      const monitorRows = snapshot && new Set([...snapshot.mergeChanges, ...snapshot.indexChanges,
-        ...snapshot.workingTreeChanges, ...snapshot.untrackedChanges]);
-      const root: RepositoryEntry = { kind: "repository", key: repository.rootUri.toString(), repository, groups: [],
-        branch: snapshot ? snapshot.branch : repository.state.HEAD?.name };
+    const sources = this.git.scmPanelSources;
+    for (const { repository, data } of sources) {
+      if (!repository || !data || !this.relevant(repository)) continue;
+      const root: RepositoryEntry = { kind: "repository", key: repository.rootUri.toString(), repository, source: data, groups: [],
+        branch: data.state.HEAD?.name };
       for (const group of changeGroups) {
         const parent: GroupEntry = { kind: "group", key: `${root.key}:${group}`, parent: root, group, entries: [] };
         const seen = new Set<string>();
-        for (const change of this.displayedChanges(repository, group)) {
+        for (const change of changes(data, group)) {
           if (!insideRepository(repository, change)) continue;
           const identity = changeIdentity(change, group);
           if (seen.has(identity)) continue;
           seen.add(identity);
           const row: ChangeEntry = { kind: "change", key: `${root.key}:${identity}`, parent, change,
-            label: basename(change.uri.fsPath), fromMonitor: monitorRows?.has(change) ?? false };
+            label: basename(change.uri.fsPath), fromMonitor: repository !== data };
           const after = ordinaryStagedVersion(row);
           const previous = after && this.entries.get(row.key);
           if (previous?.kind === "change" && previous.unstageToken && previous.parent.parent.repository === repository
@@ -261,8 +245,12 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         } else group.entries.sort((a, b) => collator.compare(a.label, b.label) || collator.compare(a.key, b.key));
       }
     }
-    const notice = !repositories.length ? this.text(contexts.length ? "scmGitUnavailable" : "scmConnect") : !groups.length ? this.text("scmNoChanges") : undefined;
-    this.notice = notice;
+    const unavailable = sources.filter(source => source.state !== "ready").map(({ root, state, mode }) => {
+      const key = state === "loading" ? "scmEskaLoading" : mode === "vscode" ? "scmNativeUnavailable" : "scmEskaUnavailable";
+      return this.text(key, basename(root));
+    });
+    this.notice = unavailable.length ? unavailable.join(" ") : !roots.length ? this.text(contexts.length ? "scmGitUnavailable" : "scmConnect")
+      : !groups.length ? this.text("scmNoChanges") : undefined;
     this.roots = roots;
     return roots;
   }
@@ -326,7 +314,8 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
 
   private validRepository(root: RepositoryEntry): GitRepository {
     const repository = root.repository, current = this.git.api.getRepository(repository.rootUri);
-    if (!this.git.repositories.includes(repository) || !this.relevant(repository) || !current
+    if (!this.git.repositories.includes(repository) || !this.relevant(repository)
+      || this.git.scmPanelSource(repository.rootUri.fsPath)?.data !== root.source || !current
       || sourceKey(current.rootUri.fsPath) !== sourceKey(repository.rootUri.fsPath)) throw new Error(this.text("scmChanged"));
     return repository;
   }
@@ -780,13 +769,23 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         if (entry.kind !== "repository") throw new Error(this.text("scmChanged"));
         await this.commit(root); return;
       }
-      if (action === "refresh") { this.monitors.restart(repository.rootUri.fsPath); await repository.status(); return; }
+      if (action === "refresh") { await this.git.refreshPanelRepository(repository); return; }
       if (entry.kind === "repository") return;
       if (entry.kind === "group") {
         const options = this.options(root), available = groupActions(entry.group, options.mixed);
         const groupAction = isGroupAction(action) ? action : available.find(item => action === "stage" ? item.startsWith("stage")
           : action === "unstage" ? item.startsWith("unstage") : action === "discard" ? item.startsWith("discard") : action === "diff" ? item.startsWith("open") : false);
         if (!groupAction || !available.includes(groupAction)) throw new Error(this.text("scmChanged"));
+        if (groupAction.startsWith("open") && root.source.scmProvider === "eska") {
+          // Native Git can have a different view (e.g. git.statusLimit). Open
+          // exactly the validated snapshot shown by the selected ESKA source.
+          const rows = this.groupRows(root, entry.group, groupAction);
+          await root.source.status();
+          this.validateRows(rows, false);
+          await openGroupChanges(rows.map(row => ({ change: row.change, group: row.parent.group, label: row.label })),
+            this.git.api, root.source, this.text(groupLabels[entry.group]));
+          return;
+        }
         await repository.status();
         const rows = this.reconcileRows(this.groupRows(root, entry.group, groupAction), groupAction.startsWith("discard"), groupAction === "unstageAll" && repository.scmProvider === "eska");
         const expected = rows.map(row => changeIdentity(row.change, row.parent.group)).sort();
@@ -799,10 +798,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
         };
         validate();
         if (groupAction.startsWith("open")) {
-          if (repository.scmProvider === "eska") {
-            await openGroupChanges(rows.map(row => ({ change: row.change, group: row.parent.group, label: row.label })),
-              this.git.api, repository, this.text(groupLabels[entry.group]));
-          } else await vscode.commands.executeCommand(groupCommands[groupAction], repository.rootUri);
+          await vscode.commands.executeCommand(groupCommands[groupAction], repository.rootUri);
         } else if (rows.length) await this.files(groupAction.startsWith("discard") ? "discard" : groupAction === "unstageAll" ? "unstage" : "stage", rows, validate, true);
         return;
       }
@@ -1000,8 +996,7 @@ export class MetadataChanges implements vscode.WebviewViewProvider, vscode.Dispo
       await Promise.all([this.connect(), this.refreshCommitGenerators()]);
       this.labelCache = new WeakMap();
       try { for (const repository of this.git.repositories) if (this.relevant(repository)) {
-        this.monitors.restart(repository.rootUri.fsPath);
-        await repository.status();
+        await this.git.refreshPanelRepository(repository);
       } }
       catch (error) { this.report(error); }
       this.invalidate(); await this.publish();

@@ -162,7 +162,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     this.status.name = "ESKA Explorer";
     this.status.command = "eska.explorer.updateTools";
     this.disposables.push(this.status, this.scm, this.decorations, this.protectedSources, this.projects, this.runDebug,
-      registerScmHistory(context.extensionUri, this.git, key => this.text(key)),
+      registerScmHistory(context.extensionUri, this.git, (key, ...values) => this.text(key, ...values)),
       watchScmLineStageContext(this.git, text => this.output.warn(text)),
       vscode.window.registerTreeDataProvider("eska.explorer.runDebug", this.runDebug));
     this.disposables.push(new ProtectedLanguageFeatures(error => this.output.warn(String(error))));
@@ -184,7 +184,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
         if (kind === "project") { await this.connect(false); this.git.retryScm(); }
         else if (kind === "formatter") await this.formatting.stop();
         else if (kind === "analyzer") await this.language.restart(false);
-      }, (path, install) => this.git.withPausedVcs(path, () => this.scm.withPausedVcs(path, install)));
+      }, (path, install) => this.git.withPausedVcs(path, install));
     this.disposables.push(this.tooling);
     this.language = new LanguageService(context, this.connection, this.tooling, this.output, (text, level) => this.output[level ?? "info"](text),
       this.support, roots => this.registerLanguagePolicyRoots(roots));
@@ -400,8 +400,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     const fallback = managedPath(this.tooling.root, "project");
     const targets = folders.map(async folder => {
       const config = vscode.workspace.getConfiguration("eska.explorer", folder.uri);
-      const selected = config.get<string>("scm.mode", "eska");
-      const mode: ScmMode = selected === "both" || selected === "vscode" ? selected : "eska";
+      const selected = config.get<string>("scm.mode", "vscode");
+      const mode: ScmMode = selected === "both" || selected === "eska" ? selected : "vscode";
       const root = folder.uri.fsPath;
       // A restored ESKA diff can still need the configured executable in native Git mode.
       if (!vscode.workspace.isTrusted) return { root, projectExecutable: fallback, mode };
@@ -415,8 +415,6 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       if (this.disposed || generation !== this.scmGeneration) return;
       this.git.setScmProjects(projects);
       this.scm.setProjects(projects);
-      return vscode.commands.executeCommand("setContext", "eska.scmNativeOnly",
-        projects.length > 0 && projects.every(project => project.mode === "vscode"));
     }).catch(error => { if (!this.disposed) this.output.warn(String(error)); });
   }
 
@@ -1532,7 +1530,6 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       void vscode.commands.executeCommand("setContext", "eska.explorer.activeProject", false);
       void vscode.commands.executeCommand("setContext", "eska.explorer.connected", false);
       const release = this.git.releaseScm().finally(() => this.git.dispose());
-      void vscode.commands.executeCommand("setContext", "eska.scmNativeOnly", false);
       for (const disposable of this.disposables) disposable.dispose();
       this.searchView?.dispose();
       this.tree?.dispose();

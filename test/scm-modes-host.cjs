@@ -124,7 +124,7 @@ exports.run = async function () {
   }
 
   try {
-    assert.equal(config().get('scm.mode'), 'eska', 'default ownership is ESKA');
+    assert.equal(config().get('scm.mode'), 'vscode', 'default uses native Git');
     await vscode.extensions.getExtension('1c-tooling.eska-explorer').activate();
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(fixture.module)));
     await command('workbench.view.scm');
@@ -136,8 +136,70 @@ exports.run = async function () {
     await ui.insertText('project');
     await command('workbench.action.acceptSelectedQuickOpenItem');
     await connecting;
+    await expectOwners([fixture.root, fixture.ordinary], false);
+    await fs.appendFile(fixture.module, '// Native default SCM fixture\n');
+    await nativeRepo(fixture.root).status();
+    await until(hasModule, 'native default shows semantic object name without an ESKA monitor');
+    assert.equal(await ui.webview("document.querySelectorAll('textarea').length"), 1, 'ordinary Git checkout is excluded from ESKA');
+    if (process.platform === 'linux') assert.equal((await monitors()).length, 0);
+    await fs.writeFile(fixture.module, baseline);
+    await nativeRepo(fixture.root).status();
+    await until(async () => !(await hasModule()), 'native list clears after restoring module');
+    checks.push('default-vscode-semantic-list-no-monitor');
+
+    // With exactly three tracked paths, native status clips at two. The ESKA
+    // view must neither invent its own third row in vscode nor inherit the cap in both.
+    const cappedPaths = [fixture.module, fixture.form.path, fixture.form.second];
+    const original = await Promise.all(cappedPaths.map(file => fs.readFile(file)));
+    const scmRows = () => ui.webview(`[...document.querySelectorAll('.scm-row')].map(row => ({
+      label: row.querySelector('.scm-label').textContent, group: JSON.parse(row.dataset.vscodeContext).eskaScmGroup,
+    }))`);
+    const statusConfig = () => vscode.workspace.getConfiguration('git', uri);
+    const setLimit = value => statusConfig().update('statusLimit', value, vscode.ConfigurationTarget.WorkspaceFolder);
+    const previousLimit = statusConfig().inspect('statusLimit').workspaceFolderValue;
+    const nativeChanges = () => {
+      const state = nativeRepo(fixture.root)?.state;
+      return state ? [...state.indexChanges, ...state.workingTreeChanges].length : 0;
+    };
+    try {
+      await setLimit(2);
+      await fs.appendFile(fixture.module, '// Working module\n');
+      for (const [i, file] of cappedPaths.entries()) if (i > 0) {
+        const updated = original[i].toString().replace('<Width>50</Width>', '<Width>60</Width>');
+        await fs.writeFile(file, updated);
+      }
+      await git(fixture.root, 'add', '--', fixture.form.path);
+      await nativeRepo(fixture.root).status();
+      assert.equal((await git(fixture.root, 'status', '--porcelain', '--untracked-files=no')).trim().split('\n').length, 3,
+        'CLI control reports three distinct changed paths');
+      await until(async () => nativeChanges() === 2 && (await scmRows()).length === 2, 'vscode reads the same limited native snapshot');
+      const indexBefore = await fs.readFile(path.join(fixture.root, '.git', 'index'));
+      const headBefore = await git(fixture.root, 'rev-parse', 'HEAD');
+      await setMode('both');
+      await expectOwners([fixture.root, fixture.ordinary], true);
+      await until(async () => nativeChanges() === 2 && (await scmRows()).length === 3, 'both mode ignores native truncation for ESKA rows');
+      const labels = await scmRows();
+      assert.ok(labels.some(row => /Preview/i.test(row.label) && row.group === 'index'), 'staged form has its 1C name');
+      assert.ok(labels.some(row => /Second/i.test(row.label) && row.group === 'working'), 'working form has its 1C name');
+      assert.ok(labels.some(row => /ObjectModule|МодульОбъекта/.test(row.label) && row.group === 'working'), 'working module has its 1C name');
+      assert.deepEqual(await fs.readFile(path.join(fixture.root, '.git', 'index')), indexBefore);
+      assert.equal(await git(fixture.root, 'rev-parse', 'HEAD'), headBefore);
+      await setMode('vscode');
+      await expectOwners([fixture.root, fixture.ordinary], false);
+      await until(async () => (await scmRows()).length === 2, 'return to capped native data');
+      await setLimit(0);
+      await nativeRepo(fixture.root).status();
+      await until(async () => nativeChanges() === 3 && (await scmRows()).length === 3, 'uncapped native snapshot and ESKA view expose all three');
+      checks.push('native-status-limit-and-both-authoritative');
+    } finally {
+      await setLimit(previousLimit);
+      await git(fixture.root, 'restore', '--staged', '--', fixture.form.path);
+      await Promise.all(cappedPaths.map((file, i) => fs.writeFile(file, original[i])));
+      await nativeRepo(fixture.root)?.status();
+    }
+    await setMode('eska');
     await expectOwners([fixture.ordinary], true);
-    checks.push('default-eska-only-manifested-root');
+    checks.push('eska-only-manifested-root');
     const originalBranch = (await git(fixture.root, 'branch', '--show-current')).trim();
     await git(fixture.root, 'branch', 'host-status-topic');
     await selectRepository(fixture.ordinary);
@@ -236,6 +298,7 @@ exports.run = async function () {
     assert.equal(nativeRepo(fixture.root).inputBox.value, retainedDraft, 'vscode provider receives existing ESKA draft');
     await showProjectChanges();
     await until(() => nativeRow('ObjectModule.bsl'), 'vscode mode native module row visible');
+    await until(hasModule, 'vscode mode also shows semantic ESKA module row');
     await selectRepository(fixture.root);
     await expectBranch(originalBranch);
     checks.push('vscode-mode-both-native-roots-no-monitor-one-branch');

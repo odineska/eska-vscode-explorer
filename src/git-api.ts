@@ -8,6 +8,7 @@ import { pickBranchAction } from "./scm-branches.js";
 import { sourceKey } from "./source.js";
 import { GIGACODE_GENERATE } from "./scm-toolbar.js";
 import { runtimeOutput } from "./runtime-tools.js";
+import { NativeScmHistory, type NativeHistoryApi } from "./scm-native-history.js";
 
 // Public subset of vscode.git API v1; never depend on its internal Resource implementation.
 export interface IndexEntryVersion { readonly head: string; readonly headRef?: string; readonly id: string; readonly mode: number }
@@ -21,6 +22,9 @@ export interface GitRepository {
   readonly state: { readonly HEAD?: { readonly commit?: string; readonly name?: string; readonly upstream?: unknown;
     readonly ahead?: number; readonly behind?: number }; readonly remotes?: readonly { readonly isReadOnly: boolean }[]; readonly indexChanges: readonly GitChange[]; readonly workingTreeChanges: readonly GitChange[];
     readonly mergeChanges: readonly GitChange[]; readonly rebaseCommit?: unknown; readonly untrackedChanges?: readonly GitChange[]; readonly onDidChange: vscode.Event<void>; readonly worktrees?: readonly { readonly main: boolean; readonly path: string }[] };
+  log?: NativeHistoryApi["log"];
+  getRefs?: NativeHistoryApi["getRefs"];
+  getCommit?: NativeHistoryApi["getCommit"];
   status(): Promise<void>;
   add(paths: string[]): Promise<void>;
   revert(paths: string[]): Promise<void>;
@@ -43,6 +47,16 @@ export interface ScmProject { root: string; projectExecutable: string; mode: Scm
 interface ScmCheckout { root: string; executable: string; mutationsAvailable: boolean; branchesAvailable: boolean;
   lineStagingAvailable: boolean; branchActionsAvailable: boolean; safeSwitchAvailable: boolean; historyAvailable: boolean;
   exactUnstageAvailable: boolean; indexBlobsAvailable: boolean; historyMessageAvailable: boolean; supported: boolean; projects: ScmProject[] }
+export interface ScmPanelSource {
+  readonly root: string;
+  readonly mode: ScmMode;
+  readonly state: "ready" | "loading" | "unavailable";
+  /** The operations repository may be native in both mode to keep its draft and actions shared. */
+  readonly repository?: GitRepository;
+  readonly data?: GitRepository;
+  readonly history?: EskaRepository | NativeScmHistory;
+}
+
 type Text = (key: MessageKey, ...values: string[]) => string;
 const branchPickerMessages: Readonly<Record<string, MessageKey | undefined>> = {
   create: "scmBranchCreate", createFrom: "scmBranchCreateFrom", checkoutDetached: "scmBranchCheckoutDetached", checkout: "scmBranchPickRef",
@@ -112,7 +126,9 @@ export class GitRepositories implements vscode.Disposable {
   private recovery = new Set<string>();
   private readonly drafts = new Map<string, string>();
   private readonly monitors: ScmMonitors;
-  private readonly monitorWaiters = new Map<string, (ready: boolean) => void>();
+  private readonly monitorTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private checkouts = new Map<string, ScmCheckout>();
+  private readonly nativeHistories = new WeakMap<GitRepository, NativeScmHistory>();
   private readonly failedMonitors = new Set<string>();
   private generation = 0;
   private abort = new AbortController();
@@ -126,8 +142,17 @@ export class GitRepositories implements vscode.Disposable {
   constructor(private readonly pendingFormPaths: () => readonly string[] = () => []) {
     this.monitors = new ScmMonitors(root => {
       const key = sourceKey(root), snapshot = this.monitors.get(root);
-      if (snapshot) { this.own.get(key)?.accept(snapshot); this.readers.get(key)?.invalidateContent(); this.monitorWaiters.get(key)?.(true); }
-      else { this.failedMonitors.add(key); this.monitorWaiters.get(key)?.(false); this.schedule(); }
+      const starting = this.monitorTimers.has(key);
+      this.clearMonitorTimer(key);
+      if (snapshot) {
+        const owner = this.own.get(key);
+        owner?.accept(snapshot);
+        this.readers.get(key)?.invalidateContent();
+        if (starting) this.schedule();
+        else if (!owner || !this.watches.has(owner)) this.changed.fire(owner);
+      } else {
+        this.failedMonitors.add(key); this.schedule();
+      }
     }, message => this.log(message));
     const owner = this;
     this.api = {
@@ -137,6 +162,8 @@ export class GitRepositories implements vscode.Disposable {
       toGitUri(uri, ref) {
         const repository = owner.api.getRepository(uri);
         if (repository instanceof EskaRepository) return repository.toGitUri(uri, ref);
+        const source = repository && owner.scmPanelSource(repository.rootUri.fsPath);
+        if (source?.mode === "both" && source.data instanceof EskaRepository) return source.data.toGitUri(uri, ref);
         if (owner.native) return owner.native.toGitUri(uri, ref);
         throw new Error(owner.text("scmChanged"));
       },
@@ -144,9 +171,32 @@ export class GitRepositories implements vscode.Disposable {
     void this.attach();
   }
   get repositories(): readonly GitRepository[] { return [...this.visible.values()]; }
-  get historyRepositories(): EskaRepository[] {
-    return [...this.own].filter(([key, owner]) => this.visible.get(key) === owner && this.modes.get(key) === "eska")
-      .map(([, owner]) => owner);
+  get scmPanelSources(): ScmPanelSource[] {
+    return [...this.checkouts.values()].map(({ root }) => this.scmPanelSource(root)!);
+  }
+  scmPanelSource(root: string): ScmPanelSource | undefined {
+    const key = sourceKey(root), mode = this.modes.get(key);
+    if (!mode) return;
+    if (mode === "vscode") {
+      const repository = this.allowed(root) ? this.natives.get(key) : undefined;
+      let history: NativeScmHistory | undefined;
+      if (repository?.log && repository.getRefs && repository.getCommit) {
+        history = this.nativeHistories.get(repository);
+        if (!history) {
+          history = new NativeScmHistory({
+            log: repository.log.bind(repository), getRefs: repository.getRefs.bind(repository),
+            getCommit: repository.getCommit.bind(repository),
+          }, () => repository.state.HEAD);
+          this.nativeHistories.set(repository, history);
+        }
+      }
+      return repository ? { root, mode, state: "ready", repository, data: repository, ...(history && { history }) }
+        : { root, mode, state: "unavailable" };
+    }
+    const data = this.own.get(key), available = this.checkouts.get(key)?.supported && !this.failedMonitors.has(key);
+    if (!available || !data || !this.monitors.get(root)) return { root, mode, state: available ? "loading" : "unavailable" };
+    const repository = this.visible.get(key) ?? data;
+    return { root, mode, state: "ready", repository, data, history: data };
   }
   configureScm(context: vscode.ExtensionContext, text: Text, log: (message: string) => void): void {
     this.context = context; this.text = text; this.log = log;
@@ -273,6 +323,10 @@ export class GitRepositories implements vscode.Disposable {
   retryScm(): void {
     if (!this.projectsConfigured) return;
     this.clearReaders(); this.failedMonitors.clear(); this.discoveries.clear(); this.schedule();
+  }
+  refreshPanelRepository(repository: GitRepository): Promise<void> {
+    const source = this.scmPanelSource(repository.rootUri.fsPath);
+    return source?.data?.status() ?? Promise.resolve();
   }
   private discoveryKey(project: ScmProject): string { return JSON.stringify([sourceKey(project.root), project.projectExecutable]); }
   private schedule(): void {
@@ -412,28 +466,31 @@ export class GitRepositories implements vscode.Disposable {
     const repository = await this.openNative(vscode.Uri.file(root));
     if (!repository) return;
     const message = draft ?? this.drafts.get(sourceKey(root));
-    if (message !== undefined) repository.inputBox.value = message;
+    if (message !== undefined && !repository.inputBox.value) repository.inputBox.value = message;
     this.recovery.delete(root); await this.persist();
   }
   private async collectCheckouts(generation: number): Promise<Map<string, ScmCheckout> | undefined> {
     const requested = vscode.workspace.isTrusted === false ? [] : this.projects;
     const roots = new Map<string, ScmCheckout>();
-    for (const project of requested) {
-      const discoveryKey = this.discoveryKey(project);
-      let target = this.discoveries.get(discoveryKey);
-      // Native-only mode never requires the ESKA CLI, including mode transitions.
-      if (project.mode !== "vscode" && !this.discoveries.has(discoveryKey)) {
-        target = await discoverScmRoot(project.root, project.projectExecutable, this.abort.signal);
-        if (generation !== this.generation || this.releasing) return undefined;
-        this.discoveries.set(discoveryKey, target);
-      }
-      // Older CLI versions still use the native repository, but only its exact owner
-      // is associated with this configured project (never unrelated nested checkouts).
-      const nativeOwner = [...this.natives.values()].filter(repository => containsScmRoot(repository.rootUri.fsPath, project.root))
-        .sort((a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length)[0];
-      const rememberedRoot = [...this.recovery].filter(root => containsScmRoot(root, project.root)).sort((a, b) => b.length - a.length)[0];
-      const root = target?.root ?? nativeOwner?.rootUri.fsPath ?? rememberedRoot;
-      if (!root) continue;
+    // Resolve each independent backend concurrently; a slow first checkout must not
+    // serialize all probes, nor make shared-root ownership depend on folder order.
+    await Promise.all(requested.filter(project => project.mode !== "vscode").map(async project => {
+      const key = this.discoveryKey(project);
+      if (this.discoveries.has(key)) return;
+      const target = await discoverScmRoot(project.root, project.projectExecutable, this.abort.signal);
+      if (generation === this.generation && !this.releasing) this.discoveries.set(key, target);
+    }));
+    if (generation !== this.generation || this.releasing) return;
+    const discovered = requested.map(project => project.mode === "vscode" ? undefined : this.discoveries.get(this.discoveryKey(project)));
+    const knownRoots = [...this.natives.values()].map(repo => repo.rootUri.fsPath);
+    knownRoots.push(...this.recovery, ...discovered.flatMap(target => target ? [target.root] : []));
+    for (const [index, project] of requested.entries()) {
+      // Prefer the runtime's exact checkout when available. Otherwise use the
+      // deepest native, remembered or sibling-discovered owner and never a
+      // parent's unrelated native repository in place of a nested checkout.
+      const target = discovered[index];
+      const root = target?.root ?? knownRoots.filter(root => containsScmRoot(root, project.root))
+        .sort((a, b) => b.length - a.length)[0] ?? project.root;
       const key = sourceKey(root), entry = roots.get(key);
       if (entry) {
         entry.projects.push(project);
@@ -468,16 +525,25 @@ export class GitRepositories implements vscode.Disposable {
     const roots = await this.collectCheckouts(generation);
     if (!roots || generation !== this.generation || this.releasing) return;
     const modes = this.checkoutModes(roots);
-    const autonomous = (key: string): boolean => roots.get(key)?.supported === true
-      && (!this.natives.has(key) || modes.get(key) === "eska" && roots.get(key)?.mutationsAvailable === true);
-    this.monitors.synchronize([...roots.values()].filter(target => modes.get(sourceKey(target.root)) !== "vscode"
-      && autonomous(sourceKey(target.root)) && !this.failedMonitors.has(sourceKey(target.root)))
-      .map(target => ({ root: target.root, projectExecutable: target.projects[0]?.projectExecutable ?? target.executable })));
+    const targets = [...roots].filter(([key, target]) => modes.get(key) !== "vscode" && target.supported && !this.failedMonitors.has(key));
+    const wanted = new Set(targets.map(([key]) => key));
+    for (const key of this.monitorTimers.keys()) if (!wanted.has(key)) this.clearMonitorTimer(key);
+    this.checkouts = roots; this.modes = modes;
+    this.monitors.synchronize(targets.map(([, target]) => ({
+      root: target.root, projectExecutable: target.projects.find(project => project.mode !== "vscode")?.projectExecutable ?? target.executable,
+    })));
+    for (const [key, target] of targets) if (!this.monitors.get(target.root) && !this.monitorTimers.has(key)) {
+      this.monitorTimers.set(key, setTimeout(() => {
+        this.clearMonitorTimer(key);
+        this.failedMonitors.add(key); this.schedule();
+      }, 30_000));
+    }
+    this.changed.fire(undefined);
     const desired = new Set<string>();
     for (const [key, target] of roots) {
       if (generation !== this.generation || this.releasing) return;
       const mode = modes.get(key);
-      if (mode === "vscode" || this.failedMonitors.has(key) || !autonomous(key)) continue;
+      if (!wanted.has(key)) continue;
       // Git opt-outs affect native recovery/takeover, never independent ESKA SCM.
       const native = this.natives.get(key);
       let repository = this.own.get(key);
@@ -495,19 +561,16 @@ export class GitRepositories implements vscode.Disposable {
         });
         repository.inputBox.value = this.drafts.get(key) ?? "";
         this.own.set(key, repository);
-        const ready = await this.monitorReady(target.root, repository, this.abort.signal);
-        if (!ready || generation !== this.generation || this.releasing) {
-          if (this.own.get(key) === repository) this.own.delete(key); repository.dispose();
-          if (generation !== this.generation || this.releasing) return;
-          continue;
-        }
+        const snapshot = this.monitors.get(target.root);
+        if (snapshot) repository.accept(snapshot);
       }
+      desired.add(key);
       repository.historyAvailable = target.historyAvailable;
       repository.exactUnstageAvailable = target.exactUnstageAvailable;
       repository.indexBlobsAvailable = target.indexBlobsAvailable;
       repository.historyMessageAvailable = target.historyMessageAvailable;
       if (native?.kind) repository.kind = native.kind;
-      desired.add(key);
+      if (!this.monitors.get(target.root)) continue;
       if (native && mode === "eska" && target.mutationsAvailable && this.allowed(target.root)) {
         repository.inputBox.value = native.inputBox.value;
         // Mark before closing: a reload between these operations must remain recoverable.
@@ -523,7 +586,6 @@ export class GitRepositories implements vscode.Disposable {
       } else if (mode === "both") await this.restore(target.root, repository.inputBox.value);
     }
     if (generation !== this.generation || this.releasing) return;
-    this.modes = modes;
     for (const root of [...this.recovery]) {
       const key = sourceKey(root);
       if (!desired.has(key) || modes.get(key) !== "eska") await this.restore(root, this.own.get(key)?.inputBox.value);
@@ -531,24 +593,14 @@ export class GitRepositories implements vscode.Disposable {
     for (const [key, repository] of this.own) if (!desired.has(key)) { this.own.delete(key); repository.dispose(); }
     this.publish();
   }
-  private monitorReady(root: string, repository: EskaRepository, signal: AbortSignal): Promise<boolean> {
-    const snapshot = this.monitors.get(root);
-    if (snapshot) { repository.accept(snapshot); return Promise.resolve(true); }
-    if (signal.aborted || this.failedMonitors.has(sourceKey(root))) return Promise.resolve(false);
-    return new Promise(resolve => {
-      const key = sourceKey(root);
-      const finish = (ready: boolean): void => {
-        clearTimeout(timer); signal.removeEventListener("abort", cancel); this.monitorWaiters.delete(key); resolve(ready);
-      };
-      const cancel = (): void => finish(false);
-      const timer = setTimeout(() => { this.failedMonitors.add(key); finish(false); this.schedule(); }, 30_000);
-      this.monitorWaiters.set(key, finish); signal.addEventListener("abort", cancel, { once: true });
-    });
+  private clearMonitorTimer(key: string): void {
+    clearTimeout(this.monitorTimers.get(key)); this.monitorTimers.delete(key);
   }
   private publish(): void {
     if (this.disposed) return;
     const next = new Map(this.natives);
-    for (const [key, repository] of this.own) if (!next.has(key) || key === this.borrowedRoot) next.set(key, repository);
+    for (const [key, repository] of this.own) if (this.monitors.get(repository.rootUri.fsPath)
+      && (!next.has(key) || key === this.borrowedRoot)) next.set(key, repository);
     for (const [key, previous] of this.visible) if (next.get(key) !== previous) {
       this.watches.get(previous)?.dispose(); this.watches.delete(previous); this.closed.fire(previous);
     }
@@ -602,11 +654,19 @@ export class GitRepositories implements vscode.Disposable {
         }
         this.publish(); this.schedule();
       };
-      this.subscriptions.push(git.onDidChangeEnablement(enable)); enable();
+      // VS Code 1.109 fires enablement while setting its Git model, before
+      // assigning the clone manager that getAPI(1) also requires.
+      this.subscriptions.push(git.onDidChangeEnablement(() => {
+        queueMicrotask(() => { if (!this.disposed && !this.releasing) {
+          try { enable(); } catch (error) { this.log(String(error)); }
+        } });
+      }));
+      enable();
     } catch (error) { this.log(String(error)); }
   }
   async releaseScm(): Promise<void> {
     this.releasing = true; this.generation++; this.abort.abort(); this.monitors.dispose();
+    for (const key of this.monitorTimers.keys()) this.clearMonitorTimer(key);
     this.projectsReadyResolve?.(); this.clearReaders();
     for (const repository of this.own.values()) repository.setBranchStatus(false);
     await this.pending.catch(error => this.log(String(error)));
@@ -618,6 +678,7 @@ export class GitRepositories implements vscode.Disposable {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true; this.generation++; this.abort.abort(); this.monitors.dispose();
+    for (const key of this.monitorTimers.keys()) this.clearMonitorTimer(key);
     this.projectsReadyResolve?.(); this.clearReaders();
     for (const subscription of [...this.subscriptions, ...this.nativeSubscriptions, ...this.watches.values()]) subscription.dispose();
     for (const repository of this.own.values()) repository.dispose();
