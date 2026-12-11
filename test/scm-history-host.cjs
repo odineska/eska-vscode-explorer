@@ -218,6 +218,8 @@ exports.run = async function () {
       if (mode === 'vscode') {
         const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(key)));
         const git = async (...args) => (await execFile('git', args, { cwd: fixture.root, env: gitEnv })).stdout.trim();
+        gitEnv.GIT_COMMITTER_DATE = '2037-01-01T00:00:00Z';
+        gitEnv.GIT_AUTHOR_DATE = gitEnv.GIT_COMMITTER_DATE;
         const offHead = await git('commit-tree', 'HEAD^{tree}', '-p', base, '-m', 'History off-HEAD only');
         await git('update-ref', 'refs/remotes/origin/off-head', offHead);
         await git('tag', '-a', 'history-annotated', '-m', 'Annotated fixture', offHead);
@@ -229,7 +231,9 @@ exports.run = async function () {
         ui.close();
         ui = await attachHistory();
         await command('eska.explorer.scmHistory.refresh');
-        await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 100 && document.querySelector('.history-more') && !document.querySelector('.history-more').disabled`), 'native first page');
+        await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 100
+          && document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')
+          && document.querySelector('.history-more') && !document.querySelector('.history-more').disabled`), 'native first page, not the previous ESKA page');
         await ui.webview("document.querySelector('.history-more').click()");
         await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 110 && document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')`), 'native page includes off-HEAD and peeled tag');
         const ids = await ui.webview("[...document.querySelectorAll('.history-row')].map(row => row.dataset.id)");
@@ -238,6 +242,17 @@ exports.run = async function () {
         await clickCommit(merge);
         await until(async () => (await messageText())?.trimEnd() === mergeMessage.trimEnd(), 'native full commit message');
         checks.push('native-pagination-off-head-peeled-tag-detail');
+        await command('eska.explorer.scmHistory.refresh');
+        await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 100
+          && document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')
+          && document.querySelector('.history-more') && !document.querySelector('.history-more').disabled`), 'native first page before moving the tag');
+        await git('tag', '-fa', 'history-annotated', '-m', 'Moved without a HEAD change', main);
+        assert.equal(await git('rev-parse', 'HEAD'), merge);
+        await ui.webview(`if (document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated'))
+          document.querySelector('.history-more')?.click()`);
+        await until(() => ui.webview(`!document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')
+          && document.querySelector('[data-id="${main}"]')?.textContent.includes('history-annotated')`), 'moving an annotated tag invalidates native graph paging');
+        checks.push('native-tag-move-without-head-change');
       } else {
         await command('eska.explorer.scmHistory.refresh');
         await until(() => ui.webview(`document.querySelector('[data-id="${merge}"]')?.textContent.includes('History actual merge')`), 'history visible using ESKA in both');
