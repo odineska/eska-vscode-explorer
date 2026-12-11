@@ -9,7 +9,7 @@ import { runInNewContext } from 'node:vm';
 import { resolve, relative, join, isAbsolute, sep, win32 } from 'node:path';
 import { sourceKey } from '../out/source.js';
 import { message } from '../out/messages.js';
-import { changeCaption, changeIdentity, insideRepository, matchChanges, monitoredChanges } from '../out/scm-model.js';
+import { changeCaption, changeIdentity, insideRepository, matchChanges } from '../out/scm-model.js';
 import { Status } from '../out/git-status.js';
 import { SCM_GENERATE, SCM_SELECT_GENERATOR } from '../out/scm-commit-generators.js';
 
@@ -733,11 +733,11 @@ test('separate untracked paths cannot complete a rename in the working group', (
   const repo = repository(root, []), old = change('old.bsl', Status.Deleted), added = change('new.bsl', Status.Untracked);
   const rename = change('new.bsl', Status.IntentToRename, 'old.bsl');
   repo.state.workingTreeChanges = [rename];
-  const snapshot = { mergeChanges: [], indexChanges: [], workingTreeChanges: [old], untrackedChanges: [added] };
-  assert.deepEqual(monitoredChanges(repo, 'working', snapshot, 'separate'), [old]);
-  assert.deepEqual(monitoredChanges(repo, 'untracked', snapshot, 'separate'), [added]);
-  assert.deepEqual(monitoredChanges(repo, 'working', snapshot, 'mixed'), [rename]);
   assert.equal(matchChanges(repo, 'working', [old]).size, 0);
+  assert.equal(matchChanges(repo, 'untracked', [added]).size, 0);
+  const mixed = matchChanges(repo, 'working', [old, added]);
+  assert.equal(mixed.get(changeIdentity(old, 'working')), rename);
+  assert.equal(mixed.get(changeIdentity(added, 'working')), rename);
 });
 
 test('save refreshes native HEAD around prompts and rejects same-commit branch switches or failed status', async t => {

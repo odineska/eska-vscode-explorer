@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { render } from '@solidjs/web';
-import { historyGraph, historyDate } from './model.mjs';
+import { historyGraph, historyDate } from '../../src/scm-history-model.ts';
 import './style.css';
 const vscode = acquireVsCodeApi();
 const [state, setState] = createSignal({ labels: {}, repositories: [], busy: true });
@@ -9,8 +9,10 @@ const [details, setDetails] = createSignal(undefined);
 let detailsSequence = 0;
 let pendingLanes = [];
 const [rows, setRows] = createSignal([]);
-const chosen = createMemo(() => rows().find(row => row.commit.id === selected())?.commit);
-const width = createMemo(() => rows().reduce((width, row) => Math.max(width, row.width), 1) * 14 + 10);
+const commits = new Map();
+const [laneWidth, setLaneWidth] = createSignal(1);
+const chosen = createMemo(() => commits.get(selected()));
+const width = () => laneWidth() * 14 + 10;
 const label = key => state().labels[key] ?? '';
 const send = (type, values = {}) => vscode.postMessage({ type, ...values });
 const date = commit => historyDate(commit.authored_at.seconds).text;
@@ -32,10 +34,12 @@ window.addEventListener('message', event => {
   if (event.data?.type !== 'state') return;
   const { append, reset, ...status } = event.data;
   setState(status);
-  if (reset) { pendingLanes = []; setRows([]); setSelected(undefined); setDetails(undefined); }
+  if (reset) { pendingLanes = []; commits.clear(); setLaneWidth(1); setRows([]); setSelected(undefined); setDetails(undefined); }
   if (append?.length) {
     const graph = historyGraph(append, pendingLanes);
     pendingLanes = graph.lanes;
+    for (const commit of append) commits.set(commit.id, commit);
+    setLaneWidth(existing => Math.max(existing, graph.width));
     setRows(existing => [...existing, ...graph.rows]);
   }
 });
