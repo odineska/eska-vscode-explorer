@@ -1494,7 +1494,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   }
 
   /** Creation shares the live metadata process and backend-defined owner/type schema. */
-  private async createMetadata(selected?: Element, add?: { schema: CreationSchema; kind: "attribute" | "resource" }): Promise<void> {
+  private async createMetadata(selected?: Element, add?: { schema: CreationSchema; kind: "attribute" | "resource" | "dimension" }): Promise<void> {
     const tree = this.tree, state = this.connection.state, entry = selected ?? this.view.selection[0];
     if (!tree || state.kind !== "ready" || !state.metadataCreation || !vscode.workspace.isTrusted) return;
     if (!entry || !("node" in entry) || (!add && !entry.node.creationKinds?.length) || !tree.projects.includes(entry.project)) {
@@ -1538,15 +1538,17 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     if (requestedKind && location) {
       const typedOwner = location.owner;
       const offered = creationSchema(await withProjectTreeProgress(vscode.window, () =>
-        tree.request(project, "metadata/creationSchema", { owner: typedOwner })), typedOwner);
+        tree.request(project, "metadata/creationSchema", requestedKind === "dimension" ? { owner: typedOwner, kind: requestedKind } : { owner: typedOwner })), typedOwner);
       if (this.tree !== tree || this.disposed) return;
-      // Ordinary attributes need the typed wizard even when this configuration has
-      // no defined types. A named resource still requires an available named choice.
+      // Ordinary attributes need the typed wizard even without defined types.
+      // Register fields keep their ordinary wizard unless a named choice is available.
+      const namedRegisterField = requestedKind === "resource" || requestedKind === "dimension";
       if (offered.writable && offered.kinds.includes(requestedKind)
-        && (requestedKind !== "resource" || offered.references.some(choice => choice.kind === "DefinedType"))) {
-        if (requestedKind === "resource") {
-          const named = this.text("creationNamedResource");
-          const type = await vscode.window.showQuickPick([named, this.text("creationRegularResource")]);
+        && (!namedRegisterField || offered.references.some(choice => choice.kind === "DefinedType"))) {
+        if (namedRegisterField) {
+          const named = this.text(requestedKind === "dimension" ? "creationNamedDimension" : "creationNamedResource");
+          const regular = this.text(requestedKind === "dimension" ? "creationRegularDimension" : "creationRegularResource");
+          const type = await vscode.window.showQuickPick([named, regular]);
           if (!type || this.tree !== tree || this.disposed) return;
           if (type !== named) return this.authorObject(operation, entry, true);
         }

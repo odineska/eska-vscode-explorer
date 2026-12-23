@@ -10,7 +10,8 @@ exports.run = async () => {
   const mode = process.env.ESKA_CREATE_MODE ?? 'apply';
   const fieldName = process.env.ESKA_NAMED_FILL_MODE ? (process.env.ESKA_NAMED_FIELD ?? "НовыйКлиент") : "НовыйОбщийТекст";
   const isCatalog = process.env.ESKA_NAMED_TYPE_OWNER === 'catalog';
-  const isRegister = process.env.ESKA_NAMED_RESOURCE === '1';
+  const isDimension = process.env.ESKA_NAMED_DIMENSION === '1';
+  const isRegister = isDimension || process.env.ESKA_NAMED_RESOURCE === '1';
   const kind = isRegister ? 'information-register' : isCatalog ? 'catalog' : 'document';
   const name = isRegister ? 'F_DimensionProbe' : isCatalog ? 'Клиенты' : 'Заявка';
   const file = path.join(source, isRegister ? 'InformationRegisters' : isCatalog ? 'Catalogs' : 'Documents', name + '.xml');
@@ -21,14 +22,14 @@ exports.run = async () => {
   const explorer = await extension.activate();
   await vscode.commands.executeCommand('eska.explorer.connect');
   await until(() => explorer.connection.state.kind === 'ready' && !explorer.support.loading, 'ready metadata');
-  if (mode !== 'before') assert.equal(explorer.connection.state.definedStringCreation, true);
+  if (mode !== 'before') { assert.equal(explorer.connection.state.definedStringCreation, true); if (isDimension) assert.equal(explorer.connection.state.definedDimensionCreation, true); }
   const config = (await explorer.getChildren()).find(entry => entry.node);
   const collection = (await explorer.getChildren(config)).find(entry => entry.node?.id.collection?.metadataKind === kind);
   const owner = (await explorer.getChildren(collection)).find(entry => entry.node?.id.objectId === kind + ':' + name);
   assert.ok(owner);
   const part = process.env.ESKA_NAMED_TYPE_TABLE;
   const children = await explorer.getChildren(owner);
-  const group = children.find(entry => entry.node?.id.collection?.metadataKind === (isRegister ? 'resource' : part ? 'tabular-section' : 'attribute'));
+  const group = children.find(entry => entry.node?.id.collection?.metadataKind === (isRegister ? (isDimension ? 'dimension' : 'resource') : part ? 'tabular-section' : 'attribute'));
   assert.ok(group);
   const attributes = part ? (await explorer.getChildren(group)).find(entry =>
     entry.node?.id.objectId === kind + ':' + name + '/tabular-section:' + part) : group;
@@ -48,7 +49,8 @@ exports.run = async () => {
     await explorer.view.reveal(attributes, { select: true, focus: true });
     pending = vscode.commands.executeCommand('eska.explorer.createObject', attributes);
     if (isRegister && mode !== 'before') {
-      await until(() => client.evaluate("!![...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row => /Ресурс с определяемым типом|Resource with a defined type/.test(row.innerText))"), 'resource mode');
+      await until(() => client.evaluate("!![...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row => /Ресурс с определяемым типом|Resource with a defined type|Измерение с определяемым типом|Dimension with a defined type/.test(row.innerText))"), 'resource mode');
+      if (isDimension) await shot('mode');
       if (mode === 'regular') await client.key('ArrowDown', 'ArrowDown', 40);
       await client.key('Enter', 'Enter', 13);
     }
@@ -93,6 +95,7 @@ exports.run = async () => {
         await until(async () => /Комментарий|Comment/.test(await title()), 'comment');
         await client.key('Enter', 'Enter', 13);
         review = await frame({ selector: '#source:not([hidden])', state: {} });
+        if (isDimension) await shot('review');
         assert.ok((await review.evaluate("document.getElementById('changes').textContent")).includes(namedType));
         assert.equal(await fs.readFile(file, 'utf8'), original);
         const action = mode === 'cancel' ? 'cancel' : 'accept';
@@ -105,7 +108,7 @@ exports.run = async () => {
     const after = await fs.readFile(file, 'utf8');
     if (mode === 'apply') {
       assert.ok(after.includes('<Name>'+fieldName+'</Name>'));
-      const element = after.substring(after.indexOf('<Name>'+fieldName+'</Name>')).split(isRegister ? '</Resource>' : '</Attribute>')[0];
+      const element = after.substring(after.indexOf('<Name>'+fieldName+'</Name>')).split(isRegister ? (isDimension ? '</Dimension>' : '</Resource>') : '</Attribute>')[0];
       assert.ok(element.includes('<v8:TypeSet>cfg:DefinedType.' + namedType + '</v8:TypeSet>'));
       assert.ok(!element.includes('StringQualifiers') && !element.includes('NumberQualifiers'));
       if (isRegister) assert.match(element, /<Indexing>DontIndex<\/Indexing>/);

@@ -12,11 +12,13 @@ import { creationSchema, creationPlan, creationPreview, type Caption, type Creat
   type CreationSchema, type CreationPlan, type CreationOption, type CreationKind } from "./metadata-creation-protocol.js";
 
 /** Capability-based routing also supports servers predating defined-type flags. */
-export function typedCreationKind(capabilities: { metadataCreation?: boolean; definedResourceCreation?: boolean },
-  location: ReturnType<typeof objectCreationLocation>): "attribute" | "resource" | undefined {
+export function typedCreationKind(capabilities: { metadataCreation?: boolean; definedResourceCreation?: boolean; definedDimensionCreation?: boolean },
+  location: ReturnType<typeof objectCreationLocation>): "attribute" | "resource" | "dimension" | undefined {
   if (!capabilities.metadataCreation || !location) return;
   if (capabilities.definedResourceCreation && location.kind === "collection" && location.metadataKind === "resource"
     && /^information-register:[^/]+$/.test(location.owner)) return "resource";
+  if (capabilities.definedDimensionCreation && location.kind === "collection" && location.metadataKind === "dimension"
+    && /^information-register:[^/]+$/.test(location.owner)) return "dimension";
   const attributes = location.kind === "collection" && location.metadataKind === "attribute";
   if (attributes && /^(?:catalog|document):[^/]+$/.test(location.owner)) return "attribute";
   if ((attributes || location.kind === "direct") && /^(?:catalog|document):[^/]+\/tabular-section:[^/]+$/.test(location.owner))
@@ -141,10 +143,11 @@ export class MetadataCreation implements vscode.Disposable {
         value: { kind: "reference", object: value.object } as CreateType })),
     ];
     type Item = (typeof items)[number];
+    const namedOnly = schema.kinds[0] === "resource" || schema.kinds[0] === "dimension";
     const pick: Item | Item[] | undefined = await this.api.window.showQuickPick<Item>(items, {
       title: this.caption(caps.fieldCaptions.type!, prompt.language),
-      placeHolder: schema.kinds[0] === "resource" ? "" : message(prompt.language, "creationTypes"),
-      canPickMany: schema.kinds[0] !== "resource", ignoreFocusOut: true, matchOnDescription: true,
+      placeHolder: namedOnly ? "" : message(prompt.language, "creationTypes"),
+      canPickMany: !namedOnly, ignoreFocusOut: true, matchOnDescription: true,
     }, prompt.token);
     prompt.check();
     const picked: Item[] = Array.isArray(pick) ? pick : pick ? [pick] : [];

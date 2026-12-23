@@ -295,3 +295,11 @@ test('resource creation retains its explicit capability requirement', () => {
   assert.equal(typedCreationKind({metadataCreation:true}, location), undefined);
   assert.equal(typedCreationKind({metadataCreation:true, definedResourceCreation:true}, location), 'resource');
 });
+
+test('named dimension routing requires the opt-in capability and an information-register collection', () => {
+  const location = {kind:'collection',metadataKind:'dimension',owner:'information-register:Codes'};
+  assert.equal(typedCreationKind({metadataCreation:true}, location), undefined);
+  assert.equal(typedCreationKind({metadataCreation:true,definedDimensionCreation:true}, location), 'dimension');
+  assert.equal(typedCreationKind({metadataCreation:true,definedDimensionCreation:true}, {...location,owner:'accumulation-register:Codes'}), undefined);
+  assert.equal(typedCreationKind({metadataCreation:false,definedDimensionCreation:true}, location), undefined);
+});
