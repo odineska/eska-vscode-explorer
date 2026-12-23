@@ -303,3 +303,10 @@ test('named dimension routing requires the opt-in capability and an information-
   assert.equal(typedCreationKind({metadataCreation:true,definedDimensionCreation:true}, {...location,owner:'accumulation-register:Codes'}), undefined);
   assert.equal(typedCreationKind({metadataCreation:false,definedDimensionCreation:true}, location), undefined);
 });
+
+test('register attribute typed route requires negotiated capability and exact owner', () => {
+  const location = { kind: 'collection', metadataKind: 'attribute', owner: 'information-register:Prices' };
+  assert.equal(typedCreationKind({ metadataCreation: true }, location), undefined);
+  assert.equal(typedCreationKind({ metadataCreation: true, definedRegisterAttributeCreation: true }, location), 'attribute');
+  assert.equal(typedCreationKind({ metadataCreation: true, definedRegisterAttributeCreation: true }, { ...location, owner: 'information-register:Prices/attribute:Other' }), undefined);
+});

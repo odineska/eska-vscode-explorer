@@ -12,7 +12,7 @@ import { creationSchema, creationPlan, creationPreview, type Caption, type Creat
   type CreationSchema, type CreationPlan, type CreationOption, type CreationKind } from "./metadata-creation-protocol.js";
 
 /** Capability-based routing also supports servers predating defined-type flags. */
-export function typedCreationKind(capabilities: { metadataCreation?: boolean; definedResourceCreation?: boolean; definedDimensionCreation?: boolean },
+export function typedCreationKind(capabilities: { metadataCreation?: boolean; definedResourceCreation?: boolean; definedDimensionCreation?: boolean; definedRegisterAttributeCreation?: boolean },
   location: ReturnType<typeof objectCreationLocation>): "attribute" | "resource" | "dimension" | undefined {
   if (!capabilities.metadataCreation || !location) return;
   if (capabilities.definedResourceCreation && location.kind === "collection" && location.metadataKind === "resource"
@@ -20,6 +20,7 @@ export function typedCreationKind(capabilities: { metadataCreation?: boolean; de
   if (capabilities.definedDimensionCreation && location.kind === "collection" && location.metadataKind === "dimension"
     && /^information-register:[^/]+$/.test(location.owner)) return "dimension";
   const attributes = location.kind === "collection" && location.metadataKind === "attribute";
+  if (attributes && capabilities.definedRegisterAttributeCreation && /^information-register:[^/]+$/.test(location.owner)) return "attribute";
   if (attributes && /^(?:catalog|document):[^/]+$/.test(location.owner)) return "attribute";
   if ((attributes || location.kind === "direct") && /^(?:catalog|document):[^/]+\/tabular-section:[^/]+$/.test(location.owner))
     return "attribute";
@@ -143,7 +144,8 @@ export class MetadataCreation implements vscode.Disposable {
         value: { kind: "reference", object: value.object } as CreateType })),
     ];
     type Item = (typeof items)[number];
-    const namedOnly = schema.kinds[0] === "resource" || schema.kinds[0] === "dimension";
+    const namedOnly = /^information-register:[^/]+$/.test(schema.owner) && caps.primitiveTypes.length === 0
+      || schema.kinds[0] === "resource" || schema.kinds[0] === "dimension";
     const pick: Item | Item[] | undefined = await this.api.window.showQuickPick<Item>(items, {
       title: this.caption(caps.fieldCaptions.type!, prompt.language),
       placeHolder: namedOnly ? "" : message(prompt.language, "creationTypes"),

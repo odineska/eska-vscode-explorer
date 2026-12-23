@@ -36,6 +36,7 @@ export type ConnectionState =
       definedStringCreation?: boolean;
       definedResourceCreation?: boolean;
       definedDimensionCreation?: boolean;
+      definedRegisterAttributeCreation?: boolean;
       metadataObjects?: boolean;
       emptyModuleCollections?: boolean;
       documentFormWizard?: boolean;
@@ -386,6 +387,7 @@ export class Connection {
             definedStringCreation: projectCapabilities?.definedStringCreation === true,
             definedResourceCreation: projectCapabilities?.definedResourceCreation === true,
             definedDimensionCreation: minor >= 131 && projectCapabilities?.definedDimensionCreation === true,
+            definedRegisterAttributeCreation: minor >= 132 && projectCapabilities?.definedRegisterAttributeCreation === true,
             metadataObjects: project && objectCapability(response),
             emptyModuleCollections: project && projectCapabilities?.emptyModuleCollections === true,
             formAuthoring: project && objectCapability(response, "formAuthoring"),

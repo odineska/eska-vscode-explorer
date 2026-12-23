@@ -1537,17 +1537,17 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     const requestedKind = typedCreationKind(state, location);
     if (requestedKind && location) {
       const typedOwner = location.owner;
+      const namedRegisterField = /^information-register:[^/]+$/.test(typedOwner);
       const offered = creationSchema(await withProjectTreeProgress(vscode.window, () =>
-        tree.request(project, "metadata/creationSchema", requestedKind === "dimension" ? { owner: typedOwner, kind: requestedKind } : { owner: typedOwner })), typedOwner);
+        tree.request(project, "metadata/creationSchema", namedRegisterField && requestedKind !== "resource" ? { owner: typedOwner, kind: requestedKind } : { owner: typedOwner })), typedOwner);
       if (this.tree !== tree || this.disposed) return;
       // Ordinary attributes need the typed wizard even without defined types.
       // Register fields keep their ordinary wizard unless a named choice is available.
-      const namedRegisterField = requestedKind === "resource" || requestedKind === "dimension";
       if (offered.writable && offered.kinds.includes(requestedKind)
         && (!namedRegisterField || offered.references.some(choice => choice.kind === "DefinedType"))) {
         if (namedRegisterField) {
-          const named = this.text(requestedKind === "dimension" ? "creationNamedDimension" : "creationNamedResource");
-          const regular = this.text(requestedKind === "dimension" ? "creationRegularDimension" : "creationRegularResource");
+          const named = this.text(requestedKind === "dimension" ? "creationNamedDimension" : requestedKind === "resource" ? "creationNamedResource" : "creationNamedRegisterAttribute");
+          const regular = this.text(requestedKind === "dimension" ? "creationRegularDimension" : requestedKind === "resource" ? "creationRegularResource" : "creationRegularRegisterAttribute");
           const type = await vscode.window.showQuickPick([named, regular]);
           if (!type || this.tree !== tree || this.disposed) return;
           if (type !== named) return this.authorObject(operation, entry, true);
