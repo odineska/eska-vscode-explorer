@@ -115,6 +115,37 @@ exports.run = async () => {
       assert.ok(!element.includes('StringQualifiers') && !element.includes('NumberQualifiers'));
       if (isRegister) assert.match(element, /<Indexing>DontIndex<\/Indexing>/);
     } else assert.equal(after, original);
+    if (mode === 'apply' && isRegister && process.env.ESKA_NAMED_INDEX_MODE) {
+      const fieldKind = isDimension ? 'dimension' : isRegisterAttribute ? 'attribute' : 'resource';
+      const id = kind+':'+name+'/'+fieldKind+':'+fieldName;
+      let item;
+      await until(async () => item = (await explorer.getChildren(attributes)).find(entry => entry.node?.id.objectId === id), 'created register field');
+      await vscode.commands.executeCommand('eska.explorer.properties', item);
+      const tab = [...explorer.propertiesTabs.tabs.values()].find(tab => tab.entry.node.id.objectId===id);
+      await until(()=>tab?.panel.active && tab.state.status==='ready','created register property card');
+      const ui = await frame(tab);
+      try {
+        await until(async()=>{
+          if(tab.state.editing.unlocked) return true;
+          await ui.evaluate('(()=>{const b=document.querySelector("#read-only"); if(b && !b.disabled && b.getAttribute("aria-pressed")!=="true") b.click();})()');
+          return false;
+        },'unlock register field');
+        const label = vscode.env.language.startsWith('ru') ? 'Индексировать' : 'Indexing';
+        const control = 'document.querySelector('+JSON.stringify('select[aria-label='+JSON.stringify(label)+']')+')';
+        await until(()=>ui.evaluate('!!'+control),'index property visible');
+        assert.equal(await ui.evaluate(control+'.value'),'DontIndex');
+        const target = process.env.ESKA_NAMED_INDEX_MODE;
+        const start=after.indexOf('<Name>'+fieldName+'</Name>');
+        const end=after.indexOf('</'+(isDimension?'Dimension':isRegisterAttribute?'Attribute':'Resource')+'>',start);
+        const changed=after.slice(0,start)+after.slice(start,end).replace('<Indexing>DontIndex</Indexing>','<Indexing>'+target+'</Indexing>')+after.slice(end);
+        assert.notEqual(changed,after);
+        for (const [value,want] of [[target,changed],['DontIndex',after]]) {
+          await ui.evaluate('(()=>{const c='+control+';c.value='+JSON.stringify(value)+';c.dispatchEvent(new Event("change",{bubbles:true}));})()');
+          await until(async()=>!tab.state.editing.busy && (await fs.readFile(file,'utf8'))===want,'exact index property XML');
+          await until(()=>ui.evaluate('!'+control+'.disabled'),'index property saved');
+        }
+      } finally { ui.close(); }
+    }
     if (mode === 'apply' && process.env.ESKA_NAMED_FILL_MODE) {
       assert.ok(kind==='document' || kind==='catalog');
       const baseline=process.env.ESKA_NAMED_FILL_MODE==='baseline';
