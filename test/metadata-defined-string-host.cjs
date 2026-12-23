@@ -13,7 +13,7 @@ exports.run = async () => {
   const isDimension = process.env.ESKA_NAMED_DIMENSION === '1';
   const isRegister = isDimension || process.env.ESKA_NAMED_RESOURCE === '1';
   const kind = isRegister ? 'information-register' : isCatalog ? 'catalog' : 'document';
-  const name = isRegister ? 'F_DimensionProbe' : isCatalog ? 'Клиенты' : 'Заявка';
+  const name = isRegister ? (process.env.ESKA_NAMED_REGISTER ?? 'F_DimensionProbe') : isCatalog ? 'Клиенты' : 'Заявка';
   const file = path.join(source, isRegister ? 'InformationRegisters' : isCatalog ? 'Catalogs' : 'Documents', name + '.xml');
   const namedType = process.env.ESKA_NAMED_DEFINITION ?? 'ПроверочныйТип';
   const definition = path.join(source, 'DefinedTypes', namedType + '.xml');
