@@ -126,6 +126,12 @@ function harness(root, options = {}) {
       async showQuickPick(items, settings) {
         assert.equal(working, false);
         calls.push('pick');
+        if (options.referenceDescriptions && settings.canPickMany) {
+          const direct = items.find(item => item.value?.object === 'opaque-reference');
+          const fallback = items.find(item => item.value?.object === 'fallback-reference');
+          assert.equal(direct.description, undefined);
+          assert.equal(fallback.description, 'ДругиеТовары');
+        }
         if (options.cancel === 'input' || (settings.canPickMany && options.cancel === 'type')) return;
         if (settings.canPickMany) return options.composite ? items : [items[0]];
         return options.kind === 'table-part' ? items.find(item => item.value === 'table-part') : items[0];
@@ -163,6 +169,7 @@ function harness(root, options = {}) {
     if (method === 'metadata/creationSchema') {
       const value = schema();
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
+      if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
       if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({ default: type, caption: caption(type.kind), key: {} }));
       return value;
     }
@@ -267,6 +274,13 @@ for (const locale of ['ru-RU', 'en-US']) test(`real Rust backend: preview, creat
   assert.equal(created.node.label.text, 'СозданЧерезExplorer');
   await assert.rejects(tree.request(project, 'metadata/create', { prepared: plan.prepared }), error => ['property_conflict', 'creation_collision'].includes(error.domain));
   assert.equal((await readFile(source.descriptor, 'utf8')).match(/<Name>СозданЧерезExplorer<\/Name>/g).length, 1);
+});
+
+test('reference descriptions do not repeat names already in captions', async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { composite: true, referenceDescriptions: true });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), 'opaque-new-object');
 });
 
 test('matching reference captions preserve both opaque identities', async t => {

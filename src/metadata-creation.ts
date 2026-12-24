@@ -147,8 +147,11 @@ export class MetadataCreation implements vscode.Disposable {
     const caps = schema.capabilities;
     const items = [
       ...caps.primitiveTypes.map(value => ({ label: this.caption(value.caption, prompt.language), value: value.default })),
-      ...schema.references.map(value => ({ label: this.caption(value.caption, prompt.language), description: value.kind === "DefinedType" ? undefined : value.name,
-        value: { kind: "reference", object: value.object } as CreateType })),
+      ...schema.references.map(value => {
+        const label = this.caption(value.caption, prompt.language);
+        return { label, description: value.kind === "DefinedType" || label.endsWith(value.name) ? undefined : value.name,
+          value: { kind: "reference", object: value.object } as CreateType };
+      }),
     ];
     type Item = (typeof items)[number];
     const namedOnly = /^information-register:[^/]+$/.test(schema.owner) && caps.primitiveTypes.length === 0

@@ -81,8 +81,10 @@ exports.run = async () => {
           return matches.filter(label => label.includes('Клиенты')).length === 2
             && matches.some(label=>namedLabel.test(label)) && matches.some(label=>directLabel.test(label) && !namedLabel.test(label));
         }, 'two distinguishable same-name choices');
+        const matches = await options();
+        assert.ok(matches.every(label=>label.split('Клиенты').length === 2), 'technical name must not be repeated beside its caption');
         await shot('after');
-        const option = (await options()).find(label=>target==='named' ? namedLabel.test(label) : directLabel.test(label) && !namedLabel.test(label));
+        const option = matches.find(label=>target==='named' ? namedLabel.test(label) : directLabel.test(label) && !namedLabel.test(label));
         const selected = option.split('\n')[0];
         const rect = await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row=>row.getClientRects().length && row.innerText.split('\\n')[0]===${JSON.stringify(selected)}).getBoundingClientRect().toJSON()`);
         await client.click(rect.x + rect.width/2, rect.y + rect.height/2);
