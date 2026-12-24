@@ -106,6 +106,7 @@ exports.run = async () => {
       }
       assert.ok(labels.some(label=>rg.test(label)) && labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
       if (mixed && target !== 'boolean') {
+        await shot('all-types');
         await client.typeText('Клиенты');
         const namedLabel = /Определяемый ?тип|Defined ?Type/i;
         const directLabel = /Справочник|Catalog/i;
