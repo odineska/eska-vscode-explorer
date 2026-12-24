@@ -13,7 +13,23 @@ exports.run = async () => {
   const original = await fs.readFile(file, 'utf8');
   const name = 'НовыйРесурс';
   assert.ok(!original.includes('<Name>'+name+'</Name>'));
-  assert.equal((await fs.readFile(path.join(source,'Configuration.xml'),'utf8')).includes('<DefinedType>'), false);
+  const target = process.env.ESKA_DIRECT_REF ?? 'boolean';
+  const configuration = path.join(source, 'Configuration.xml');
+  const mixed = target !== 'boolean';
+  let definitionPath, definitionBefore;
+  if (mixed) {
+    // Same technical name in two different metadata families (synthetic fixture only).
+    definitionPath = path.join(source, 'DefinedTypes', 'Клиенты.xml');
+    const prior = path.join(source, 'DefinedTypes', 'ПроверочныйТип.xml');
+    for (const descriptor of [configuration, path.join(source, 'Documents', 'Заявка.xml'), prior]) {
+      const xml = await fs.readFile(descriptor, 'utf8');
+      await fs.writeFile(descriptor, xml.replaceAll('ПроверочныйТип', 'Клиенты'));
+    }
+    await fs.rename(prior, definitionPath);
+    definitionBefore = await fs.readFile(definitionPath, 'utf8');
+  } else {
+    assert.equal((await fs.readFile(configuration,'utf8')).includes('<DefinedType>'), false);
+  }
   const extension = vscode.extensions.all.find(value => value.packageJSON.name === 'eska-explorer');
   const explorer = await extension.activate();
   await vscode.commands.executeCommand('eska.explorer.connect');
@@ -54,17 +70,35 @@ exports.run = async () => {
       const rg = /Булево|Boolean/;
       const options = () => client.evaluate("[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].filter(row=>row.getClientRects().length).map(row=>row.innerText)");
       await until(async () => (await options()).some(label=>rg.test(label)), 'direct boolean visible');
-      const labels=await options(); assert.equal(labels.length,4);
+      const labels=await options();
       assert.ok(labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
-      await shot('after');
-      await client.typeText(labels.find(label=>rg.test(label)).split('\n')[0]);
-      await client.key('Enter','Enter',13);
+      if (mixed) {
+        await client.typeText('Клиенты');
+        const namedLabel = /Определяемый ?тип|Defined ?Type/i;
+        const directLabel = /Справочник|Catalog/i;
+        await until(async () => {
+          const matches = await options();
+          return matches.filter(label => label.includes('Клиенты')).length === 2
+            && matches.some(label=>namedLabel.test(label)) && matches.some(label=>directLabel.test(label) && !namedLabel.test(label));
+        }, 'two distinguishable same-name choices');
+        await shot('after');
+        const option = (await options()).find(label=>target==='named' ? namedLabel.test(label) : directLabel.test(label) && !namedLabel.test(label));
+        const selected = option.split('\n')[0];
+        const rect = await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row=>row.getClientRects().length && row.innerText.split('\\n')[0]===${JSON.stringify(selected)}).getBoundingClientRect().toJSON()`);
+        await client.click(rect.x + rect.width/2, rect.y + rect.height/2);
+      } else {
+        assert.ok(labels.some(label=>/Справочник|Catalog/.test(label)) && labels.some(label=>/Документ|Document/.test(label)));
+        assert.ok(!labels.some(label=>/Определяемый ?тип|Defined ?Type/i.test(label)));
+        await shot('after');
+        await client.typeText(labels.find(label=>rg.test(label)).split('\n')[0]);
+        await client.key('Enter','Enter',13);
+      }
       await until(async () => /Синоним|Synonym/.test(await title()), 'synonym');
       await client.key('Enter','Enter',13);
       await until(async () => /Комментарий|Comment/.test(await title()), 'comment');
       await client.key('Enter','Enter',13);
       review=await frame({selector:'#source:not([hidden])',state:{}});
-      assert.match(await review.evaluate("document.getElementById('changes').textContent"),rg);
+      assert.match(await review.evaluate("document.getElementById('changes').textContent"),mixed ? /Клиенты/ : rg);
       assert.equal(await fs.readFile(file,'utf8'),original);
       await shot('review');
       await review.evaluate("document.getElementById("+JSON.stringify(mode==='cancel'?'cancel':'accept')+").focus()");
@@ -74,11 +108,15 @@ exports.run = async () => {
       if(mode==='cancel')assert.equal(after,original);
       else {
         const fragment=after.split('<Name>'+name+'</Name>')[1].split('</Resource>')[0];
-        assert.match(fragment,/<v8:Type>xs:boolean<\/v8:Type>/);
+        const expected = target === 'named' ? '<v8:TypeSet>cfg:DefinedType.Клиенты</v8:TypeSet>'
+          : target === 'direct' ? '<v8:Type>cfg:CatalogRef.Клиенты</v8:Type>' : '<v8:Type>xs:boolean</v8:Type>';
+        assert.ok(fragment.includes(expected), fragment);
+        if (target !== 'named') assert.ok(!fragment.includes('TypeSet'));
         assert.match(fragment,/<Indexing>DontIndex<\/Indexing>/);
       }
     }
-    const receipt={passed:true,locale:vscode.env.language,mode};
+    if (mixed) assert.equal(await fs.readFile(definitionPath, 'utf8'), definitionBefore);
+    const receipt={passed:true,locale:vscode.env.language,mode,target};
     await fs.writeFile(path.join(root,'host-result.json'),JSON.stringify(receipt));
     console.log(JSON.stringify(receipt));
   } finally { review?.close(); client.close(); }
