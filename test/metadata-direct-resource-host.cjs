@@ -14,13 +14,14 @@ exports.run = async () => {
   const original = await fs.readFile(file, 'utf8');
   const fieldKind=process.env.ESKA_DIRECT_FIELD_KIND ?? 'resource';
   const dimension=fieldKind === 'dimension';
-  const tag=dimension?'Dimension':'Resource';
-  const name=dimension?'НовыйКлюч':'НовыйРесурс';
+  const attribute=fieldKind === 'attribute';
+  const tag=dimension?'Dimension':attribute?'Attribute':'Resource';
+  const name=dimension?'НовыйКлюч':attribute?'НовыйРеквизит':'НовыйРесурс';
   assert.ok(!original.includes('<Name>'+name+'</Name>'));
   const target = process.env.ESKA_DIRECT_REF ?? 'boolean';
   const configuration = path.join(source, 'Configuration.xml');
   const native = process.env.ESKA_DIRECT_NATIVE === '1';
-  const mixed = !native && target !== 'boolean';
+  const mixed = !native && (target !== 'boolean' || process.env.ESKA_HOST_MIXED_TYPES === '1');
   let definitionPath, definitionBefore;
   if (mixed) {
     // Same technical name in two different metadata families (synthetic fixture only).
@@ -104,7 +105,7 @@ exports.run = async () => {
         return;
       }
       assert.ok(labels.some(label=>rg.test(label)) && labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
-      if (mixed) {
+      if (mixed && target !== 'boolean') {
         await client.typeText('Клиенты');
         const namedLabel = /Определяемый ?тип|Defined ?Type/i;
         const directLabel = /Справочник|Catalog/i;
@@ -127,8 +128,9 @@ exports.run = async () => {
         const rect=await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row=>row.getClientRects().length && row.innerText.split('\\n')[0]===${JSON.stringify(selected)}).getBoundingClientRect().toJSON()`);
         await client.click(rect.x+rect.width/2,rect.y+rect.height/2);
       } else {
-        assert.ok(labels.some(label=>/Справочник|Catalog/.test(label)) && labels.some(label=>/Документ|Document/.test(label)));
-        if (!native) assert.ok(!labels.some(label=>/Определяемый ?тип|Defined ?Type/i.test(label)));
+        if (!attribute) assert.ok(labels.some(label=>/Справочник|Catalog/.test(label)) && labels.some(label=>/Документ|Document/.test(label)));
+        if (!native && !mixed) assert.ok(!labels.some(label=>/Определяемый ?тип|Defined ?Type/i.test(label)));
+        if (attribute) assert.equal(await client.evaluate("document.querySelector('.quick-input-widget .monaco-list-row .monaco-checkbox') !== null"),false,'register field is single selection');
         await shot('after');
         await client.typeText(labels.find(label=>rg.test(label)).split('\n')[0]);
         await client.key('Enter','Enter',13);
@@ -138,7 +140,7 @@ exports.run = async () => {
       await until(async () => /Комментарий|Comment/.test(await title()), 'comment');
       await client.key('Enter','Enter',13);
       review=await frame({selector:'#source:not([hidden])',state:{}});
-      assert.match(await review.evaluate("document.getElementById('changes').textContent"),mixed || target === 'direct' ? /Клиенты/ : rg);
+      assert.match(await review.evaluate("document.getElementById('changes').textContent"),target !== 'boolean' ? /Клиенты/ : rg);
       assert.equal(await fs.readFile(file,'utf8'),original);
       await shot('review');
       await review.evaluate("document.getElementById("+JSON.stringify(mode==='cancel'?'cancel':'accept')+").focus()");

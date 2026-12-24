@@ -155,12 +155,12 @@ export class MetadataCreation implements vscode.Disposable {
       }),
     ];
     type Item = (typeof items)[number];
-    const namedOnly = /^information-register:[^/]+$/.test(schema.owner) && caps.primitiveTypes.length === 0
+    const singleType = /^information-register:[^/]+$/.test(schema.owner)
       || schema.kinds[0] === "resource" || schema.kinds[0] === "dimension";
     const pick: Item | Item[] | undefined = await this.api.window.showQuickPick<Item>(items, {
       title: this.caption(caps.fieldCaptions.type!, prompt.language),
-      placeHolder: namedOnly ? "" : message(prompt.language, "creationTypes"),
-      canPickMany: !namedOnly, ignoreFocusOut: true, matchOnDescription: true,
+      placeHolder: singleType ? "" : message(prompt.language, "creationTypes"),
+      canPickMany: !singleType, ignoreFocusOut: true, matchOnDescription: true,
     }, prompt.token);
     prompt.check();
     const picked: Item[] = Array.isArray(pick) ? pick : pick ? [pick] : [];
