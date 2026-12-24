@@ -29,7 +29,8 @@ export function typedCreationKind(capabilities: { metadataCreation?: boolean; de
 /** Trust the offered schema: direct types use the same wizard; legacy named-only profiles retain the fallback. */
 export function creationRoute(schema: CreationSchema, kind: CreationKind): "typed" | "choose" | "regular" {
   if (!schema.writable || !schema.kinds.includes(kind)) return "regular";
-  if (!/^information-register:[^/]+$/.test(schema.owner) || schema.capabilities.primitiveTypes.length > 0) return "typed";
+  if (!/^information-register:[^/]+$/.test(schema.owner) || schema.capabilities.primitiveTypes.length > 0
+    || schema.references.some(choice => choice.kind !== "DefinedType")) return "typed";
   return schema.references.some(choice => choice.kind === "DefinedType") ? "choose" : "regular";
 }
 

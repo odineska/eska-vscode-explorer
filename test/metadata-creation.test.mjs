@@ -337,3 +337,12 @@ test('register resource routes directly when the backend offers primitive types,
   assert.equal(creationRoute({ ...resource, writable: false }, 'resource'), 'regular');
   assert.equal(creationRoute(resource, 'dimension'), 'regular');
 });
+
+test('dimension with only verified direct references enters the same single-type wizard', () => {
+  const sample = schema();
+  const dimension = { ...sample, owner: 'information-register:Codes', kinds: ['dimension'],
+    capabilities: { ...sample.capabilities, primitiveTypes: [] }, references: [{kind:'Catalog'}] };
+  assert.equal(creationRoute(dimension, 'dimension'), 'typed');
+  assert.equal(creationRoute({ ...dimension, references: [{kind:'DefinedType'}] }, 'dimension'), 'choose');
+  assert.equal(creationRoute({ ...dimension, references: [{kind:'Catalog'}, {kind:'DefinedType'}] }, 'dimension'), 'typed');
+});

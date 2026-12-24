@@ -12,7 +12,10 @@ exports.run = async () => {
   const ownerId = 'information-register:'+ownerName;
   const file = path.join(source, 'InformationRegisters', ownerName+'.xml');
   const original = await fs.readFile(file, 'utf8');
-  const name = 'НовыйРесурс';
+  const fieldKind=process.env.ESKA_DIRECT_FIELD_KIND ?? 'resource';
+  const dimension=fieldKind === 'dimension';
+  const tag=dimension?'Dimension':'Resource';
+  const name=dimension?'НовыйКлюч':'НовыйРесурс';
   assert.ok(!original.includes('<Name>'+name+'</Name>'));
   const target = process.env.ESKA_DIRECT_REF ?? 'boolean';
   const configuration = path.join(source, 'Configuration.xml');
@@ -39,11 +42,12 @@ exports.run = async () => {
   const config = (await explorer.getChildren()).find(entry => entry.node);
   const registers = (await explorer.getChildren(config)).find(entry => entry.node?.id.collection?.metadataKind === 'information-register');
   const owner = (await explorer.getChildren(registers)).find(entry => entry.node?.id.objectId === ownerId);
-  const resources = (await explorer.getChildren(owner)).find(entry => entry.node?.id.collection?.metadataKind === 'resource');
+  const resources = (await explorer.getChildren(owner)).find(entry => entry.node?.id.collection?.metadataKind === fieldKind);
   assert.ok(resources);
   const client = await connectWorkbench(until);
   let review;
   const title = () => client.evaluate("document.activeElement?.matches('.quick-input-widget input') && document.querySelector('.quick-input-title')?.textContent");
+  const options = () => client.evaluate("[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].filter(row=>row.getClientRects().length).map(row=>row.innerText)");
   const shot = async label => process.env.ESKA_SCREENSHOT_DIR && client.screenshot(path.join(process.env.ESKA_SCREENSHOT_DIR,label+'.png'));
   try {
     await client.focus();
@@ -51,13 +55,24 @@ exports.run = async () => {
     await vscode.commands.executeCommand('eska.explorer.projects.focus');
     await explorer.view.reveal(resources, { select: true, focus: true });
     const pending = vscode.commands.executeCommand('eska.explorer.createObject', resources);
+    if (mode === 'baseline-dimension') {
+      await until(async () => (await options()).length===2 && (await options()).some(label=>/Определяем|Defined/i.test(label)), 'old dimension mode picker');
+      await shot('before');
+      await client.key('Escape','Escape',27);
+      await pending;
+      assert.equal(await fs.readFile(file,'utf8'), original);
+      const receipt={passed:true,locale:vscode.env.language,mode,target};
+      await fs.writeFile(path.join(root,'host-result.json'),JSON.stringify(receipt));
+      console.log(JSON.stringify(receipt));
+      return;
+    }
     await until(async () => /Имя|Name/.test(await title()), 'name directly, without type mode picker');
     await client.submitInput(name);
     if (mode === 'before') {
       await pending;
       const after = await fs.readFile(file,'utf8');
       assert.ok(after.includes('<Name>'+name+'</Name>'));
-      assert.ok(after.split('<Name>'+name+'</Name>')[1].split('</Resource>')[0].includes('<v8:Type>xs:string</v8:Type>'));
+      assert.ok(after.split('<Name>'+name+'</Name>')[1].split('</'+tag+'>')[0].includes('<v8:Type>xs:string</v8:Type>'));
       const tab = [...explorer.propertiesTabs.tabs.values()].find(tab => tab.entry.node.id.objectId===ownerId+'/resource:'+name);
       await until(()=>tab?.panel.active && tab.state.status==='ready','default resource properties');
       const properties = await frame(tab);
@@ -70,10 +85,10 @@ exports.run = async () => {
       await until(async () => /Тип|Type/.test(await title()), 'direct type picker');
       assert.equal(await fs.readFile(file,'utf8'),original);
       const rg = /Булево|Boolean/;
-      const options = () => client.evaluate("[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].filter(row=>row.getClientRects().length).map(row=>row.innerText)");
-      await until(async () => (await options()).some(label=>rg.test(label)), 'direct boolean visible');
+      await until(async () => (await options()).some(label=> dimension ? /Справочник|Catalog/.test(label) : rg.test(label)), 'verified types visible');
       const labels=await options();
-      assert.ok(labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
+      if (dimension) assert.ok(!labels.some(label=>rg.test(label)));
+      else assert.ok(labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
       if (mixed) {
         await client.typeText('Клиенты');
         const namedLabel = /Определяемый ?тип|Defined ?Type/i;
@@ -117,12 +132,13 @@ exports.run = async () => {
       const after=await fs.readFile(file,'utf8');
       if(mode==='cancel')assert.equal(after,original);
       else {
-        const fragment=after.split('<Name>'+name+'</Name>')[1].split('</Resource>')[0];
+        const fragment=after.split('<Name>'+name+'</Name>')[1].split('</'+tag+'>')[0];
         const expected = target === 'named' ? '<v8:TypeSet>cfg:DefinedType.Клиенты</v8:TypeSet>'
           : target === 'direct' ? '<v8:Type>cfg:CatalogRef.Клиенты</v8:Type>' : '<v8:Type>xs:boolean</v8:Type>';
         assert.ok(fragment.includes(expected), fragment);
         if (target !== 'named') assert.ok(!fragment.includes('TypeSet'));
         assert.match(fragment,/<Indexing>DontIndex<\/Indexing>/);
+        if (dimension) assert.match(fragment,/<MainFilter>true<\/MainFilter>/);
       }
     }
     if (mixed) assert.equal(await fs.readFile(definitionPath, 'utf8'), definitionBefore);
