@@ -51,10 +51,14 @@ exports.run = async () => {
     await explorer.view.reveal(attributes, { select: true, focus: true });
     pending = vscode.commands.executeCommand('eska.explorer.createObject', attributes);
     if (isRegister && mode !== 'before') {
-      await until(() => client.evaluate("!![...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row => /Ресурс с определяемым типом|Resource with a defined type|Измерение с определяемым типом|Dimension with a defined type|Реквизит с определяемым типом|Attribute with a defined type/.test(row.innerText))"), 'resource mode');
-      if (isDimension || isRegisterAttribute) await shot('mode');
-      if (mode === 'regular') await client.key('ArrowDown', 'ArrowDown', 40);
-      await client.key('Enter', 'Enter', 13);
+      const namedMode = () => client.evaluate("!![...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row => /Ресурс с определяемым типом|Resource with a defined type|Измерение с определяемым типом|Dimension with a defined type|Реквизит с определяемым типом|Attribute with a defined type/.test(row.innerText))");
+      await until(async () => await namedMode() || /Имя|Name/.test(await title()), 'register creation mode or direct prompt');
+      if (await namedMode()) {
+        if (isDimension || isRegisterAttribute) await shot('mode');
+        if (mode === 'regular') await client.key('ArrowDown', 'ArrowDown', 40);
+        await client.key('Enter', 'Enter', 13);
+      } else assert.equal(isDimension || isRegisterAttribute || mode === 'regular', false);
+
     }
     await until(async () => /Имя|Name/.test(await title()), 'direct name prompt');
     if (mode === 'before' || mode === 'regular') {

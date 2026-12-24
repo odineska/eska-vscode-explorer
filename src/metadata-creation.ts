@@ -26,6 +26,13 @@ export function typedCreationKind(capabilities: { metadataCreation?: boolean; de
     return "attribute";
 }
 
+/** Trust the offered schema: direct types use the same wizard; legacy named-only profiles retain the fallback. */
+export function creationRoute(schema: CreationSchema, kind: CreationKind): "typed" | "choose" | "regular" {
+  if (!schema.writable || !schema.kinds.includes(kind)) return "regular";
+  if (!/^information-register:[^/]+$/.test(schema.owner) || schema.capabilities.primitiveTypes.length > 0) return "typed";
+  return schema.references.some(choice => choice.kind === "DefinedType") ? "choose" : "regular";
+}
+
 const SCHEME = "eska-metadata-creation";
 type Language = "ru-RU" | "en-US";
 type Prompt = { token: vscode.CancellationToken; check(): void; language: Language };

@@ -9,7 +9,7 @@ import { verifyCommittedSource } from "./metadata-object-review.js";
 import { MetadataObjects, objectCreationLocation, type CommittedObject } from "./metadata-objects.js";
 import { LegacyModuleCollections, isModuleCollection } from "./metadata-module-collections.js";
 import type { ObjectOperation } from "./metadata-object-protocol.js";
-import { MetadataCreation, typedCreationKind } from "./metadata-creation.js";
+import { MetadataCreation, typedCreationKind, creationRoute } from "./metadata-creation.js";
 import { creationSchema, type CreationSchema } from "./metadata-creation-protocol.js";
 import { configuredReadOnly, configuredReadOnlyResource } from "./editor-policy.js";
 import { revealHit, revealNode } from "./search.js";
@@ -1541,11 +1541,9 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       const offered = creationSchema(await withProjectTreeProgress(vscode.window, () =>
         tree.request(project, "metadata/creationSchema", namedRegisterField && requestedKind !== "resource" ? { owner: typedOwner, kind: requestedKind } : { owner: typedOwner })), typedOwner);
       if (this.tree !== tree || this.disposed) return;
-      // Ordinary attributes need the typed wizard even without defined types.
-      // Register fields keep their ordinary wizard unless a named choice is available.
-      if (offered.writable && offered.kinds.includes(requestedKind)
-        && (!namedRegisterField || offered.references.some(choice => choice.kind === "DefinedType"))) {
-        if (namedRegisterField) {
+      const route = creationRoute(offered, requestedKind);
+      if (route !== "regular") {
+        if (route === "choose") {
           const named = this.text(requestedKind === "dimension" ? "creationNamedDimension" : requestedKind === "resource" ? "creationNamedResource" : "creationNamedRegisterAttribute");
           const regular = this.text(requestedKind === "dimension" ? "creationRegularDimension" : requestedKind === "resource" ? "creationRegularResource" : "creationRegularRegisterAttribute");
           const type = await vscode.window.showQuickPick([named, regular]);

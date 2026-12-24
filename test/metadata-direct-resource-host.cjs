@@ -1,0 +1,85 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const vscode = require('vscode');
+const { frame, until } = require('./webview-host.cjs');
+const { connectWorkbench } = require('./query-constructor-dom.cjs');
+
+exports.run = async () => {
+  const { source, root } = JSON.parse(process.env.ESKA_HOST_FIXTURE);
+  const mode = process.env.ESKA_CREATE_MODE ?? 'apply';
+  const ownerId = 'information-register:F_Probe01';
+  const file = path.join(source, 'InformationRegisters', 'F_Probe01.xml');
+  const original = await fs.readFile(file, 'utf8');
+  const name = 'НовыйРесурс';
+  assert.ok(!original.includes('<Name>'+name+'</Name>'));
+  assert.equal((await fs.readFile(path.join(source,'Configuration.xml'),'utf8')).includes('<DefinedType>'), false);
+  const extension = vscode.extensions.all.find(value => value.packageJSON.name === 'eska-explorer');
+  const explorer = await extension.activate();
+  await vscode.commands.executeCommand('eska.explorer.connect');
+  await until(() => explorer.connection.state.kind === 'ready' && !explorer.support.loading, 'ready metadata');
+  const config = (await explorer.getChildren()).find(entry => entry.node);
+  const registers = (await explorer.getChildren(config)).find(entry => entry.node?.id.collection?.metadataKind === 'information-register');
+  const owner = (await explorer.getChildren(registers)).find(entry => entry.node?.id.objectId === ownerId);
+  const resources = (await explorer.getChildren(owner)).find(entry => entry.node?.id.collection?.metadataKind === 'resource');
+  assert.ok(resources);
+  const client = await connectWorkbench(until);
+  let review;
+  const title = () => client.evaluate("document.activeElement?.matches('.quick-input-widget input') && document.querySelector('.quick-input-title')?.textContent");
+  const shot = async label => process.env.ESKA_SCREENSHOT_DIR && client.screenshot(path.join(process.env.ESKA_SCREENSHOT_DIR,label+'.png'));
+  try {
+    await client.focus();
+    await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+    await vscode.commands.executeCommand('eska.explorer.projects.focus');
+    await explorer.view.reveal(resources, { select: true, focus: true });
+    const pending = vscode.commands.executeCommand('eska.explorer.createObject', resources);
+    await until(async () => /Имя|Name/.test(await title()), 'name directly, without type mode picker');
+    await client.submitInput(name);
+    if (mode === 'before') {
+      await pending;
+      const after = await fs.readFile(file,'utf8');
+      assert.ok(after.includes('<Name>'+name+'</Name>'));
+      assert.ok(after.split('<Name>'+name+'</Name>')[1].split('</Resource>')[0].includes('<v8:Type>xs:string</v8:Type>'));
+      const tab = [...explorer.propertiesTabs.tabs.values()].find(tab => tab.entry.node.id.objectId===ownerId+'/resource:'+name);
+      await until(()=>tab?.panel.active && tab.state.status==='ready','default resource properties');
+      const properties = await frame(tab);
+      try {
+        await until(() => properties.evaluate("document.querySelectorAll('.property').length > 0 && /Строка|String/.test(document.body.innerText)"), 'rendered default string type');
+        await vscode.commands.executeCommand('notifications.clearAll');
+        await shot('before');
+      } finally { properties.close(); }
+    } else {
+      await until(async () => /Тип|Type/.test(await title()), 'direct type picker');
+      assert.equal(await fs.readFile(file,'utf8'),original);
+      const rg = /Булево|Boolean/;
+      const options = () => client.evaluate("[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].filter(row=>row.getClientRects().length).map(row=>row.innerText)");
+      await until(async () => (await options()).some(label=>rg.test(label)), 'direct boolean visible');
+      const labels=await options(); assert.equal(labels.length,4);
+      assert.ok(labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
+      await shot('after');
+      await client.typeText(labels.find(label=>rg.test(label)).split('\n')[0]);
+      await client.key('Enter','Enter',13);
+      await until(async () => /Синоним|Synonym/.test(await title()), 'synonym');
+      await client.key('Enter','Enter',13);
+      await until(async () => /Комментарий|Comment/.test(await title()), 'comment');
+      await client.key('Enter','Enter',13);
+      review=await frame({selector:'#source:not([hidden])',state:{}});
+      assert.match(await review.evaluate("document.getElementById('changes').textContent"),rg);
+      assert.equal(await fs.readFile(file,'utf8'),original);
+      await shot('review');
+      await review.evaluate("document.getElementById("+JSON.stringify(mode==='cancel'?'cancel':'accept')+").focus()");
+      await review.key(' ','Space',32);
+      await pending;
+      const after=await fs.readFile(file,'utf8');
+      if(mode==='cancel')assert.equal(after,original);
+      else {
+        const fragment=after.split('<Name>'+name+'</Name>')[1].split('</Resource>')[0];
+        assert.match(fragment,/<v8:Type>xs:boolean<\/v8:Type>/);
+        assert.match(fragment,/<Indexing>DontIndex<\/Indexing>/);
+      }
+    }
+    const receipt={passed:true,locale:vscode.env.language,mode};
+    await fs.writeFile(path.join(root,'host-result.json'),JSON.stringify(receipt));
+    console.log(JSON.stringify(receipt));
+  } finally { review?.close(); client.close(); }
+};

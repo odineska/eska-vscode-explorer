@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { creationCapability, creationSchema, creationPlan, creationPreview } from '../out/metadata-creation-protocol.js';
-import { MetadataCreation, typedCreationKind } from '../out/metadata-creation.js';
+import { MetadataCreation, typedCreationKind, creationRoute } from '../out/metadata-creation.js';
 import { MetadataTree, parseNode } from '../out/tree.js';
 import { Connection } from '../out/connection.js';
 import { ExplorerError } from '../out/protocol.js';
@@ -309,4 +309,17 @@ test('register attribute typed route requires negotiated capability and exact ow
   assert.equal(typedCreationKind({ metadataCreation: true }, location), undefined);
   assert.equal(typedCreationKind({ metadataCreation: true, definedRegisterAttributeCreation: true }, location), 'attribute');
   assert.equal(typedCreationKind({ metadataCreation: true, definedRegisterAttributeCreation: true }, { ...location, owner: 'information-register:Prices/attribute:Other' }), undefined);
+});
+
+test('register resource routes directly when the backend offers primitive types, even without named types', () => {
+  const sample = schema();
+  const resource = { ...sample, owner: 'information-register:Codes', kinds: ['resource'], references: [] };
+  assert.equal(creationRoute(resource, 'resource'), 'typed');
+  const onlyNamed = { ...resource, capabilities: { ...resource.capabilities, primitiveTypes: [] } };
+  assert.equal(creationRoute(onlyNamed, 'resource'), 'regular');
+  const named = { ...onlyNamed, references: [{ kind: 'DefinedType' }] };
+  assert.equal(creationRoute(named, 'resource'), 'choose');
+  assert.equal(creationRoute({ ...resource, references: named.references }, 'resource'), 'typed');
+  assert.equal(creationRoute({ ...resource, writable: false }, 'resource'), 'regular');
+  assert.equal(creationRoute(resource, 'dimension'), 'regular');
 });

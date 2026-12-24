@@ -130,7 +130,7 @@ try {
     await cp(join(template, "src"), fixture.source, { recursive: true });
     await writeFile(join(fixture.root, "eska.toml"), "[project]\ntype='configuration'\nsource='src'\n[tools.bsl-analyzer.platform_help]\nsource='bundled'\n# UI acceptance preserves this comment\n[tools.bsl-analyzer.diagnostics.metadataOverrides.QueryOrderByDocumentDate]\ntags=[\"sql\"]\n");
   }
-  if (basename(suite) === "metadata-defined-string-host.cjs") {
+  if (["metadata-defined-string-host.cjs", "metadata-direct-resource-host.cjs"].includes(basename(suite))) {
     const source = process.env.ESKA_DEFINED_TYPE_FIXTURE;
     if (!source || !isAbsolute(source)) throw new Error("Set ESKA_DEFINED_TYPE_FIXTURE to a native demo export.");
     await rm(fixture.source, { recursive: true });
