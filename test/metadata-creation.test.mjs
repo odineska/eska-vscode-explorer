@@ -346,3 +346,10 @@ test('dimension with only verified direct references enters the same single-type
   assert.equal(creationRoute({ ...dimension, references: [{kind:'DefinedType'}] }, 'dimension'), 'choose');
   assert.equal(creationRoute({ ...dimension, references: [{kind:'Catalog'}, {kind:'DefinedType'}] }, 'dimension'), 'typed');
 });
+
+test('dimension with backend scalar types uses the same direct typed route', () => {
+  const sample = schema();
+  const dimension = { ...sample, owner: 'information-register:Codes', kinds: ['dimension'],
+    capabilities: { ...sample.capabilities, primitiveTypes: [{default:{kind:'boolean'}}] }, references: [] };
+  assert.equal(creationRoute(dimension, 'dimension'), 'typed');
+});

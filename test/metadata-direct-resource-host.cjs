@@ -87,8 +87,18 @@ exports.run = async () => {
       const rg = /Булево|Boolean/;
       await until(async () => (await options()).some(label=> dimension ? /Справочник|Catalog/.test(label) : rg.test(label)), 'verified types visible');
       const labels=await options();
-      if (dimension) assert.ok(!labels.some(label=>rg.test(label)));
-      else assert.ok(labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
+      if (mode === 'baseline-primitive') {
+        assert.ok(dimension && !labels.some(label=>rg.test(label)));
+        await shot('before');
+        await client.key('Escape','Escape',27);
+        await pending;
+        assert.equal(await fs.readFile(file,'utf8'), original);
+        const receipt={passed:true,locale:vscode.env.language,mode,target};
+        await fs.writeFile(path.join(root,'host-result.json'),JSON.stringify(receipt));
+        console.log(JSON.stringify(receipt));
+        return;
+      }
+      assert.ok(labels.some(label=>rg.test(label)) && labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
       if (mixed) {
         await client.typeText('Клиенты');
         const namedLabel = /Определяемый ?тип|Defined ?Type/i;
