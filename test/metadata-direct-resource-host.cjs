@@ -48,7 +48,12 @@ exports.run = async () => {
   let review;
   const title = () => client.evaluate("document.activeElement?.matches('.quick-input-widget input') && document.querySelector('.quick-input-title')?.textContent");
   const options = () => client.evaluate("[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].filter(row=>row.getClientRects().length).map(row=>row.innerText)");
-  const shot = async label => process.env.ESKA_SCREENSHOT_DIR && client.screenshot(path.join(process.env.ESKA_SCREENSHOT_DIR,label+'.png'));
+  const shot = async label => {
+    if (!process.env.ESKA_SCREENSHOT_DIR) return;
+    // Capture after native Quick Input's entrance transition, not while text is faded.
+    await new Promise(resolve => setTimeout(resolve, 350));
+    await client.screenshot(path.join(process.env.ESKA_SCREENSHOT_DIR,label+'.png'));
+  };
   try {
     await client.focus();
     await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
