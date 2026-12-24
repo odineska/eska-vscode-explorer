@@ -397,3 +397,13 @@ test('composite reference capability is optional and rejects invalid shapes', ()
     assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
   }
 });
+
+test('native core scalar types are accepted in advertised choices and preview plans', () => {
+  for (const [kind, name] of [['uuid', 'UUID'], ['valueStorage', 'ValueStorage']]) {
+    const value = schema();
+    value.capabilities.primitiveTypes.push({ key: { namespace: 'http://v8.1c.ru/8.1/data/core', name }, default: { kind }, caption: caption(name) });
+    assert.equal(creationSchema(value, owner).capabilities.primitiveTypes.at(-1).default.kind, kind);
+    const plan = planFor({ ...request, types: [{ kind }] });
+    assert.equal(creationPlan(plan).prepared.request.types[0].kind, kind);
+  }
+});

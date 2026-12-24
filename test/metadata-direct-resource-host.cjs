@@ -21,7 +21,9 @@ exports.run = async () => {
   const target = process.env.ESKA_DIRECT_REF ?? 'boolean';
   const configuration = path.join(source, 'Configuration.xml');
   const native = process.env.ESKA_DIRECT_NATIVE === '1';
-  const mixed = !native && (target !== 'boolean' || process.env.ESKA_HOST_MIXED_TYPES === '1');
+  const special = target === 'uuid' || target === 'storage';
+  const specialLabel = target === 'uuid' ? /Уникальный идентификатор|UUID/i : /Хранилище значения|Value storage/i;
+  const mixed = !native && ((!special && target !== 'boolean') || process.env.ESKA_HOST_MIXED_TYPES === '1');
   let definitionPath, definitionBefore;
   if (mixed) {
     // Same technical name in two different metadata families (synthetic fixture only).
@@ -116,7 +118,14 @@ exports.run = async () => {
         return;
       }
       assert.ok(labels.some(label=>rg.test(label)) && labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
-      if (target === 'composite') {
+      if (special) {
+        assert.ok(labels.some(label=>specialLabel.test(label)), labels.join(' / '));
+        assert.equal(labels.some(label=>/Хранилище значения|Value storage/i.test(label)), !dimension);
+        await shot('all-types');
+        const selected=labels.find(label=>specialLabel.test(label)).split('\n')[0];
+        const rect=await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row=>row.getClientRects().length && row.innerText.split('\\n')[0]===${JSON.stringify(selected)}).getBoundingClientRect().toJSON()`);
+        await client.click(rect.x+rect.width/2,rect.y+rect.height/2);
+      } else if (target === 'composite') {
         const group = labels.find(label => /Составной тип:.*Справочник|Composite type:.*Catalog/i.test(label));
         assert.ok(group);
         await shot('all-types');
@@ -167,7 +176,7 @@ exports.run = async () => {
       await until(async () => /Комментарий|Comment/.test(await title()), 'comment');
       await client.key('Enter','Enter',13);
       review=await frame({selector:'#source:not([hidden])',state:{}});
-      assert.match(await review.evaluate("document.getElementById('changes').textContent"),target !== 'boolean' ? /Клиенты/ : rg);
+      assert.match(await review.evaluate("document.getElementById('changes').textContent"),special ? specialLabel : target !== 'boolean' ? /Клиенты/ : rg);
       assert.equal(await fs.readFile(file,'utf8'),original);
       await shot('review');
       await review.evaluate("document.getElementById("+JSON.stringify(mode==='cancel'?'cancel':'accept')+").focus()");
@@ -177,7 +186,7 @@ exports.run = async () => {
       if(mode==='cancel')assert.equal(after,original);
       else {
         const fragment=after.split('<Name>'+name+'</Name>')[1].split('</'+tag+'>')[0];
-        const expected = target === 'composite' ? '<v8:Type>cfg:CatalogRef.Клиенты</v8:Type>' : target === 'named' ? '<v8:TypeSet>cfg:DefinedType.Клиенты</v8:TypeSet>'
+        const expected = special ? (target === 'uuid' ? '<v8:Type>v8:UUID</v8:Type>' : '<v8:Type>v8:ValueStorage</v8:Type>') : target === 'composite' ? '<v8:Type>cfg:CatalogRef.Клиенты</v8:Type>' : target === 'named' ? '<v8:TypeSet>cfg:DefinedType.Клиенты</v8:TypeSet>'
           : target === 'direct' ? '<v8:Type>cfg:CatalogRef.Клиенты</v8:Type>' : '<v8:Type>xs:boolean</v8:Type>';
         assert.ok(fragment.includes(expected), fragment);
         if(target === 'composite') assert.ok(fragment.includes('<v8:Type>cfg:CatalogRef.Каталог002</v8:Type>'));

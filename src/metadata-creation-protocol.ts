@@ -6,7 +6,7 @@ export type Caption = Record<"ru-RU" | "en-US", string>;
 export interface CreationOption<T> { value: T; caption: Caption }
 export type CreateType = { kind: "string"; length: number; fixed: boolean }
   | { kind: "number"; digits: number; fractionDigits: number; nonNegative: boolean }
-  | { kind: "boolean" } | { kind: "date"; fractions: "date" | "time" | "dateTime" }
+  | { kind: "boolean" } | { kind: "uuid" } | { kind: "valueStorage" } | { kind: "date"; fractions: "date" | "time" | "dateTime" }
   | { kind: "reference"; object: string };
 export interface CreateRequest {
   owner: string; snapshot: string; kind: CreationKind; name: string;
@@ -66,7 +66,7 @@ export function createType(value: unknown): value is CreateType {
   switch (value.kind) {
     case "string": return integer(value.length) && boolean(value.fixed);
     case "number": return integer(value.digits) && integer(value.fractionDigits) && boolean(value.nonNegative);
-    case "boolean": return true;
+    case "boolean": case "uuid": case "valueStorage": return true;
     case "date": return dateFractions(value.fractions);
     case "reference": return text(value.object);
     default: return false;
