@@ -99,6 +99,7 @@ function harness(root, options = {}) {
   const calls = [], requests = [], messages = [], tabs = [], inputs = options.inputs ?? ['НовыйРеквизит', '', ''];
   const itemOwner = options.register ? "information-register:Codes" : owner;
   let groupPicks = 0;
+  let specialPicks = 0;
   let current, provider, dirty = options.dirty === 'before', text = original.toString().slice(1);
   class Uri {
     constructor(scheme, path) { this.scheme = scheme; this.path = path; this.fsPath = path; }
@@ -144,6 +145,12 @@ function harness(root, options = {}) {
           assert.equal(fallback.description, 'ДругиеТовары');
         }
         if (options.cancel === 'input' || (settings.canPickMany && options.cancel === 'type')) return;
+        if (settings.canPickMany && options.singleOnly) {
+          const item = items.find(choice => choice.singleOnly);
+          assert.ok(item);
+          if (specialPicks++ === 0) return [item, items.find(choice => choice.value.kind === 'reference')];
+          return [item];
+        }
         if (settings.canPickMany) return options.composite ? items : [items[0]];
         return options.kind === 'table-part' ? items.find(item => item.value === 'table-part') : items[0];
       },
@@ -188,6 +195,7 @@ function harness(root, options = {}) {
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
       if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
       if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({ default: type, caption: caption(type.kind), key: {} }));
+      if (options.singleOnly) value.capabilities.primitiveTypes.push({ key: { name: 'UUID' }, default: { kind: 'uuid' }, caption: caption('UUID'), singleOnly: true });
       return value;
     }
     if (method === 'metadata/previewCreate') { requests.push(params.request); return planFor(params.request); }
@@ -406,4 +414,14 @@ test('native core scalar types are accepted in advertised choices and preview pl
     const plan = planFor({ ...request, types: [{ kind }] });
     assert.equal(creationPlan(plan).prepared.request.types[0].kind, kind);
   }
+});
+
+
+test('wizard retries single-only combination without previewing or adding qualifiers', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{singleOnly:true}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object');
+  assert.deepEqual(value.requests[0].types,[{kind:'uuid'}]);
+  assert.equal(value.requests.length,1);
+  assert.ok(value.messages.some(text=>text.includes('нельзя сочетать')));
 });

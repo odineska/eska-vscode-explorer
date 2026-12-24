@@ -146,8 +146,8 @@ export class MetadataCreation implements vscode.Disposable {
 
   private async types(schema: CreationSchema, prompt: Prompt): Promise<CreateType[]> {
     const caps = schema.capabilities;
-    type Item = vscode.QuickPickItem & ({ value: CreateType } | { group: SameFamilyReferenceCombination });
-    const items: Item[] = caps.primitiveTypes.map(value => ({ label: this.caption(value.caption, prompt.language), value: value.default }));
+    type Item = vscode.QuickPickItem & ({ value: CreateType; singleOnly?: boolean } | { group: SameFamilyReferenceCombination });
+    const items: Item[] = caps.primitiveTypes.map(value => ({ label: this.caption(value.caption, prompt.language), value: value.default, ...(value.singleOnly ? { singleOnly: true } : {}) }));
     for (const group of caps.sameFamilyReferenceCombinations ?? []) {
       const count = schema.references.filter(reference => reference.kind === group.kind).length;
       if (count >= group.minMembers) items.push({
@@ -158,14 +158,19 @@ export class MetadataCreation implements vscode.Disposable {
     items.push(...schema.references.map(value => this.referenceItem(value, prompt)));
     const singleType = /^information-register:[^/]+$/.test(schema.owner)
       || schema.kinds[0] === "resource" || schema.kinds[0] === "dimension";
-    const pick: Item | Item[] | undefined = await this.api.window.showQuickPick<Item>(items, {
-      title: this.caption(caps.fieldCaptions.type!, prompt.language),
-      placeHolder: singleType ? "" : message(prompt.language, "creationTypes"),
-      canPickMany: !singleType, ignoreFocusOut: true, matchOnDescription: true,
-    }, prompt.token);
-    prompt.check();
-    const picked: Item[] = Array.isArray(pick) ? pick : pick ? [pick] : [];
-    if (!picked.length) throw new ExplorerError("cancelled");
+    let picked: Item[];
+    for (;;) {
+      const pick: Item | Item[] | undefined = await this.api.window.showQuickPick<Item>(items, {
+        title: this.caption(caps.fieldCaptions.type!, prompt.language),
+        placeHolder: singleType ? "" : message(prompt.language, "creationTypes"),
+        canPickMany: !singleType, ignoreFocusOut: true, matchOnDescription: true,
+      }, prompt.token);
+      prompt.check();
+      picked = Array.isArray(pick) ? pick : pick ? [pick] : [];
+      if (!picked.length) throw new ExplorerError("cancelled");
+      if (picked.length === 1 || !picked.some(item => "value" in item && item.singleOnly)) break;
+      void this.api.window.showWarningMessage(message(prompt.language, "creationSingleTypeOnly"));
+    }
     const result: CreateType[] = [];
     for (const selected of picked) {
       if ("group" in selected) return this.compositeReferences(schema, selected.group, prompt);

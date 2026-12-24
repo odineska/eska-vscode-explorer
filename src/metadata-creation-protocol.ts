@@ -26,7 +26,7 @@ export interface CreationSchema {
   kindOptions: CreationOption<CreationKind>[];
   capabilities: {
     limits: { nameUtf16Max: number; stringLengthMin: number; stringLengthMax: number; stringFixedLengthMin: number; stringFixedLengthMax: number; numberDigitsMin: number; numberDigitsMax: number };
-    primitiveTypes: { key: unknown; default: CreateType; caption: Caption }[];
+    primitiveTypes: { key: unknown; default: CreateType; caption: Caption; singleOnly?: boolean }[];
     sameFamilyReferenceCombinations?: SameFamilyReferenceCombination[];
     fieldCaptions: Record<string, Caption>;
     dateFractions: CreationOption<"date" | "time" | "dateTime">[];
@@ -87,7 +87,7 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
     .every(count => integer(count) && count > 0)
     || ![caps.limits.stringLengthMin, caps.limits.stringFixedLengthMin, caps.limits.numberDigitsMin].every(integer)
     || !Array.isArray(caps.primitiveTypes) || caps.primitiveTypes.length > 64
-    || !caps.primitiveTypes.every(choice => isRecord(choice) && createType(choice.default) && caption(choice.caption))
+    || !caps.primitiveTypes.every(choice => isRecord(choice) && createType(choice.default) && caption(choice.caption) && (choice.singleOnly === undefined || boolean(choice.singleOnly)))
     || !isRecord(caps.fieldCaptions) || !["name", "synonym", "comment", "type", "length", "fixed", "digits", "fractionDigits", "nonNegative", "fractions"]
       .every(field => caption(caps.fieldCaptions && (caps.fieldCaptions as Record<string, unknown>)[field]))
     || !options(caps.dateFractions, dateFractions) || !options(caps.allowedLength, boolean) || !options(caps.allowedSign, boolean)
