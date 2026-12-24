@@ -9,7 +9,7 @@ import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
 import { creationSchema, creationPlan, creationPreview, type Caption, type CreateRequest, type CreateType,
-  type CreationSchema, type CreationPlan, type CreationOption, type CreationKind } from "./metadata-creation-protocol.js";
+  type CreationSchema, type CreationPlan, type CreationOption, type CreationKind, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
 
 /** Capability-based routing also supports servers predating defined-type flags. */
 export function typedCreationKind(capabilities: { metadataCreation?: boolean; definedResourceCreation?: boolean; definedDimensionCreation?: boolean; definedRegisterAttributeCreation?: boolean },
@@ -146,15 +146,16 @@ export class MetadataCreation implements vscode.Disposable {
 
   private async types(schema: CreationSchema, prompt: Prompt): Promise<CreateType[]> {
     const caps = schema.capabilities;
-    const items = [
-      ...caps.primitiveTypes.map(value => ({ label: this.caption(value.caption, prompt.language), value: value.default })),
-      ...schema.references.map(value => {
-        const label = this.caption(value.caption, prompt.language);
-        return { label, description: value.kind === "DefinedType" || label.endsWith(value.name) ? undefined : value.name,
-          value: { kind: "reference", object: value.object } as CreateType };
-      }),
-    ];
-    type Item = (typeof items)[number];
+    type Item = vscode.QuickPickItem & ({ value: CreateType } | { group: SameFamilyReferenceCombination });
+    const items: Item[] = caps.primitiveTypes.map(value => ({ label: this.caption(value.caption, prompt.language), value: value.default }));
+    for (const group of caps.sameFamilyReferenceCombinations ?? []) {
+      const count = schema.references.filter(reference => reference.kind === group.kind).length;
+      if (count >= group.minMembers) items.push({
+        label: message(prompt.language, "creationCompositeReference", this.caption(group.caption, prompt.language)),
+        description: `(${count})`, group,
+      });
+    }
+    items.push(...schema.references.map(value => this.referenceItem(value, prompt)));
     const singleType = /^information-register:[^/]+$/.test(schema.owner)
       || schema.kinds[0] === "resource" || schema.kinds[0] === "dimension";
     const pick: Item | Item[] | undefined = await this.api.window.showQuickPick<Item>(items, {
@@ -167,6 +168,7 @@ export class MetadataCreation implements vscode.Disposable {
     if (!picked.length) throw new ExplorerError("cancelled");
     const result: CreateType[] = [];
     for (const selected of picked) {
+      if ("group" in selected) return this.compositeReferences(schema, selected.group, prompt);
       const type = { ...selected.value };
       const label = (key: string): string => `${selected.label}: ${this.caption(caps.fieldCaptions[key]!, prompt.language)}`;
       if (type.kind === "string") {
@@ -181,6 +183,29 @@ export class MetadataCreation implements vscode.Disposable {
       result.push(type);
     }
     return result;
+  }
+
+  private referenceItem(value: CreationSchema["references"][number], prompt: Prompt) {
+    const label = this.caption(value.caption, prompt.language);
+    return { label, ...(value.kind === "DefinedType" || label.endsWith(value.name) ? {} : { description: value.name }),
+      value: { kind: "reference", object: value.object } as CreateType };
+  }
+
+  private async compositeReferences(schema: CreationSchema, group: SameFamilyReferenceCombination, prompt: Prompt): Promise<CreateType[]> {
+    const title = message(prompt.language, "creationCompositeReference", this.caption(group.caption, prompt.language));
+    const range = message(prompt.language, "creationCompositeRange", String(group.minMembers), String(group.maxMembers));
+    const items = schema.references.filter(reference => reference.kind === group.kind)
+      .map(reference => ({ label: reference.name, value: { kind: "reference", object: reference.object } as CreateType, picked: false }));
+    for (;;) {
+      const picked = await this.api.window.showQuickPick(items, { title, placeHolder: range,
+        canPickMany: true, ignoreFocusOut: true, matchOnDescription: true }, prompt.token);
+      prompt.check();
+      if (!picked) throw new ExplorerError("cancelled");
+      if (picked.length >= group.minMembers && picked.length <= group.maxMembers) return picked.map(item => item.value);
+      const selected = new Set(picked.map(item => item.value));
+      for (const item of items) item.picked = selected.has(item.value);
+      void this.api.window.showWarningMessage(range);
+    }
   }
 
   private caption(value: Caption, language: Language): string { return value[language]; }

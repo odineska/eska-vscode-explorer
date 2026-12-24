@@ -93,6 +93,17 @@ exports.run = async () => {
       const rg = /Булево|Boolean/;
       await until(async () => (await options()).some(label=> dimension ? /Справочник|Catalog/.test(label) : rg.test(label)), 'verified types visible');
       const labels=await options();
+      if (mode === 'baseline-composite') {
+        assert.ok(!labels.some(label=>/Составной тип|Composite type/i.test(label)));
+        await shot('before');
+        await client.key('Escape','Escape',27);
+        await pending;
+        assert.equal(await fs.readFile(file,'utf8'), original);
+        const receipt={passed:true,locale:vscode.env.language,mode,target};
+        await fs.writeFile(path.join(root,'host-result.json'),JSON.stringify(receipt));
+        console.log(JSON.stringify(receipt));
+        return;
+      }
       if (mode === 'baseline-primitive') {
         assert.ok(dimension && !labels.some(label=>rg.test(label)));
         await shot('before');
@@ -105,7 +116,22 @@ exports.run = async () => {
         return;
       }
       assert.ok(labels.some(label=>rg.test(label)) && labels.some(label=>/Строка|String/.test(label)) && labels.some(label=>/Число|Number/.test(label)) && labels.some(label=>/Дата|Date/.test(label)));
-      if (mixed && target !== 'boolean') {
+      if (target === 'composite') {
+        const group = labels.find(label => /Составной тип:.*Справочник|Composite type:.*Catalog/i.test(label));
+        assert.ok(group);
+        await shot('all-types');
+        const groupRect=await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row=>row.getClientRects().length && /Составной тип:.*Справочник|Composite type:.*Catalog/i.test(row.innerText)).getBoundingClientRect().toJSON()`);
+        await client.click(groupRect.x+groupRect.width/2,groupRect.y+groupRect.height/2);
+        await until(async () => (await options()).length===4 && /Составной тип|Composite type/i.test(await title()), 'homogeneous catalog list');
+        assert.deepEqual((await options()).map(label=>label.trim()).sort(),['Клиенты','Каталог002','Каталог003','Каталог004'].sort(),'only same-family references');
+        for (const name of ['Клиенты','Каталог002']) {
+          const rect=await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row=>row.getClientRects().length && row.innerText.includes(${JSON.stringify(name)})).querySelector('.monaco-checkbox').getBoundingClientRect().toJSON()`);
+          await client.click(rect.x+rect.width/2,rect.y+rect.height/2);
+        }
+        await shot('after');
+        const okRect=await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-button')].find(button=>button.getClientRects().length && /^(OK|ОК)$/i.test(button.innerText.trim())).getBoundingClientRect().toJSON()`);
+        await client.click(okRect.x+okRect.width/2,okRect.y+okRect.height/2);
+      } else if (mixed && target !== 'boolean') {
         await shot('all-types');
         await client.typeText('Клиенты');
         const namedLabel = /Определяемый ?тип|Defined ?Type/i;
@@ -151,9 +177,10 @@ exports.run = async () => {
       if(mode==='cancel')assert.equal(after,original);
       else {
         const fragment=after.split('<Name>'+name+'</Name>')[1].split('</'+tag+'>')[0];
-        const expected = target === 'named' ? '<v8:TypeSet>cfg:DefinedType.Клиенты</v8:TypeSet>'
+        const expected = target === 'composite' ? '<v8:Type>cfg:CatalogRef.Клиенты</v8:Type>' : target === 'named' ? '<v8:TypeSet>cfg:DefinedType.Клиенты</v8:TypeSet>'
           : target === 'direct' ? '<v8:Type>cfg:CatalogRef.Клиенты</v8:Type>' : '<v8:Type>xs:boolean</v8:Type>';
         assert.ok(fragment.includes(expected), fragment);
+        if(target === 'composite') assert.ok(fragment.includes('<v8:Type>cfg:CatalogRef.Каталог002</v8:Type>'));
         if (target !== 'named') assert.ok(!fragment.includes('TypeSet'));
         assert.match(fragment,/<Indexing>DontIndex<\/Indexing>/);
         if (dimension) assert.match(fragment,/<MainFilter>true<\/MainFilter>/);

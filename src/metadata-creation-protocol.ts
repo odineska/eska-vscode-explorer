@@ -18,12 +18,16 @@ export interface PreparedCreate {
   expectedOutputSnapshot: string;
   definedTypeSnapshot?: string;
 }
+export interface SameFamilyReferenceCombination {
+  kind: string; minMembers: number; maxMembers: number; caption: Caption;
+}
 export interface CreationSchema {
   owner: string; snapshot: string; writable: boolean; kinds: CreationKind[];
   kindOptions: CreationOption<CreationKind>[];
   capabilities: {
     limits: { nameUtf16Max: number; stringLengthMin: number; stringLengthMax: number; stringFixedLengthMin: number; stringFixedLengthMax: number; numberDigitsMin: number; numberDigitsMax: number };
     primitiveTypes: { key: unknown; default: CreateType; caption: Caption }[];
+    sameFamilyReferenceCombinations?: SameFamilyReferenceCombination[];
     fieldCaptions: Record<string, Caption>;
     dateFractions: CreationOption<"date" | "time" | "dateTime">[];
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
@@ -90,6 +94,12 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
     || !Array.isArray(value.references) || !value.references.every(reference => isRecord(reference) && text(reference.object)
       && text(reference.kind) && text(reference.name) && caption(reference.caption))
     || !Array.isArray(value.languages) || !value.languages.every(language => isRecord(language) && text(language.object) && text(language.code) && text(language.name))) invalid();
+  const groups = caps.sameFamilyReferenceCombinations;
+  if (groups !== undefined && (!Array.isArray(groups) || groups.length > 64
+    || !groups.every(group => isRecord(group) && text(group.kind) && integer(group.minMembers)
+      && integer(group.maxMembers) && group.minMembers >= 2 && group.maxMembers >= group.minMembers
+      && group.maxMembers <= 64 && caption(group.caption))
+    || new Set(groups.map(group => group.kind)).size !== groups.length)) invalid();
   return value as unknown as CreationSchema;
 }
 
