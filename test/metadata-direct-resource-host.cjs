@@ -8,14 +8,16 @@ const { connectWorkbench } = require('./query-constructor-dom.cjs');
 exports.run = async () => {
   const { source, root } = JSON.parse(process.env.ESKA_HOST_FIXTURE);
   const mode = process.env.ESKA_CREATE_MODE ?? 'apply';
-  const ownerId = 'information-register:F_Probe01';
-  const file = path.join(source, 'InformationRegisters', 'F_Probe01.xml');
+  const ownerName = process.env.ESKA_RESOURCE_OWNER ?? 'F_Probe01';
+  const ownerId = 'information-register:'+ownerName;
+  const file = path.join(source, 'InformationRegisters', ownerName+'.xml');
   const original = await fs.readFile(file, 'utf8');
   const name = 'НовыйРесурс';
   assert.ok(!original.includes('<Name>'+name+'</Name>'));
   const target = process.env.ESKA_DIRECT_REF ?? 'boolean';
   const configuration = path.join(source, 'Configuration.xml');
-  const mixed = target !== 'boolean';
+  const native = process.env.ESKA_DIRECT_NATIVE === '1';
+  const mixed = !native && target !== 'boolean';
   let definitionPath, definitionBefore;
   if (mixed) {
     // Same technical name in two different metadata families (synthetic fixture only).
@@ -27,7 +29,7 @@ exports.run = async () => {
     }
     await fs.rename(prior, definitionPath);
     definitionBefore = await fs.readFile(definitionPath, 'utf8');
-  } else {
+  } else if (!native) {
     assert.equal((await fs.readFile(configuration,'utf8')).includes('<DefinedType>'), false);
   }
   const extension = vscode.extensions.all.find(value => value.packageJSON.name === 'eska-explorer');
@@ -88,9 +90,15 @@ exports.run = async () => {
         const selected = option.split('\n')[0];
         const rect = await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row=>row.getClientRects().length && row.innerText.split('\\n')[0]===${JSON.stringify(selected)}).getBoundingClientRect().toJSON()`);
         await client.click(rect.x + rect.width/2, rect.y + rect.height/2);
+      } else if (native && target === 'direct') {
+        await client.typeText('Клиенты');
+        await until(async () => (await options()).some(label => /Справочник|Catalog/.test(label) && label.includes('Клиенты')), 'native direct catalog choice');
+        const selected=(await options()).find(label=>/Справочник|Catalog/.test(label) && label.includes('Клиенты')).split('\n')[0];
+        const rect=await client.evaluate(`[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row=>row.getClientRects().length && row.innerText.split('\\n')[0]===${JSON.stringify(selected)}).getBoundingClientRect().toJSON()`);
+        await client.click(rect.x+rect.width/2,rect.y+rect.height/2);
       } else {
         assert.ok(labels.some(label=>/Справочник|Catalog/.test(label)) && labels.some(label=>/Документ|Document/.test(label)));
-        assert.ok(!labels.some(label=>/Определяемый ?тип|Defined ?Type/i.test(label)));
+        if (!native) assert.ok(!labels.some(label=>/Определяемый ?тип|Defined ?Type/i.test(label)));
         await shot('after');
         await client.typeText(labels.find(label=>rg.test(label)).split('\n')[0]);
         await client.key('Enter','Enter',13);
@@ -100,7 +108,7 @@ exports.run = async () => {
       await until(async () => /Комментарий|Comment/.test(await title()), 'comment');
       await client.key('Enter','Enter',13);
       review=await frame({selector:'#source:not([hidden])',state:{}});
-      assert.match(await review.evaluate("document.getElementById('changes').textContent"),mixed ? /Клиенты/ : rg);
+      assert.match(await review.evaluate("document.getElementById('changes').textContent"),mixed || target === 'direct' ? /Клиенты/ : rg);
       assert.equal(await fs.readFile(file,'utf8'),original);
       await shot('review');
       await review.evaluate("document.getElementById("+JSON.stringify(mode==='cancel'?'cancel':'accept')+").focus()");

@@ -135,6 +135,9 @@ try {
     if (!source || !isAbsolute(source)) throw new Error("Set ESKA_DEFINED_TYPE_FIXTURE to a native demo export.");
     await rm(fixture.source, { recursive: true });
     await cp(source, fixture.source, { recursive: true });
+    if (basename(suite) === "metadata-direct-resource-host.cjs" && process.env.ESKA_DIRECT_NATIVE === "1") {
+      await writeFile(join(fixture.root, "eska.toml"), "[project]\ntype='configuration'\nsource='src'\n[build]\nplatform_version='8.5.4.2072'\n");
+    }
   }
   if (["form-use-always-host.cjs", "tabular-fill-properties-host.cjs", "batched-attribute-fill-host.cjs", "composite-fill-creation-host.cjs", "property-single-type-picker-host.cjs", "form-choice-link-host.cjs", "form-choice-branch-host.cjs"].includes(basename(suite))) {
     const key = basename(suite) === "form-use-always-host.cjs" ? "ESKA_USE_ALWAYS_NATIVE_FIXTURE" : ["form-choice-link-host.cjs", "form-choice-branch-host.cjs"].includes(basename(suite)) ? "ESKA_FORM_CHOICE_LINK_FIXTURE" : "ESKA_TABULAR_FILL_NATIVE_FIXTURE";
