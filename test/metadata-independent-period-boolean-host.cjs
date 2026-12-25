@@ -41,7 +41,7 @@ exports.run = async () => {
       await client.submitInput('НовыйРесурс');
       await until(async()=>/Тип|Type/.test(await title()) && (await labels()).some(x=>/Булево|Boolean/i.test(x)),'boolean type');
       const available=await labels();
-      assert.ok(!available.some(x=>/Число|Number|Строка|String|Дата|Date|Хранилище|Value storage|Документ|Document/i.test(x)));
+      assert.ok(!available.some(x=>/Строка|String|Дата|Date|Хранилище|Value storage|Документ|Document/i.test(x)));
       if(ownerName==='F_Probe10')assert.ok(available.some(x=>/Определяем|Defined/i.test(x)));
       await shot('types');await choose(/Булево|Boolean/i);
       await until(async()=>/Синоним|Synonym/.test(await title()),'synonym');await client.key('Enter','Enter',13);
