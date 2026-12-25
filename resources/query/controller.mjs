@@ -204,7 +204,8 @@ export function createDesignerController(api, root, changed) {
       const source = state.metadata.fields.find(source => `${source.clause}:${source.item}` === activeSource);
       if (source?.fields.length) strip.append(button('»', () => send({kind:'appendFields',statement:selected,fields:source.fields.map(name)}), source.fields.length > 512 ? 'model_limit' : unavailable('fields'), 'transfer-add-fields'));
       const entries = rows('fields'), key = entries.length ? `${entries[0].selection.statement}:${entries[0].selection.clause}` : '', items = itemSelections.get(key)?.items ?? [];
-      const reason = !items.length ? 'single_item' : entries.filter(row => items.includes(row.item.index)).map(row => row.item.unavailable.remove).find(Boolean);
+      const selectedItems = new Set(items);
+      const reason = !items.length ? 'single_item' : entries.find(row => selectedItems.has(row.item.index) && row.item.unavailable.remove)?.item.unavailable.remove;
       strip.append(button('‹', () => send({kind:'editItems',statement:entries[0].selection.statement,clause:entries[0].selection.clause,items,operation:{kind:'remove'}}), reason, 'transfer-remove-field'));
     }
     for (const control of strip.children) {
@@ -760,21 +761,35 @@ export function createDesignerController(api, root, changed) {
     if (form) { mountDialog(root, form, () => { editing = undefined; render(); }); }
   }
 
+  const ready = () => api.postMessage({ type: 'ready', incremental: true });
   function receive(event) {
-    if (event.data?.type === "model") {
-      if (event.data.busy && !state?.busy) layout.capture();
-      if (state && state.model.revision !== event.data.model.revision) {
+    let data = event.data;
+    if (data?.type === 'busy') {
+      // Local commands already locked the editor and captured its input and scroll position.
+      if (state && !state.busy) {
+        layout.capture(); state = { ...state, busy: true }; root.setAttribute('aria-busy', 'true'); render(false);
+      }
+      return;
+    }
+    if (data?.type === 'modelUpdate') {
+      if (!state || (!data.model && data.revision !== state.model.revision)
+        || (!data.metadata && data.metadataRevision !== state.metadataRevision)) return ready();
+      data = { ...state, ...data, type: 'model' };
+    }
+    if (data?.type === "model") {
+      if (data.busy && !state?.busy) layout.capture();
+      if (state && state.model.revision !== data.model.revision) {
         locationSerial=-1;
         pendingEdit = undefined;
         itemSelections.clear(); cellDrafts.clear();
-        for (const focus of event.data.model.itemFocus ?? []) {
+        for (const focus of data.model.itemFocus ?? []) {
           const key = `${focus.statement}:${focus.clause}`, selection = itemSelections.get(key) ?? {items:[],anchor:focus.item};
           selection.items.push(focus.item); itemSelections.set(key,selection);
         }
-        if (event.data.model.totalFocus !== undefined && event.data.model.totalFocus !== null) totalSection = event.data.model.totalFocus;
+        if (data.model.totalFocus !== undefined && data.model.totalFocus !== null) totalSection = data.model.totalFocus;
       }
-      if(state?.preview&&!event.data.preview&&!editing)pendingEdit=undefined;
-      state = event.data;
+      if(state?.preview&&!data.preview&&!editing)pendingEdit=undefined;
+      state = data;
       if(state.location&&state.location.serial!==locationSerial){
         localRevision++;
         locationSerial=state.location.serial;layout.preferences.previewOpen=true;const preview=root.querySelector('.query-preview');if(preview)preview.open=true;
@@ -800,7 +815,7 @@ export function createDesignerController(api, root, changed) {
     editText() { editing = {textBuffer:{text:state.model.text,revision:state.model.revision}}; render(); },
     clearError() { errorText = ''; render(); },
     selectField(value) { chosenField = value; },
-    start() { window.addEventListener('message', receive); post({type:'ready'}); },
+    start() { window.addEventListener('message', receive); ready(); },
     dispose() { window.removeEventListener('message', receive); }
   };
 }

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { creationCapability, creationSchema, creationPlan, creationPreview } from '../out/metadata-creation-protocol.js';
-import { MetadataCreation, typedCreationKind } from '../out/metadata-creation.js';
+import { MetadataCreation, typedCreationKind, creationRoute } from '../out/metadata-creation.js';
 import { MetadataTree, parseNode } from '../out/tree.js';
 import { Connection } from '../out/connection.js';
 import { ExplorerError } from '../out/protocol.js';
@@ -97,6 +97,9 @@ async function fixture(t) {
 }
 function harness(root, options = {}) {
   const calls = [], requests = [], messages = [], tabs = [], inputs = options.inputs ?? ['НовыйРеквизит', '', ''];
+  const itemOwner = options.register ? "information-register:Codes" : owner;
+  let groupPicks = 0;
+  let specialPicks = 0;
   let current, provider, dirty = options.dirty === 'before', text = original.toString().slice(1);
   class Uri {
     constructor(scheme, path) { this.scheme = scheme; this.path = path; this.fsPath = path; }
@@ -126,7 +129,28 @@ function harness(root, options = {}) {
       async showQuickPick(items, settings) {
         assert.equal(working, false);
         calls.push('pick');
+        if (options.register && options.compositeGroup) {
+          if (!settings.canPickMany) return items.find(item => item.group);
+          assert.equal(items.length,3);
+          assert.ok(items.every(item => item.value.kind === 'reference'));
+          if (options.cancel === 'group') return undefined;
+          if (groupPicks++ === 0) return [items[0]];
+          assert.equal(items[0].picked,true);
+          return items.slice(0,2);
+        }
+        if (options.referenceDescriptions && settings.canPickMany) {
+          const direct = items.find(item => item.value?.object === 'opaque-reference');
+          const fallback = items.find(item => item.value?.object === 'fallback-reference');
+          assert.equal(direct.description, undefined);
+          assert.equal(fallback.description, 'ДругиеТовары');
+        }
         if (options.cancel === 'input' || (settings.canPickMany && options.cancel === 'type')) return;
+        if (settings.canPickMany && options.singleOnly) {
+          const item = items.find(choice => choice.singleOnly);
+          assert.ok(item);
+          if (specialPicks++ === 0) return [item, items.find(choice => choice.value.kind === 'reference')];
+          return [item];
+        }
         if (settings.canPickMany) return options.composite ? items : [items[0]];
         return options.kind === 'table-part' ? items.find(item => item.value === 'table-part') : items[0];
       },
@@ -153,17 +177,25 @@ function harness(root, options = {}) {
             },
           } };
       },
+      async showWarningMessage(value) { messages.push(value); },
       async showInformationMessage(value) { assert.equal(working, false); messages.push(value); },
       async showErrorMessage(value) { messages.push(value); calls.push('error'); } } };
   const project = { info: { sourcePath: { value: root, encoding: 'utf-8' } } };
-  const entry = { project, node: { id: { kind: 'object', objectId: owner }, label: { kind: 'name', text: 'Товары' } } };
+  const entry = { project, node: { id: { kind: 'object', objectId: itemOwner }, label: { kind: 'name', text: 'Товары' } } };
   const tree = { async request(_project, method, params) {
     assert.equal(working, true);
     calls.push(method);
     if (method === 'metadata/creationSchema') {
       const value = schema();
+      if (options.register) {
+        value.owner=itemOwner; value.kinds=['dimension']; value.kindOptions=['dimension'].map(option);
+        value.capabilities.sameFamilyReferenceCombinations=[{kind:'Catalog',minMembers:2,maxMembers:4,caption:caption('Справочник')}];
+        value.references=[...value.references,{object:'catalog:A',kind:'Catalog',name:'A',caption:caption('Справочник A')},{object:'catalog:B',kind:'Catalog',name:'B',caption:caption('Справочник B')},{object:'document:C',kind:'Document',name:'C',caption:caption('Документ C')}];
+      }
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
+      if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
       if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({ default: type, caption: caption(type.kind), key: {} }));
+      if (options.singleOnly) value.capabilities.primitiveTypes.push({ key: { name: 'UUID' }, default: { kind: 'uuid' }, caption: caption('UUID'), singleOnly: true });
       return value;
     }
     if (method === 'metadata/previewCreate') { requests.push(params.request); return planFor(params.request); }
@@ -269,6 +301,13 @@ for (const locale of ['ru-RU', 'en-US']) test(`real Rust backend: preview, creat
   assert.equal((await readFile(source.descriptor, 'utf8')).match(/<Name>СозданЧерезExplorer<\/Name>/g).length, 1);
 });
 
+test('reference descriptions do not repeat names already in captions', async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { composite: true, referenceDescriptions: true });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), 'opaque-new-object');
+});
+
 test('matching reference captions preserve both opaque identities', async t => {
   const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
   const value = harness(root, { composite: true, duplicateCaptions: true });
@@ -294,4 +333,95 @@ test('resource creation retains its explicit capability requirement', () => {
   const location = { kind: 'collection', owner: 'information-register:Balances', metadataKind: 'resource' };
   assert.equal(typedCreationKind({metadataCreation:true}, location), undefined);
   assert.equal(typedCreationKind({metadataCreation:true, definedResourceCreation:true}, location), 'resource');
+});
+
+test('named dimension routing requires the opt-in capability and an information-register collection', () => {
+  const location = {kind:'collection',metadataKind:'dimension',owner:'information-register:Codes'};
+  assert.equal(typedCreationKind({metadataCreation:true}, location), undefined);
+  assert.equal(typedCreationKind({metadataCreation:true,definedDimensionCreation:true}, location), 'dimension');
+  assert.equal(typedCreationKind({metadataCreation:true,definedDimensionCreation:true}, {...location,owner:'accumulation-register:Codes'}), undefined);
+  assert.equal(typedCreationKind({metadataCreation:false,definedDimensionCreation:true}, location), undefined);
+});
+
+test('register attribute typed route requires negotiated capability and exact owner', () => {
+  const location = { kind: 'collection', metadataKind: 'attribute', owner: 'information-register:Prices' };
+  assert.equal(typedCreationKind({ metadataCreation: true }, location), undefined);
+  assert.equal(typedCreationKind({ metadataCreation: true, definedRegisterAttributeCreation: true }, location), 'attribute');
+  assert.equal(typedCreationKind({ metadataCreation: true, definedRegisterAttributeCreation: true }, { ...location, owner: 'information-register:Prices/attribute:Other' }), undefined);
+});
+
+test('register resource routes directly when the backend offers primitive types, even without named types', () => {
+  const sample = schema();
+  const resource = { ...sample, owner: 'information-register:Codes', kinds: ['resource'], references: [] };
+  assert.equal(creationRoute(resource, 'resource'), 'typed');
+  const onlyNamed = { ...resource, capabilities: { ...resource.capabilities, primitiveTypes: [] } };
+  assert.equal(creationRoute(onlyNamed, 'resource'), 'regular');
+  const named = { ...onlyNamed, references: [{ kind: 'DefinedType' }] };
+  assert.equal(creationRoute(named, 'resource'), 'choose');
+  assert.equal(creationRoute({ ...resource, references: named.references }, 'resource'), 'typed');
+  assert.equal(creationRoute({ ...resource, writable: false }, 'resource'), 'regular');
+  assert.equal(creationRoute(resource, 'dimension'), 'regular');
+});
+
+test('dimension with only verified direct references enters the same single-type wizard', () => {
+  const sample = schema();
+  const dimension = { ...sample, owner: 'information-register:Codes', kinds: ['dimension'],
+    capabilities: { ...sample.capabilities, primitiveTypes: [] }, references: [{kind:'Catalog'}] };
+  assert.equal(creationRoute(dimension, 'dimension'), 'typed');
+  assert.equal(creationRoute({ ...dimension, references: [{kind:'DefinedType'}] }, 'dimension'), 'choose');
+  assert.equal(creationRoute({ ...dimension, references: [{kind:'Catalog'}, {kind:'DefinedType'}] }, 'dimension'), 'typed');
+});
+
+test('dimension with backend scalar types uses the same direct typed route', () => {
+  const sample = schema();
+  const dimension = { ...sample, owner: 'information-register:Codes', kinds: ['dimension'],
+    capabilities: { ...sample.capabilities, primitiveTypes: [{default:{kind:'boolean'}}] }, references: [] };
+  assert.equal(creationRoute(dimension, 'dimension'), 'typed');
+});
+
+test('server-advertised composite group filters references, retries invalid count and previews exact types', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,compositeGroup:true}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object');
+  assert.deepEqual(value.requests[0].types,[{kind:'reference',object:'opaque-reference'},{kind:'reference',object:'catalog:A'}]);
+  assert.equal(value.calls.filter(call=>call==='metadata/create').length,1);
+  assert.ok(value.messages.some(text=>/2.*4/.test(text)));
+});
+test('Escape from composite member selection never previews or writes', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,compositeGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),undefined);
+  assert.equal(value.requests.length,0);
+  assert.equal(value.calls.includes('metadata/create'),false);
+});
+test('composite reference capability is optional and rejects invalid shapes', () => {
+  const value=schema();
+  assert.equal(creationSchema(value,owner).capabilities.sameFamilyReferenceCombinations,undefined);
+  const valid={kind:'Catalog',minMembers:2,maxMembers:4,caption:caption('Catalog')};
+  value.capabilities.sameFamilyReferenceCombinations=[valid];
+  assert.equal(creationSchema(value,owner).capabilities.sameFamilyReferenceCombinations[0].maxMembers,4);
+  for(const invalid of [[{...valid,minMembers:1}],[{...valid,maxMembers:65}],[valid,valid]]) {
+    value.capabilities.sameFamilyReferenceCombinations=invalid;
+    assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
+  }
+});
+
+test('native core scalar types are accepted in advertised choices and preview plans', () => {
+  for (const [kind, name] of [['uuid', 'UUID'], ['valueStorage', 'ValueStorage']]) {
+    const value = schema();
+    value.capabilities.primitiveTypes.push({ key: { namespace: 'http://v8.1c.ru/8.1/data/core', name }, default: { kind }, caption: caption(name) });
+    assert.equal(creationSchema(value, owner).capabilities.primitiveTypes.at(-1).default.kind, kind);
+    const plan = planFor({ ...request, types: [{ kind }] });
+    assert.equal(creationPlan(plan).prepared.request.types[0].kind, kind);
+  }
+});
+
+
+test('wizard retries single-only combination without previewing or adding qualifiers', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{singleOnly:true}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object');
+  assert.deepEqual(value.requests[0].types,[{kind:'uuid'}]);
+  assert.equal(value.requests.length,1);
+  assert.ok(value.messages.some(text=>text.includes('нельзя сочетать')));
 });

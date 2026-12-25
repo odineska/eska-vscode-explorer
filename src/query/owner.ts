@@ -19,12 +19,12 @@ export function isXmlQueryOwner(entry: TreeEntry): boolean {
 }
 
 /** Locate the native view from backend source roles; ESKA owns descriptor, disk and permission checks. */
-export async function xmlQueryOwner(tree: MetadataTree, entry: TreeEntry): Promise<QueryOwnerView | undefined> {
+export async function xmlQueryOwner(tree: MetadataTree, entry: TreeEntry, knownSources?: unknown[]): Promise<QueryOwnerView | undefined> {
   if (!isXmlQueryOwner(entry)) return undefined;
-  const result = await tree.request(entry.project, "metadata/source", { node: entry.node.id });
-  if (!Array.isArray(result.sources)) throw new ExplorerError("protocolInvalid");
+  const sources = knownSources ?? (await tree.request(entry.project, "metadata/source", { node: entry.node.id })).sources;
+  if (!Array.isArray(sources)) throw new ExplorerError("protocolInvalid");
   const payloadName = isForm(entry) ? "Form.xml" : "Template.xml";
-  const payloads = result.sources.filter(value => isRecord(value) && isRecord(value.role) && value.role.kind === "payload"
+  const payloads = sources.filter(value => isRecord(value) && isRecord(value.role) && value.role.kind === "payload"
     && isWirePath(value.path) && nativePath(value.path).replaceAll("\\", "/").split("/").at(-1) === payloadName);
   if (payloads.length === 0) return undefined;
   if (payloads.length !== 1) throw new ExplorerError("protocolInvalid");

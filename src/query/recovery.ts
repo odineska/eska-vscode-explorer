@@ -44,10 +44,18 @@ export function parseDraftRecord(value: unknown): QueryDraftRecord {
   return value as unknown as QueryDraftRecord;
 }
 
+// Keep exact strings separately from the mutable latest value and any queued input.
+// Rust may reserialize metadata in a different key order on commit.
+interface ConfirmedParts {
+  texts: Record<RecoveryPart, string>;
+  parts: RecoveryHeader["parts"];
+}
+
 interface Entry {
   value: QueryDraftRecord;
   revision: string | null;
   header?: RecoveryHeader;
+  confirmed?: ConfirmedParts;
   pending?: QueryDraftRecord;
   closing: boolean;
   conflict: boolean;
@@ -114,14 +122,15 @@ export class QueryRecovery {
         retained += Buffer.byteLength(other.value.ownerText) + Buffer.byteLength(other.value.base) + Buffer.byteLength(other.value.draft);
       }
       if (retained > this.endpoint.capabilities.maxRetainedBytes) throw new ExplorerError("resourceLimit");
-      const record = await this.readRecord(header, entry?.value);
+      const { record, confirmed } = await this.readRecord(header, entry?.value);
       if (entry) {
         const pending = entry.pending;
         entry.value = pending ? { ...record, draft: pending.draft } : record;
         if (pending) entry.pending = entry.value;
         entry.revision = header.revision;
         entry.header = header;
-      } else this.values.set(id, { value: record, revision: header.revision, header, closing: false, conflict: false });
+        entry.confirmed = confirmed;
+      } else this.values.set(id, { value: record, revision: header.revision, header, confirmed, closing: false, conflict: false });
       return result;
     });
   }
@@ -231,9 +240,9 @@ export class QueryRecovery {
       if (this.values.has(header.id)) invalid();
       bytes += header.parts.ownerText.bytes + header.parts.base.bytes + header.parts.draft.bytes;
       if (bytes > this.endpoint.capabilities.maxRetainedBytes) invalid();
-      const record = await this.readRecord(header);
+      const { record, confirmed } = await this.readRecord(header);
       const expected = previous.get(header.id);
-      this.values.set(record.id, { value: record, revision: expected ?? header.revision, header,
+      this.values.set(record.id, { value: record, revision: expected ?? header.revision, header, confirmed,
         closing: false, conflict: expected !== undefined && expected !== header.revision });
     }
     for (const id of result.damaged) this.damaged(id);
@@ -241,16 +250,19 @@ export class QueryRecovery {
   }
 
   /** Reuse unchanged components only by the backend's exact byte count/hash, including the full metadata envelope. */
-  private async readRecord(header: RecoveryHeader, previous?: QueryDraftRecord): Promise<QueryDraftRecord> {
+  private async readRecord(header: RecoveryHeader, previous?: QueryDraftRecord) {
     const part = async (name: RecoveryPart): Promise<string> => {
       const old = previous && (name === "metadata" ? JSON.stringify(this.metadata(previous)) : previous[name]);
       const description = header.parts[name];
       return old !== undefined && Buffer.byteLength(old) === description.bytes && querySnapshot(old) === description.snapshot
         ? old : this.read(header, name);
     };
-    const metadata = JSON.parse(await part("metadata")) as unknown;
+    const serialized = await part("metadata");
+    const metadata = JSON.parse(serialized) as unknown;
     if (!isRecord(metadata) || !isDeepStrictEqual(metadata, header.metadata)) invalid();
-    return parseDraftRecord({ ...metadata, ownerText: await part("ownerText"), base: await part("base"), draft: await part("draft") });
+    const texts = { ownerText: await part("ownerText"), base: await part("base"), draft: await part("draft") };
+    const record = parseDraftRecord({ ...metadata, ...texts });
+    return { record, confirmed: { texts: { ...texts, metadata: serialized }, parts: header.parts } };
   }
 
   /** Binding serialization is transport validation, independent from source syntax or ownership decisions. */
@@ -286,9 +298,10 @@ export class QueryRecovery {
       while (entry.pending && !entry.closing) {
         const record = entry.pending;
         delete entry.pending;
-        const header = await this.upload(record, entry.revision);
+        const { header, confirmed } = await this.upload(record, entry.revision, entry.confirmed);
         entry.revision = header.revision;
         entry.header = header;
+        entry.confirmed = confirmed;
       }
     } catch (error) {
       delete entry.pending;
@@ -298,25 +311,32 @@ export class QueryRecovery {
   }
 
   /** ESKA can reuse unchanged owner/base components; only changed acknowledged bytes cross the pipe. */
-  private async upload(record: QueryDraftRecord, expectedRevision: string | null): Promise<RecoveryHeader> {
+  private async upload(record: QueryDraftRecord, expectedRevision: string | null, previous?: ConfirmedParts) {
     const { ownerText, base, draft, ...metadata } = record;
     const texts = { metadata: JSON.stringify(metadata), ownerText, base, draft };
-    const parts = Object.fromEntries(RECOVERY_PARTS.map(part => {
+    const parts = {} as RecoveryHeader["parts"];
+    for (const part of RECOVERY_PARTS) {
       const text = texts[part];
+      if (previous && previous.texts[part] === text) {
+        parts[part] = previous.parts[part];
+        continue;
+      }
       const bytes = Buffer.byteLength(text);
+      // In Unicode mode a surrogate pair is a single code point outside this range.
       if (bytes > (part === "metadata" ? this.endpoint.capabilities.maxMetadataBytes : this.endpoint.capabilities.maxTextBytes)
-        || Buffer.from(text).toString("utf8") !== text) throw new ExplorerError("resourceLimit");
-      return [part, { bytes, snapshot: querySnapshot(text) }];
-    }));
+        || /[\uD800-\uDFFF]/u.test(text)) throw new ExplorerError("resourceLimit");
+      parts[part] = { bytes, snapshot: querySnapshot(text) };
+    }
     let updateId: string | undefined;
     try {
       const begun = await this.request("query/recoveryBegin", { id: record.id, expectedRevision, parts });
       if (typeof begun.updateId === "string" && begun.updateId) updateId = begun.updateId;
       if (!updateId || !isRecord(begun.received)) invalid();
       for (const part of RECOVERY_PARTS) {
-        const bytes = Buffer.from(texts[part]);
         const received = begun.received[part];
-        if (!unsigned(received) || (received !== 0 && received !== bytes.length)) invalid();
+        if (!unsigned(received) || (received !== 0 && received !== parts[part].bytes)) invalid();
+        if (received === parts[part].bytes) continue;
+        const bytes = Buffer.from(texts[part]);
         for (let offset = received; offset < bytes.length;) {
           let end = Math.min(offset + this.endpoint.capabilities.maxChunkBytes, bytes.length);
           while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
@@ -328,9 +348,9 @@ export class QueryRecovery {
       }
       const result = recoveryHeader(await this.request("query/recoveryCommit", { updateId }), this.endpoint.capabilities);
       if (result.id !== record.id || !isDeepStrictEqual(result.metadata, metadata)
-        || !["ownerText", "base", "draft"].every(part => isDeepStrictEqual(result.parts[part as RecoveryPart], parts[part]))) invalid();
+        || !RECOVERY_PARTS.every(part => part === "metadata" || isDeepStrictEqual(result.parts[part], parts[part]))) invalid();
       updateId = undefined;
-      return result;
+      return { header: result, confirmed: { texts, parts } };
     } finally {
       if (updateId) {
         const result = await this.request("query/recoveryCancel", { updateId });

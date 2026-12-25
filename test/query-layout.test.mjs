@@ -1,6 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { layoutPreferences, moveDivider } from '../resources/query/layout.mjs';
+import { createDesignerController } from '../resources/query/controller.mjs';
+
+test('incremental constructor messages retain input state and resync on missing revisions', () => {
+  const before = globalThis.window, sent = [], views = [];
+  let receive;
+  globalThis.window = { addEventListener(type, listener) { if (type === 'message') receive = listener; }, removeEventListener() {} };
+  try {
+    const controller = createDesignerController({ getState() {}, postMessage: message => sent.push(message) },
+      { setAttribute() {} }, view => views.push(view));
+    controller.start();
+    assert.deepEqual(sent[0], { type: 'ready', incremental: true });
+    const model = { revision: '1', statements: [] }, metadata = { fields: [] };
+    receive({ data: { type: 'model', model, metadata, metadataRevision: 1, features: {}, labels: {}, busy: false } });
+    const bodyKey = views.at(-1).bodyKey;
+    controller.post({ type: 'select', statement: 0 });
+    assert.ok(views.at(-1).state.busy);
+    const locked = views.at(-1);
+    receive({ data: { type: 'busy' } });
+    assert.equal(views.at(-1), locked);
+    const update = { type: 'modelUpdate', revision: '1', metadataRevision: 1, busy: false };
+    receive({ data: update });
+    assert.equal(views.at(-1).bodyKey, bodyKey);
+    assert.equal(views.at(-1).state.model, model);
+    assert.equal(views.at(-1).state.metadata, metadata);
+    assert.equal(views.at(-1).state.busy, false);
+    receive({ data: { ...update, metadataRevision: 2 } });
+    assert.deepEqual(sent.at(-1), sent[0]);
+    controller.dispose();
+  } finally {
+    if (before === undefined) delete globalThis.window;
+    else globalThis.window = before;
+  }
+});
 
 /** Corrupt or stale webview storage must not hide panes or retain a canonical source document. */
 test('layout storage rejects invalid dimensions and retains presentation fields only', () => {

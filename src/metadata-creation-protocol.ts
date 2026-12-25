@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { ExplorerError, isRecord, isWirePath, MAX_RESPONSE, type WirePath } from "./protocol.js";
 
-export type CreationKind = "attribute" | "table-part" | "resource";
+export type CreationKind = "attribute" | "table-part" | "resource" | "dimension";
 export type Caption = Record<"ru-RU" | "en-US", string>;
 export interface CreationOption<T> { value: T; caption: Caption }
 export type CreateType = { kind: "string"; length: number; fixed: boolean }
   | { kind: "number"; digits: number; fractionDigits: number; nonNegative: boolean }
-  | { kind: "boolean" } | { kind: "date"; fractions: "date" | "time" | "dateTime" }
+  | { kind: "boolean" } | { kind: "uuid" } | { kind: "valueStorage" } | { kind: "date"; fractions: "date" | "time" | "dateTime" }
   | { kind: "reference"; object: string };
 export interface CreateRequest {
   owner: string; snapshot: string; kind: CreationKind; name: string;
@@ -18,12 +18,16 @@ export interface PreparedCreate {
   expectedOutputSnapshot: string;
   definedTypeSnapshot?: string;
 }
+export interface SameFamilyReferenceCombination {
+  kind: string; minMembers: number; maxMembers: number; caption: Caption;
+}
 export interface CreationSchema {
   owner: string; snapshot: string; writable: boolean; kinds: CreationKind[];
   kindOptions: CreationOption<CreationKind>[];
   capabilities: {
     limits: { nameUtf16Max: number; stringLengthMin: number; stringLengthMax: number; stringFixedLengthMin: number; stringFixedLengthMax: number; numberDigitsMin: number; numberDigitsMax: number };
-    primitiveTypes: { key: unknown; default: CreateType; caption: Caption }[];
+    primitiveTypes: { key: unknown; default: CreateType; caption: Caption; singleOnly?: boolean }[];
+    sameFamilyReferenceCombinations?: SameFamilyReferenceCombination[];
     fieldCaptions: Record<string, Caption>;
     dateFractions: CreationOption<"date" | "time" | "dateTime">[];
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
@@ -41,7 +45,7 @@ function invalid(): never { throw new ExplorerError("protocolInvalid"); }
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-const kind = (value: unknown): value is CreationKind => value === "attribute" || value === "table-part" || value === "resource";
+const kind = (value: unknown): value is CreationKind => value === "attribute" || value === "table-part" || value === "resource" || value === "dimension";
 const caption = (value: unknown): value is Caption => isRecord(value) && text(value["ru-RU"]) && text(value["en-US"]);
 const dateFractions = (value: unknown): boolean => ["date", "time", "dateTime"].includes(String(value));
 const boolean = (value: unknown): boolean => typeof value === "boolean";
@@ -62,7 +66,7 @@ export function createType(value: unknown): value is CreateType {
   switch (value.kind) {
     case "string": return integer(value.length) && boolean(value.fixed);
     case "number": return integer(value.digits) && integer(value.fractionDigits) && boolean(value.nonNegative);
-    case "boolean": return true;
+    case "boolean": case "uuid": case "valueStorage": return true;
     case "date": return dateFractions(value.fractions);
     case "reference": return text(value.object);
     default: return false;
@@ -83,13 +87,19 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
     .every(count => integer(count) && count > 0)
     || ![caps.limits.stringLengthMin, caps.limits.stringFixedLengthMin, caps.limits.numberDigitsMin].every(integer)
     || !Array.isArray(caps.primitiveTypes) || caps.primitiveTypes.length > 64
-    || !caps.primitiveTypes.every(choice => isRecord(choice) && createType(choice.default) && caption(choice.caption))
+    || !caps.primitiveTypes.every(choice => isRecord(choice) && createType(choice.default) && caption(choice.caption) && (choice.singleOnly === undefined || boolean(choice.singleOnly)))
     || !isRecord(caps.fieldCaptions) || !["name", "synonym", "comment", "type", "length", "fixed", "digits", "fractionDigits", "nonNegative", "fractions"]
       .every(field => caption(caps.fieldCaptions && (caps.fieldCaptions as Record<string, unknown>)[field]))
     || !options(caps.dateFractions, dateFractions) || !options(caps.allowedLength, boolean) || !options(caps.allowedSign, boolean)
     || !Array.isArray(value.references) || !value.references.every(reference => isRecord(reference) && text(reference.object)
       && text(reference.kind) && text(reference.name) && caption(reference.caption))
     || !Array.isArray(value.languages) || !value.languages.every(language => isRecord(language) && text(language.object) && text(language.code) && text(language.name))) invalid();
+  const groups = caps.sameFamilyReferenceCombinations;
+  if (groups !== undefined && (!Array.isArray(groups) || groups.length > 64
+    || !groups.every(group => isRecord(group) && text(group.kind) && integer(group.minMembers)
+      && integer(group.maxMembers) && group.minMembers >= 2 && group.maxMembers >= group.minMembers
+      && group.maxMembers <= 64 && caption(group.caption))
+    || new Set(groups.map(group => group.kind)).size !== groups.length)) invalid();
   return value as unknown as CreationSchema;
 }
 

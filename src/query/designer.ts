@@ -9,6 +9,8 @@ import { QUERY_SCHEME, type QueryTabs } from "./tabs.js";
 interface View {
   panel: vscode.WebviewPanel; binding: NativeQueryConstructor; busy: boolean; ending: boolean; failedApply: boolean;
   metadataRevision?: number; metadataValues?: unknown[];
+  incremental?: boolean;
+  sent?: { model: Readonly<ConstructorModel>; metadataRevision: number; delivered: boolean };
   statement: number; catalog?: CatalogPage; search?: string; browsed: Map<string, CatalogPage>;
   catalogKey?: string; fieldsKey?: string; fields?: (ConstructorSource & { fields: CatalogField[]; signature?: CatalogParameter[]; found: boolean; loaded: boolean })[]; metadataFailed?: boolean;
   locationSerial:number; location?:TextLocation & {serial:number;revision:string;navigate:boolean};
@@ -61,6 +63,12 @@ export class QueryDesigner implements vscode.Disposable {
   /** Messages can select only the binding already captured by this panel, never a source/session path. */
   private async receive(view: View, value: unknown): Promise<void> {
     if (this.disposed || view.ending || !isRecord(value)) return;
+    if (value.type === "ready") {
+      // A reloaded webview has no previous snapshot, even during an outstanding action.
+      view.incremental = value.incremental === true;
+      delete view.sent;
+      if (!view.busy && (view.preview || view.diff || !view.binding.current || view.failedApply)) return this.publish(view);
+    }
     if (view.busy) return;
     if (value.type === "cancel") {
       view.ending = true; try { await view.binding.cancel(); } finally { view.panel.dispose(); } return;
@@ -70,8 +78,12 @@ export class QueryDesigner implements vscode.Disposable {
     const revision=view.binding.core.model.revision;
     if(['action','preview','apply','locate','textDiff','comments'].includes(String(value.type))&&value.revision!==revision)throw new ExplorerError('obsolete');
     if((view.preview||view.diff)&&!['applyPreview','cancelPreview','cancelDiff','cancel'].includes(String(value.type)))return;
-    view.busy = true; await this.publish(view);
+    view.busy = true;
     try {
+      if (value.type !== "ready") {
+        if (view.incremental && view.sent?.delivered) await view.panel.webview.postMessage({ type: "busy" });
+        else await this.publish(view);
+      }
       if(value.type==='locate'&&isRecord(value.target)){
         const location=await view.binding.core.locate(value.target as unknown as TextTarget);view.location={...location,revision,serial:++view.locationSerial,navigate:value.navigate!==false};
         if(view.location.navigate){view.statement=location.statement;await this.refreshFields(view);}
@@ -89,7 +101,7 @@ export class QueryDesigner implements vscode.Disposable {
         await view.binding.core.action(preview.action,preview.baseRevision);delete view.preview;this.followStructuralFocus(view,preview.action);await this.refreshFields(view);
       }else if (value.type === "ready") {
         if (view.binding.core.limits.visual) {
-          try { view.catalog = await view.binding.core.catalog(this.virtualCatalog(view)); await this.refreshFields(view); }
+          try { await this.refreshFields(view, true); }
           catch { view.metadataFailed = true; }
         }
       } else if (value.type === "select" && Number.isSafeInteger(value.statement) && typeof value.statement === "number"
@@ -137,13 +149,14 @@ export class QueryDesigner implements vscode.Disposable {
   }
 
   /** Bound field expressions come from ESKA; this view retains only the selected page's presentation data. */
-  private async refreshFields(view: View): Promise<void> {
+  private async refreshFields(view: View, initial = false): Promise<void> {
     if (!view.binding.core.limits.visual) return;
     view.statement = Math.min(view.statement, Math.max(0, view.binding.core.model.statements.length - 1));
     const model = view.binding.core.model, statement = model.statements[view.statement];
-    if (view.binding.core.limits.packages && view.catalogKey !== `${view.statement}:${model.revision}`) {
+    if (initial || view.binding.core.limits.packages && view.catalogKey !== `${view.statement}:${model.revision}`) {
       view.catalog = await view.binding.core.catalog({ ...this.virtualCatalog(view), ...(view.search ? { search: view.search } : {}) });
       view.catalogKey = `${view.statement}:${model.revision}`; view.browsed.clear();
+      delete view.metadataFailed;
     }
     const sources = statement?.sources ?? [], key = JSON.stringify([view.statement, sources, view.binding.core.limits.packages || sources.some(source => source.derived) ? model.revision : ""]);
     if (view.binding.core.limits.totals && statement?.scope !== undefined) {
@@ -185,7 +198,7 @@ export class QueryDesigner implements vscode.Disposable {
     return choice === keep ? "keep" : choice === discard ? "discard" : undefined;
   }
 
-  /** Availability explanations are presentation; all eligibility comes from the core DTO. */
+  /** Reuse only snapshots delivered to this panel. A missed or overlapping send forces a full model. */
   private async publish(view: View): Promise<void> {
     if(view.location&&view.location.revision!==view.binding.core.model.revision)delete view.location;
     if(view.comments&&view.commentsRevision!==view.binding.core.model.revision)delete view.comments;
@@ -196,6 +209,29 @@ export class QueryDesigner implements vscode.Disposable {
     if (!view.metadataValues || metadataValues.length !== view.metadataValues.length || metadataValues.some((value, index) => value !== view.metadataValues![index])) {
       view.metadataRevision = (view.metadataRevision ?? 0) + 1; view.metadataValues = metadataValues;
     }
+    const previous = view.incremental && view.sent?.delivered ? view.sent : undefined;
+    const model = view.binding.core.model, metadataRevision = view.metadataRevision ?? 0;
+    const sent: NonNullable<View["sent"]> = { model, metadataRevision, delivered: false };
+    view.sent = sent;
+    const delivered = await view.panel.webview.postMessage({
+      type: previous ? "modelUpdate" : "model", revision: model.revision, metadataRevision,
+      ...(!previous ? this.staticPresentation(view) : {}),
+      ...(previous?.model !== model ? { model } : {}),
+      ...(previous?.metadataRevision !== metadataRevision ? { metadata: {
+        catalog: view.catalog, details: [...view.browsed], fields: view.fields ?? [],
+        resultFields: view.resultFields ?? [], failed: view.metadataFailed === true,
+      } } : {}),
+      location: view.location ?? null,
+      comments: view.comments ? { ...view.comments, offset: view.commentsOffset, selection: view.commentSelection } : null,
+      diff: view.diff ?? null, preview: view.preview ? { text: view.preview.model.text, baseRevision: view.preview.baseRevision } : null,
+      statement: view.statement, busy: view.busy, paused: !view.binding.current || view.failedApply,
+      pausedText: this.text(view.failedApply ? "constructorReceiptFailed" : "constructorChanged"),
+    });
+    sent.delivered = delivered;
+  }
+
+  /** Availability explanations are presentation; all eligibility comes from the core DTO. */
+  private staticPresentation(view: View) {
     const labels: Record<string, string> = {};
     for (const [name, key] of Object.entries({ apply: "constructorApply", cancel: "constructorCancel", add: "constructorAdd", edit: "constructorEdit",
       remove: "constructorRemove", up: "constructorUp", down: "constructorDown", text: "constructorText", expression: "constructorExpression", submit: "constructorSubmit",
@@ -215,10 +251,8 @@ export class QueryDesigner implements vscode.Disposable {
     const reasons = Object.fromEntries(["unsupported_statement", "unsupported_construct", "invalid_syntax", "model_limit", "read_only", "required_item", "source_required",
       "join_order_dependency", "single_item", "expression_too_large", "unsupported"].map(reason => [reason, this.reason(reason)]));
     reasons.union_field_count = this.text("constructorUnionMismatch");
-    await view.panel.webview.postMessage({ metadataRevision:view.metadataRevision, location:view.location??null, comments:view.comments?{...view.comments,offset:view.commentsOffset,selection:view.commentSelection}:null,diff:view.diff??null, preview:view.preview?{text:view.preview.model.text,baseRevision:view.preview.baseRevision}:null, type: "model", model: view.binding.core.model, labels, reasons, maxExpression: view.binding.core.limits.maxExpression,
-      visual: view.binding.core.limits.visual === true, features: view.binding.core.limits, statement: view.statement,
-      metadata: { catalog: view.catalog, details: [...view.browsed], fields: view.fields ?? [], resultFields: view.resultFields ?? [], failed: view.metadataFailed === true },
-      busy: view.busy, paused: !view.binding.current || view.failedApply, pausedText: this.text(view.failedApply ? "constructorReceiptFailed" : "constructorChanged") });
+    const features = view.binding.core.limits;
+    return { labels, reasons, maxExpression: features.maxExpression, visual: features.visual === true, features };
   }
 
   /** Technical reasons stay in diagnostics; query text is never put into an executable error payload. */

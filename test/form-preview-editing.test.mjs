@@ -10,6 +10,12 @@ import { formPaletteInsertion } from '../webview/forms/form-drag.mjs';
 
 const require = createRequire(import.meta.url);
 
+test('typing without an open form never resolves a filesystem path', async () => {
+  const { service } = await fixture();
+  service.views = new Map();
+  await service.documentChanged({ uri: { scheme: 'file', get fsPath() { assert.fail('unneeded realpath'); } } });
+});
+
 test('palette insertion uses the actual sibling anchor and respects the form layout and source', () => {
   const element = (id, kind, children = [], source = 'form') => ({
     key: String(id), kind, children, identity: { source, key: id === 'root' ? { kind: 'root' } : { kind: 'xml', value: String(id) } },

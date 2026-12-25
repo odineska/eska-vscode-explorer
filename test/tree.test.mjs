@@ -5,11 +5,67 @@ import { mkdir, mkdtemp, writeFile, rm, readFile, symlink } from "node:fs/promis
 import { resolve, join, isAbsolute } from "node:path";
 import { Connection } from "../out/connection.js";
 import { MetadataTree, nodeKey, parseNode } from "../out/tree.js";
+import { FormSources } from "../out/forms.js";
 import { ExplorerError } from "../out/protocol.js";
 import { nativePath, editorRange, existingSource, resolveSource, resolveTreeSource, isCommonModule } from "../out/source.js";
 import { createTreeProject, descriptor, inline, addCommonModules } from "./fixture.mjs";
 
 const executable = process.env.ESKA_TEST_BINARY;
+
+test("root readers share only live requests and release failed or cancelled reads", async () => {
+  const info = { projectId: "p", rootPath: { value: "/project", encoding: "utf-8" }, scope: { kind: "standalone" },
+    root: { kind: "object", objectId: "root" }, generation: "0", eventSequence: "0" };
+  const result = { sessionId: "s", projectId: "p", generation: "0", eventSequence: "0",
+    node: { id: info.root, parent: null, label: { kind: "name", text: "Root" }, state: "unloaded", expandedByDefault: false, rootSection: false } };
+  const calls = [];
+  const tree = new MetadataTree({ onNotification: () => ({ dispose() {} }),
+    request: (_, method) => new Promise((resolve, reject) => calls.push({ method, resolve, reject })),
+  }, { sessionId: "s", projects: [info] }, () => {}, () => {});
+  const [project] = tree.projects, tick = () => new Promise(resolve => setImmediate(resolve));
+  const first = tree.root(project);
+  assert.equal(tree.root(project), first);
+  await tick();
+  assert.deepEqual(calls.map(call => call.method), ["metadata/root"]);
+  calls[0].reject(Error("failed"));
+  await assert.rejects(first, /failed/);
+  const abandoned = tree.root(project);
+  await tick();
+  tree.cancelProject(project);
+  const current = tree.root(project);
+  calls[1].resolve(result);
+  await assert.rejects(abandoned, { code: "obsolete" });
+  assert.equal(project.root, undefined);
+  assert.equal(tree.root(project), current, "cleanup cannot remove a replacement read");
+  calls[2].resolve(result);
+  assert.equal(await current, await tree.root(project));
+  assert.equal(calls.length, 3);
+  project.rootDirty = true;
+  const late = tree.root(project);
+  await tick();
+  tree.dispose();
+  calls[3].resolve(result);
+  await assert.rejects(late, { code: "obsolete" });
+});
+
+test("form discovery reuses source roles only within the same branch and metadata snapshot", async () => {
+  const forms = new FormSources(), info = { generation: "0", eventSequence: "0" };
+  const owner = { key: "form", project: { info }, node: { id: {} }, children: [] };
+  const sources = [{ role: { kind: "payload" }, path: { value: "Ext/Form.xml", encoding: "utf-8" } }];
+  let requests = 0;
+  const tree = { children: async () => owner.children, async request() { requests++; return { ...info, sources }; } };
+  const [a, b] = await Promise.all([forms.children(tree, owner), forms.children(tree, owner)]);
+  assert.equal(requests, 1);
+  assert.equal(a, b);
+  assert.equal(a.rows[0].target, "form");
+  assert.equal(a.sources(), sources);
+  info.eventSequence = "1";
+  assert.equal(a.sources(), undefined);
+  owner.children = [];
+  const next = await forms.children(tree, owner);
+  assert.equal(next.sources(), sources);
+  owner.key = "renamed";
+  assert.equal(next.sources(), undefined);
+});
 
 test("metadata requests drain queued file events before capturing generation without refresh recursion", async () => {
   const calls = [], project = { info: { projectId: "project", generation: "0", eventSequence: "0" } };

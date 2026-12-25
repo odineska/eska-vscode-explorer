@@ -10,9 +10,11 @@ exports.run = async () => {
   const mode = process.env.ESKA_CREATE_MODE ?? 'apply';
   const fieldName = process.env.ESKA_NAMED_FILL_MODE ? (process.env.ESKA_NAMED_FIELD ?? "НовыйКлиент") : "НовыйОбщийТекст";
   const isCatalog = process.env.ESKA_NAMED_TYPE_OWNER === 'catalog';
-  const isRegister = process.env.ESKA_NAMED_RESOURCE === '1';
+  const isDimension = process.env.ESKA_NAMED_DIMENSION === '1';
+  const isRegisterAttribute = process.env.ESKA_NAMED_REGISTER_ATTRIBUTE === '1';
+  const isRegister = isDimension || isRegisterAttribute || process.env.ESKA_NAMED_RESOURCE === '1';
   const kind = isRegister ? 'information-register' : isCatalog ? 'catalog' : 'document';
-  const name = isRegister ? 'F_DimensionProbe' : isCatalog ? 'Клиенты' : 'Заявка';
+  const name = isRegister ? (process.env.ESKA_NAMED_REGISTER ?? 'F_DimensionProbe') : isCatalog ? 'Клиенты' : 'Заявка';
   const file = path.join(source, isRegister ? 'InformationRegisters' : isCatalog ? 'Catalogs' : 'Documents', name + '.xml');
   const namedType = process.env.ESKA_NAMED_DEFINITION ?? 'ПроверочныйТип';
   const definition = path.join(source, 'DefinedTypes', namedType + '.xml');
@@ -21,14 +23,14 @@ exports.run = async () => {
   const explorer = await extension.activate();
   await vscode.commands.executeCommand('eska.explorer.connect');
   await until(() => explorer.connection.state.kind === 'ready' && !explorer.support.loading, 'ready metadata');
-  if (mode !== 'before') assert.equal(explorer.connection.state.definedStringCreation, true);
+  if (mode !== 'before') { assert.equal(explorer.connection.state.definedStringCreation, true); if (isDimension) assert.equal(explorer.connection.state.definedDimensionCreation, true); if (isRegisterAttribute) assert.equal(explorer.connection.state.definedRegisterAttributeCreation, true); }
   const config = (await explorer.getChildren()).find(entry => entry.node);
   const collection = (await explorer.getChildren(config)).find(entry => entry.node?.id.collection?.metadataKind === kind);
   const owner = (await explorer.getChildren(collection)).find(entry => entry.node?.id.objectId === kind + ':' + name);
   assert.ok(owner);
   const part = process.env.ESKA_NAMED_TYPE_TABLE;
   const children = await explorer.getChildren(owner);
-  const group = children.find(entry => entry.node?.id.collection?.metadataKind === (isRegister ? 'resource' : part ? 'tabular-section' : 'attribute'));
+  const group = children.find(entry => entry.node?.id.collection?.metadataKind === (isRegister ? (isDimension ? 'dimension' : isRegisterAttribute ? 'attribute' : 'resource') : part ? 'tabular-section' : 'attribute'));
   assert.ok(group);
   const attributes = part ? (await explorer.getChildren(group)).find(entry =>
     entry.node?.id.objectId === kind + ':' + name + '/tabular-section:' + part) : group;
@@ -36,7 +38,8 @@ exports.run = async () => {
   const client = await connectWorkbench(until);
   let review;
   let pending;
-  const shot = name => {
+  const shot = async name => {
+    if (isRegisterAttribute) await new Promise(resolve => setTimeout(resolve, 300));
     const folder = process.env.ESKA_SCREENSHOT_DIR;
     return folder && client.screenshot(path.join(folder, name + '.png'));
   };
@@ -48,9 +51,14 @@ exports.run = async () => {
     await explorer.view.reveal(attributes, { select: true, focus: true });
     pending = vscode.commands.executeCommand('eska.explorer.createObject', attributes);
     if (isRegister && mode !== 'before') {
-      await until(() => client.evaluate("!![...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row => /Ресурс с определяемым типом|Resource with a defined type/.test(row.innerText))"), 'resource mode');
-      if (mode === 'regular') await client.key('ArrowDown', 'ArrowDown', 40);
-      await client.key('Enter', 'Enter', 13);
+      const namedMode = () => client.evaluate("!![...document.querySelectorAll('.quick-input-widget .monaco-list-row')].find(row => /Ресурс с определяемым типом|Resource with a defined type|Измерение с определяемым типом|Dimension with a defined type|Реквизит с определяемым типом|Attribute with a defined type/.test(row.innerText))");
+      await until(async () => await namedMode() || /Имя|Name/.test(await title()), 'register creation mode or direct prompt');
+      if (await namedMode()) {
+        if (isDimension || isRegisterAttribute) await shot('mode');
+        if (mode === 'regular') await client.key('ArrowDown', 'ArrowDown', 40);
+        await client.key('Enter', 'Enter', 13);
+      } else assert.equal(isDimension || isRegisterAttribute || mode === 'regular', false);
+
     }
     await until(async () => /Имя|Name/.test(await title()), 'direct name prompt');
     if (mode === 'before' || mode === 'regular') {
@@ -93,6 +101,7 @@ exports.run = async () => {
         await until(async () => /Комментарий|Comment/.test(await title()), 'comment');
         await client.key('Enter', 'Enter', 13);
         review = await frame({ selector: '#source:not([hidden])', state: {} });
+        if (isDimension || isRegisterAttribute) await shot('review');
         assert.ok((await review.evaluate("document.getElementById('changes').textContent")).includes(namedType));
         assert.equal(await fs.readFile(file, 'utf8'), original);
         const action = mode === 'cancel' ? 'cancel' : 'accept';
@@ -105,11 +114,42 @@ exports.run = async () => {
     const after = await fs.readFile(file, 'utf8');
     if (mode === 'apply') {
       assert.ok(after.includes('<Name>'+fieldName+'</Name>'));
-      const element = after.substring(after.indexOf('<Name>'+fieldName+'</Name>')).split(isRegister ? '</Resource>' : '</Attribute>')[0];
+      const element = after.substring(after.indexOf('<Name>'+fieldName+'</Name>')).split(isRegister ? (isDimension ? '</Dimension>' : isRegisterAttribute ? '</Attribute>' : '</Resource>') : '</Attribute>')[0];
       assert.ok(element.includes('<v8:TypeSet>cfg:DefinedType.' + namedType + '</v8:TypeSet>'));
       assert.ok(!element.includes('StringQualifiers') && !element.includes('NumberQualifiers'));
       if (isRegister) assert.match(element, /<Indexing>DontIndex<\/Indexing>/);
     } else assert.equal(after, original);
+    if (mode === 'apply' && isRegister && process.env.ESKA_NAMED_INDEX_MODE) {
+      const fieldKind = isDimension ? 'dimension' : isRegisterAttribute ? 'attribute' : 'resource';
+      const id = kind+':'+name+'/'+fieldKind+':'+fieldName;
+      let item;
+      await until(async () => item = (await explorer.getChildren(attributes)).find(entry => entry.node?.id.objectId === id), 'created register field');
+      await vscode.commands.executeCommand('eska.explorer.properties', item);
+      const tab = [...explorer.propertiesTabs.tabs.values()].find(tab => tab.entry.node.id.objectId===id);
+      await until(()=>tab?.panel.active && tab.state.status==='ready','created register property card');
+      const ui = await frame(tab);
+      try {
+        await until(async()=>{
+          if(tab.state.editing.unlocked) return true;
+          await ui.evaluate('(()=>{const b=document.querySelector("#read-only"); if(b && !b.disabled && b.getAttribute("aria-pressed")!=="true") b.click();})()');
+          return false;
+        },'unlock register field');
+        const label = vscode.env.language.startsWith('ru') ? 'Индексировать' : 'Indexing';
+        const control = 'document.querySelector('+JSON.stringify('select[aria-label='+JSON.stringify(label)+']')+')';
+        await until(()=>ui.evaluate('!!'+control),'index property visible');
+        assert.equal(await ui.evaluate(control+'.value'),'DontIndex');
+        const target = process.env.ESKA_NAMED_INDEX_MODE;
+        const start=after.indexOf('<Name>'+fieldName+'</Name>');
+        const end=after.indexOf('</'+(isDimension?'Dimension':isRegisterAttribute?'Attribute':'Resource')+'>',start);
+        const changed=after.slice(0,start)+after.slice(start,end).replace('<Indexing>DontIndex</Indexing>','<Indexing>'+target+'</Indexing>')+after.slice(end);
+        assert.notEqual(changed,after);
+        for (const [value,want] of [[target,changed],['DontIndex',after]]) {
+          await ui.evaluate('(()=>{const c='+control+';c.value='+JSON.stringify(value)+';c.dispatchEvent(new Event("change",{bubbles:true}));})()');
+          await until(async()=>!tab.state.editing.busy && (await fs.readFile(file,'utf8'))===want,'exact index property XML');
+          await until(()=>ui.evaluate('!'+control+'.disabled'),'index property saved');
+        }
+      } finally { ui.close(); }
+    }
     if (mode === 'apply' && process.env.ESKA_NAMED_FILL_MODE) {
       assert.ok(kind==='document' || kind==='catalog');
       const baseline=process.env.ESKA_NAMED_FILL_MODE==='baseline';

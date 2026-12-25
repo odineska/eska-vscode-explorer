@@ -123,6 +123,50 @@ test("constructor reveal is idempotent when the panel is already active", async 
   reveal(); assert.equal(focused, 1);
 });
 
+test("constructor ready reads one catalog with or without packages and negotiates compact updates", async () => {
+  for (const packages of [false, true]) {
+    const { QueryDesigner } = nativeAdapters({})("designer");
+    const designer = Object.assign(Object.create(QueryDesigner.prototype), { text: key => key });
+    const messages = [], catalogs = [];
+    let delivered = true;
+    const core = { model: { revision: "1", statements: [{ sources: [] }] }, limits: { visual: true, packages },
+      async catalog(query) { catalogs.push(query); return { tables: [] }; },
+      async locate() { return { statement: 0 }; },
+      async action() { core.model = { ...core.model, revision: "2" }; } };
+    const view = { binding: { current: true, core }, busy: false, statement: 0, locationSerial: 0, browsed: new Map(),
+      panel: { webview: { async postMessage(message) { messages.push(message); return delivered; } } } };
+    const ready = { type: "ready", incremental: true };
+    await designer.receive(view, ready);
+    assert.equal(catalogs.length, 1);
+    assert.equal("atStatement" in catalogs[0], packages);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, "model");
+    assert.ok(messages[0].labels && messages[0].metadata);
+    await designer.receive(view, { type: "locate", revision: "1", target: {}, navigate: false });
+    assert.equal(JSON.stringify(messages[1]), '{"type":"busy"}');
+    assert.equal(messages[2].type, "modelUpdate");
+    assert.equal(messages[2].location.serial, 1);
+    for (const key of ["model", "metadata", "labels", "features", "reasons"]) assert.equal(key in messages[2], false);
+    await designer.receive(view, { type: "action", revision: "1", action: { kind: "replace" } });
+    assert.equal(messages.at(-1).model.revision, "2");
+    assert.equal(!!messages.at(-1).metadata, packages);
+    assert.equal(messages.at(-1).location, null);
+    delivered = false;
+    await designer.publish(view);
+    delivered = true;
+    await designer.publish(view);
+    assert.equal(messages.at(-1).type, "model", "a missed send forces a complete snapshot");
+    await designer.receive(view, ready);
+    assert.equal(messages.at(-1).type, "model", "reload cannot reuse webview state");
+    await designer.receive(view, { type: "ready" });
+    await designer.receive(view, { type: "select", statement: 0 });
+    for (const message of messages.slice(-2)) {
+      assert.equal(message.type, "model");
+      assert.ok(message.model && message.features && message.labels && message.metadata);
+    }
+  }
+});
+
 test("saving BSL and XML updates the virtual file version after the owner receipt", () => {
   for (const kind of ["bslLiteral", "dataSet"]) {
     const { QueryTabs } = nativeAdapters({ FileChangeType: { Changed: 1 } })("tabs");
@@ -154,8 +198,61 @@ function openingFixture(drain = () => {}) {
   });
   const locate = () => ({ entry: { project, node: { id: project.info.generation } }, source: {},
     document: { version: 1, getText: () => "query" } });
-  return { adapter, tree, project, opened, closed, locate, ExplorerError };
+  return { adapter, tree, project, opened, closed, locate, ExplorerError, load };
 }
+
+test("concurrent XML discovery shares one transient document until input changes or list fails", async () => {
+  const { adapter, tree, project, opened, closed, locate, load } = openingFixture();
+  Object.assign(adapter, { gates: new Map(), discoveries: new WeakMap() });
+  tree.connection.recovery = { sessions: {} };
+  const owner = locate(), entry = { key: "form", project };
+  let release, fail = false, block = true;
+  load("owner").xmlQueryOwner = async () => owner;
+  load("client").QueryClient = class {
+    async open(input) {
+      opened.push(input.version);
+      return { async list() {
+        if (fail) throw Error("list failed");
+        if (block) {
+          block = false;
+          await new Promise(resolve => { release = resolve; });
+        }
+        return [input.version];
+      }, async close() { closed.push(input.version); } };
+    }
+  };
+  const discover = () => adapter.discover(tree, entry);
+  const first = discover(), second = discover();
+  await new Promise(resolve => setImmediate(resolve));
+  const joined = discover();
+  await new Promise(resolve => setImmediate(resolve));
+  owner.document.version++;
+  const changed = discover();
+  release();
+  assert.deepEqual(await Promise.all([first, second, joined, changed]), [["1"], ["1"], ["1"], ["2"]]);
+  fail = true;
+  await assert.rejects(Promise.all([discover(), discover()]), /list failed/);
+  fail = false;
+  assert.deepEqual(await discover(), ["2"]);
+  assert.deepEqual(opened, ["1", "2", "2", "2"]);
+  for (const change of [
+    () => { adapter.application = () => "other"; },
+    () => { project.info.eventSequence = "1"; },
+  ]) {
+    block = true;
+    const prior = discover();
+    await new Promise(resolve => setImmediate(resolve));
+    const before = opened.length;
+    change();
+    const next = discover();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(opened.length, before, "different snapshots remain serialized");
+    release();
+    await Promise.all([prior, next]);
+    assert.equal(opened.length, before + 1);
+  }
+  assert.deepEqual(closed, opened);
+});
 
 test("a queued save resolves a fresh owner before allocating exactly one query document", async () => {
   let barriers = 0, located = 0, actions = 0;

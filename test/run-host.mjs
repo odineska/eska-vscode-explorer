@@ -130,11 +130,14 @@ try {
     await cp(join(template, "src"), fixture.source, { recursive: true });
     await writeFile(join(fixture.root, "eska.toml"), "[project]\ntype='configuration'\nsource='src'\n[tools.bsl-analyzer.platform_help]\nsource='bundled'\n# UI acceptance preserves this comment\n[tools.bsl-analyzer.diagnostics.metadataOverrides.QueryOrderByDocumentDate]\ntags=[\"sql\"]\n");
   }
-  if (basename(suite) === "metadata-defined-string-host.cjs") {
+  if (["metadata-defined-string-host.cjs", "metadata-direct-resource-host.cjs", "metadata-special-object-host.cjs", "metadata-recorder-number-host.cjs", "metadata-recorder-catalog-dimension-host.cjs", "metadata-recorder-catalog-resource-host.cjs", "metadata-recorder-enum-resource-host.cjs", "metadata-recorder-boolean-resource-host.cjs", "metadata-independent-period-boolean-host.cjs", "metadata-independent-period-catalog-dimension-host.cjs", "metadata-independent-period-catalog-resource-host.cjs", "metadata-independent-period-enum-resource-host.cjs", "metadata-independent-period-string-resource-host.cjs", "metadata-independent-period-number-host.cjs", "metadata-recorder-date-host.cjs"].includes(basename(suite))) {
     const source = process.env.ESKA_DEFINED_TYPE_FIXTURE;
     if (!source || !isAbsolute(source)) throw new Error("Set ESKA_DEFINED_TYPE_FIXTURE to a native demo export.");
     await rm(fixture.source, { recursive: true });
     await cp(source, fixture.source, { recursive: true });
+    if (basename(suite) === "metadata-direct-resource-host.cjs" && process.env.ESKA_DIRECT_NATIVE === "1") {
+      await writeFile(join(fixture.root, "eska.toml"), "[project]\ntype='configuration'\nsource='src'\n[build]\nplatform_version='8.5.4.2072'\n");
+    }
   }
   if (["form-use-always-host.cjs", "tabular-fill-properties-host.cjs", "batched-attribute-fill-host.cjs", "composite-fill-creation-host.cjs", "property-single-type-picker-host.cjs", "form-choice-link-host.cjs", "form-choice-branch-host.cjs"].includes(basename(suite))) {
     const key = basename(suite) === "form-use-always-host.cjs" ? "ESKA_USE_ALWAYS_NATIVE_FIXTURE" : ["form-choice-link-host.cjs", "form-choice-branch-host.cjs"].includes(basename(suite)) ? "ESKA_FORM_CHOICE_LINK_FIXTURE" : "ESKA_TABULAR_FILL_NATIVE_FIXTURE";

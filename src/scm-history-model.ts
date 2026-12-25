@@ -1,5 +1,20 @@
 import type { HistoryCommit } from './scm-history-page.js';
 
+export const HISTORY_ROW_HEIGHT = 48;
+
+/** Keep the focused button mounted even when the user scrolls away with the mouse. */
+export function historyWindow<T>(rows: readonly T[], top: number, height: number, focused?: number): T[] {
+  const overscan = 6;
+  const first = Math.max(0, Math.floor(top / HISTORY_ROW_HEIGHT) - overscan);
+  const end = Math.min(rows.length, Math.ceil((top + height) / HISTORY_ROW_HEIGHT) + overscan);
+  const result = rows.slice(first, end);
+  if (focused !== undefined && focused >= 0 && focused < rows.length) {
+    if (focused < first) result.unshift(rows[focused]!);
+    else if (focused >= end) result.push(rows[focused]!);
+  }
+  return result;
+}
+
 export interface HistoryGraphEdge {
   from: number;
   to: number;

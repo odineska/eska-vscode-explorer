@@ -9,7 +9,7 @@ import { verifyCommittedSource } from "./metadata-object-review.js";
 import { MetadataObjects, objectCreationLocation, type CommittedObject } from "./metadata-objects.js";
 import { LegacyModuleCollections, isModuleCollection } from "./metadata-module-collections.js";
 import type { ObjectOperation } from "./metadata-object-protocol.js";
-import { MetadataCreation, typedCreationKind } from "./metadata-creation.js";
+import { MetadataCreation, typedCreationKind, creationRoute } from "./metadata-creation.js";
 import { creationSchema, type CreationSchema } from "./metadata-creation-protocol.js";
 import { configuredReadOnly, configuredReadOnlyResource } from "./editor-policy.js";
 import { revealHit, revealNode } from "./search.js";
@@ -721,8 +721,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
             ? await this.legacyModuleCollections.get(tree, entry, all) : undefined;
           const visible = legacy ? [legacy, ...all] : all;
           if (isForm(entry)) {
-            const rows = await this.forms.children(tree, entry);
-            const queries = await this.queryRows(tree, entry);
+            const { rows, sources } = await this.forms.children(tree, entry);
+            const queries = await this.queryRows(tree, entry, sources);
             const module = rows.some(row => row.target === "form") && !rows.some(row => row.target === "form-module")
               ? visible.find(row => isModuleCollection(row) && row.node.objectCreation !== false) : undefined;
             return tree === this.tree ? [...this.sorting.rows(entry.project, rows, this.treeLanguage,
@@ -764,9 +764,9 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   }
 
   /** Discover persisted query identities through the backend while leaving unsupported template payloads alone. */
-  private async queryRows(tree: MetadataTree, entry: TreeEntry): Promise<QueryEntry[]> {
+  private async queryRows(tree: MetadataTree, entry: TreeEntry, sources?: () => unknown[] | undefined): Promise<QueryEntry[]> {
     if (!isXmlQueryOwner(entry) || this.connection.state.kind !== "ready" || !this.connection.state.queryEditing) return [];
-    try { return queryBranches(entry, await this.queries.discover(tree, entry)); }
+    try { return queryBranches(entry, await this.queries.discover(tree, entry, sources)); }
     catch (error) {
       if (error instanceof ExplorerError && error.domain === "query_failed" && error.details?.reason === "unsupported_structure") return [];
       throw error;
@@ -1494,7 +1494,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   }
 
   /** Creation shares the live metadata process and backend-defined owner/type schema. */
-  private async createMetadata(selected?: Element, add?: { schema: CreationSchema; kind: "attribute" | "resource" }): Promise<void> {
+  private async createMetadata(selected?: Element, add?: { schema: CreationSchema; kind: "attribute" | "resource" | "dimension" }): Promise<void> {
     const tree = this.tree, state = this.connection.state, entry = selected ?? this.view.selection[0];
     if (!tree || state.kind !== "ready" || !state.metadataCreation || !vscode.workspace.isTrusted) return;
     if (!entry || !("node" in entry) || (!add && !entry.node.creationKinds?.length) || !tree.projects.includes(entry.project)) {
@@ -1537,16 +1537,16 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     const requestedKind = typedCreationKind(state, location);
     if (requestedKind && location) {
       const typedOwner = location.owner;
+      const namedRegisterField = /^information-register:[^/]+$/.test(typedOwner);
       const offered = creationSchema(await withProjectTreeProgress(vscode.window, () =>
-        tree.request(project, "metadata/creationSchema", { owner: typedOwner })), typedOwner);
+        tree.request(project, "metadata/creationSchema", namedRegisterField && requestedKind !== "resource" ? { owner: typedOwner, kind: requestedKind } : { owner: typedOwner })), typedOwner);
       if (this.tree !== tree || this.disposed) return;
-      // Ordinary attributes need the typed wizard even when this configuration has
-      // no defined types. A named resource still requires an available named choice.
-      if (offered.writable && offered.kinds.includes(requestedKind)
-        && (requestedKind !== "resource" || offered.references.some(choice => choice.kind === "DefinedType"))) {
-        if (requestedKind === "resource") {
-          const named = this.text("creationNamedResource");
-          const type = await vscode.window.showQuickPick([named, this.text("creationRegularResource")]);
+      const route = creationRoute(offered, requestedKind);
+      if (route !== "regular") {
+        if (route === "choose") {
+          const named = this.text(requestedKind === "dimension" ? "creationNamedDimension" : requestedKind === "resource" ? "creationNamedResource" : "creationNamedRegisterAttribute");
+          const regular = this.text(requestedKind === "dimension" ? "creationRegularDimension" : requestedKind === "resource" ? "creationRegularResource" : "creationRegularRegisterAttribute");
+          const type = await vscode.window.showQuickPick([named, regular]);
           if (!type || this.tree !== tree || this.disposed) return;
           if (type !== named) return this.authorObject(operation, entry, true);
         }

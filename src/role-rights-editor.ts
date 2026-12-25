@@ -67,6 +67,7 @@ type View = {
   canReadRestrictions: boolean; restrictions?: RestrictionsState;
   relationsAvailable: boolean; related: boolean; relation?: Relation; relationStatus: RelationStatus;
   objects: Identity[]; roles: Identity[]; configuration?: Identity | undefined; configurationMode?: boolean | undefined; rows: Row[]; unavailable: string[]; busy: boolean;
+  rowsRevision?: string;
   search: string; offset: number; total: number; pageSize: number; draft: Map<string, boolean>; plan?: Plan;
   notice: string; needsRefresh: boolean; loaded: boolean;
 };
@@ -138,6 +139,7 @@ export class RoleRightsEditor {
   }
 
   private async refresh(v: View): Promise<void> {
+    delete v.rowsRevision;
     delete v.restrictions; delete v.relation; v.relationStatus = "";
     const directory = await this.request(v, "metadata/roleRights");
     this.check(v);
@@ -201,8 +203,18 @@ export class RoleRightsEditor {
     }
   }
 
-  private async load(v: View, keepFocus = false): Promise<void> {
+  private async load(v: View, keepFocus = false, reusePage = keepFocus): Promise<void> {
     delete v.restrictions;
+    // Only a viewport change can reuse the preceding page. Drain queued file events
+    // even when the narrower viewport would otherwise need no RPC at all.
+    if (reusePage) {
+      await v.tree.synchronizeInputs();
+      this.check(v);
+    }
+    const revision = this.relationRevision(v);
+    const previous = reusePage && !v.configurationMode && !v.draft.size && !v.plan && !v.needsRefresh
+      && v.rowsRevision === revision ? new Map(v.rows.map(row => [row.id, row])) : undefined;
+    delete v.rowsRevision;
     const query = v.search.toLocaleLowerCase(v.language);
     const configuration = v.configurationMode && v.mode === "role" ? v.configuration : undefined;
     const available = configuration ? [configuration]
@@ -223,6 +235,8 @@ export class RoleRightsEditor {
       this.check(v);
       const slice = await Promise.all(page.slice(offset, offset + 2).map(async item => {
         const pair = mode === "object" ? { objectId: fixed, roleId: item.id } : { roleId: fixed, objectId: item.id };
+        const row = previous?.get(item.id);
+        if (row && row.pair.objectId === pair.objectId && row.pair.roleId === pair.roleId) return row;
         try {
           const info = await this.request(v, "metadata/roleRights", pair);
           if (!hash(info.snapshot) || typeof info.writable !== "boolean" || configuration && info.scope !== "configuration") throw new ExplorerError("protocolInvalid");
@@ -233,6 +247,8 @@ export class RoleRightsEditor {
       this.check(v);
       for (const row of slice) if (typeof row === "string") unavailable.push(row); else rows.push(row);
     }
+    if (revision === this.relationRevision(v)) v.rowsRevision = revision;
+    else if (previous) return this.load(v, keepFocus, false);
     // Commit one complete page. Publishing each batch makes the matrix redraw while scrolling or selecting.
     v.rows = rows; v.unavailable = unavailable; v.revision++;
     if (relation && v.related && !configuration && relation.revision !== this.relationRevision(v)) v.relationStatus = "stale";

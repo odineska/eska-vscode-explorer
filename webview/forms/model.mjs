@@ -2,6 +2,15 @@ import { localizedEntries } from '../../resources/properties/model.mjs';
 import { emptyDateMask } from './date-mask.mjs';
 
 export const FORM_NS = 'http://v8.1c.ru/8.3/xcf/logform';
+/** A control can have multiple DOM surfaces. Only its first visible occurrence anchors a range. */
+export function visibleElementKeys(elements) {
+  const keys = new Set();
+  for (const element of elements) {
+    const id = element.dataset.element;
+    if (!keys.has(id) && element.getClientRects().length) keys.add(id);
+  }
+  return [...keys];
+}
 export function key(node) { const id = node?.identity; return id ? `${id.source}:${id.part}:${id.key.kind === 'root' ? 'root' : id.key.value}` : ''; }
 function prepareFields(fields) {
   // XML property keys are objects. Solid needs a separate scalar key to retain
