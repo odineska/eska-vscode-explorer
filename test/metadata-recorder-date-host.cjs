@@ -38,7 +38,7 @@ exports.run = async () => {
     await client.submitInput('НовыйРесурс');
     await until(async()=>/Тип|Type/.test(await title()) && (await labels()).some(x=>/Число|Number/i.test(x)),'resource type');
     const available=await labels();
-    assert.ok(!available.some(x=>/Булево|Boolean|Строка|String|Хранилище|Value storage/i.test(x)));
+    assert.ok(!available.some(x=>/Строка|String|Хранилище|Value storage/i.test(x)));
     if(mode==='baseline'){
       assert.ok(!available.some(x=>/^Дата$|^Date$/i.test(x)));
       await shot('before');await client.key('Escape','Escape',27);

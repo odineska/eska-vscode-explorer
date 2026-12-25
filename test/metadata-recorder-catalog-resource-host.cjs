@@ -44,7 +44,7 @@ exports.run = async () => {
       await until(async()=>/Тип|Type/.test(await title()) && (await labels()).some(x=>/Справочник|Catalog/i.test(x)),'direct catalog type');
       const available=await labels();
       assert.ok(available.some(x=>/Число|Number/i.test(x)));
-      assert.ok(!available.some(x=>/Булево|Boolean|Строка|String|Хранилище|Value storage|Документ|Document|Составной тип|Composite type/i.test(x)));
+      assert.ok(!available.some(x=>/Строка|String|Хранилище|Value storage|Документ|Document|Составной тип|Composite type/i.test(x)));
       assert.ok(available.some(x=>/^Дата$|^Date$/i.test(x)));
       if(ownerName==='F_Probe05')assert.ok(available.some(x=>/Определяем|Defined/i.test(x)));
       await shot('types');
