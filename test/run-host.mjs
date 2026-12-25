@@ -130,7 +130,7 @@ try {
     await cp(join(template, "src"), fixture.source, { recursive: true });
     await writeFile(join(fixture.root, "eska.toml"), "[project]\ntype='configuration'\nsource='src'\n[tools.bsl-analyzer.platform_help]\nsource='bundled'\n# UI acceptance preserves this comment\n[tools.bsl-analyzer.diagnostics.metadataOverrides.QueryOrderByDocumentDate]\ntags=[\"sql\"]\n");
   }
-  if (["metadata-defined-string-host.cjs", "metadata-direct-resource-host.cjs", "metadata-special-object-host.cjs", "metadata-recorder-number-host.cjs", "metadata-recorder-catalog-dimension-host.cjs", "metadata-independent-period-boolean-host.cjs", "metadata-independent-period-catalog-dimension-host.cjs", "metadata-recorder-date-host.cjs"].includes(basename(suite))) {
+  if (["metadata-defined-string-host.cjs", "metadata-direct-resource-host.cjs", "metadata-special-object-host.cjs", "metadata-recorder-number-host.cjs", "metadata-recorder-catalog-dimension-host.cjs", "metadata-independent-period-boolean-host.cjs", "metadata-independent-period-catalog-dimension-host.cjs", "metadata-independent-period-catalog-resource-host.cjs", "metadata-recorder-date-host.cjs"].includes(basename(suite))) {
     const source = process.env.ESKA_DEFINED_TYPE_FIXTURE;
     if (!source || !isAbsolute(source)) throw new Error("Set ESKA_DEFINED_TYPE_FIXTURE to a native demo export.");
     await rm(fixture.source, { recursive: true });
