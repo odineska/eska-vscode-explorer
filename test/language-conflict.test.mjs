@@ -111,7 +111,8 @@ function fixture({ available = false, enabled = true, hold, outside = false, sta
   const policyRoots = [];
   const service = new adapter.exports.LanguageService(context, connection, tooling, {}, () => {}, undefined, roots => policyRoots.push([...roots]));
   return { root, sourceRoot, service, tooling, calls, warnings, commands, owners, clients, watchers, policyRoots, dto, pause, waiting, get reached() { return reached; }, get leased() { return leased; },
-    contextDto, configPath,
+    contextDto, configPath, CancellationError: vscode.CancellationError,
+    get document() { return vscode.workspace.textDocuments[0]; },
     activity(enabled) { ready.session.projects[0].activity = {enabled,requiredBy:[]};for (const listener of notifications) listener("workspace/activityChanged",{sessionId:"session"}); },
     setContextFailure(value) { contextFailure = value; },
     libraryWatcher() { return watchers.find(watcher => !watcher.disposed && watcher.pattern.pattern === "config.toml"); },
@@ -388,6 +389,136 @@ test("back-to-back configuration checks cannot cache an outline between their ba
   f.pause.release();
   assert.deepEqual(await symbols, ["latest function"]); assert.equal(calls, 1);
   assert.equal(f.service.configurationPending, false);
+});
+
+/** Keep the original editor document and caller throughout a single outline invocation. */
+async function outline(t) {
+  const f = fixture(); t.after(() => { f.pause.release(); return f.service.shutdown(); }); f.connect(); await settled(f.service);
+  const middleware = f.clients[0].clientOptions.middleware, document = f.document, caller = f.cancellation();
+  const provide = next => middleware.provideDocumentSymbols(document, caller.token, next);
+  const request = next => middleware.sendRequest("textDocument/documentSymbol", { textDocument: { uri: document.uri.toString() } }, caller.token, next);
+  return { f, caller, provide, request };
+}
+
+test("the original outline survives internal cancellation and waits for the new configuration", { timeout: 5000 }, async t => {
+  const { f, caller, provide, request } = await outline(t);
+  const entered = barrier(), obsolete = barrier();
+  t.after(() => obsolete.release(["obsolete"]));
+  // The first shared read of this buffer can belong to a different provider.
+  await f.clients[0].clientOptions.middleware.sendRequest("textDocument/inlayHint",
+    { textDocument: { uri: f.document.uri.toString() } }, undefined, async () => []);
+  f.service.prepareActivityChange();
+  let calls = 0, upstream;
+  const symbols = provide(async () => {
+    assert.equal(f.service.configurationPending, false);
+    try {
+      return await request((_type, _params, token) => {
+        if (++calls === 1) { upstream = token; entered.release(); return obsolete.promise; }
+        return Promise.resolve([{ name: "Проверка" }]);
+      });
+    } catch (error) {
+      assert.equal(error.code, LSPErrorCodes.RequestCancelled);
+      // LanguageClient.handleFailedRequest preserves ResponseError.data on LSPCancellationError.
+      throw Object.assign(new f.CancellationError(), { data: error.data });
+    }
+  });
+  assert.equal(calls, 0);
+  await f.service.activityChangeFailed();
+  await entered.promise;
+  await f.service.session.documents.notification("textDocument/didClose", { textDocument: { uri: "file:///other.bsl" } }, async () => {});
+  f.holdAt("analyzer/configStatus"); f.watchers[0].fire();
+  assert.equal(upstream.isCancellationRequested, true);
+  assert.equal(caller.token.isCancellationRequested, false);
+  const [result] = await Promise.all([symbols, f.waiting.promise.then(() => {
+    assert.equal(calls, 1);
+    f.pause.release();
+  })]);
+  assert.deepEqual(result, [{ name: "Проверка" }]);
+  assert.equal(calls, 2);
+});
+
+for (const phase of ["request", "conversion"]) test(`the outline discards an obsolete epoch during ${phase}`, async t => {
+  const { f, provide, request } = await outline(t);
+  const stream = { epoch: 1, projected: () => false, settled: async () => {} };
+  f.service.session.documents = stream;
+  let calls = 0;
+  const symbols = await provide(async () => {
+    const result = await request(async () => {
+      if (++calls > 1) return ["current"];
+      if (phase === "request") stream.epoch++;
+      return ["obsolete"];
+    });
+    if (phase === "conversion" && calls === 1) stream.epoch++;
+    return result;
+  });
+  assert.deepEqual(symbols, ["current"]); assert.equal(calls, 2);
+});
+
+test("caller cancellation wins over internal outline cancellation even with a pending configuration", { timeout: 5000 }, async t => {
+  const { f, caller, provide, request } = await outline(t);
+  let calls = 0;
+  const symbols = await provide(() => request(async () => {
+    calls++;
+    f.service.prepareActivityChange();
+    caller.cancel();
+    return ["obsolete"];
+  }));
+  assert.equal(symbols, undefined); assert.equal(calls, 1);
+  assert.equal(f.service.configurationPending, true);
+});
+
+for (const reason of ["edit", "close", "reopen", "restart", "inactive", "projected"]) {
+  test(`an invalidated outline cannot retry after ${reason}`, async t => {
+    const { f, provide } = await outline(t);
+    let calls = 0;
+    const symbols = await provide(async () => {
+      calls++;
+      f.metadata({ supportUnchanged: true });
+      if (reason === "edit") f.advanceDocument();
+      if (reason === "close") f.document.isClosed = true;
+      if (reason === "reopen") f.reopenDocument();
+      if (reason === "restart") await f.service.restart();
+      if (reason === "inactive") f.service.session.state.session.projects[0].activity.enabled = false;
+      if (reason === "projected") f.service.session.documents.projected = () => true;
+      return ["obsolete"];
+    });
+    assert.equal(symbols, undefined); assert.equal(calls, 1);
+  });
+}
+
+test("a concurrent model change does not turn unrelated outline errors into retries", async t => {
+  const { f, provide } = await outline(t);
+  for (const error of [new Error("Canceled"), new f.CancellationError(), new ResponseError(LSPErrorCodes.RequestCancelled, "request_cancelled", {})]) {
+    let calls = 0;
+    await assert.rejects(provide(() => {
+      calls++; f.metadata({ supportUnchanged: true }); throw error;
+    }), caught => caught === error);
+    assert.equal(calls, 1);
+  }
+});
+
+test("a stable empty outline and other stale providers are never retried", async t => {
+  const { f, caller, provide } = await outline(t);
+  let calls = 0;
+  assert.deepEqual(await provide(() => { calls++; return []; }), []);
+  assert.equal(calls, 1);
+  const hover = await f.clients[0].clientOptions.middleware.provideHover(f.document, {}, caller.token, () => {
+    calls++; f.metadata({ supportUnchanged: true }); return "obsolete";
+  });
+  assert.equal(hover, undefined); assert.equal(calls, 2);
+});
+
+for (const kind of ["cancellation", "stale result"]) test(`repeated ${kind} exhausts the outline retry budget`, async t => {
+  const { f, provide, request } = await outline(t);
+  let calls = 0;
+  const unstable = async () => {
+    assert.ok(++calls <= 3);
+    f.metadata({ supportUnchanged: true });
+    return ["obsolete"];
+  };
+  if (kind === "cancellation") await assert.rejects(provide(() => request(unstable)), error => error.code === LSPErrorCodes.RequestCancelled);
+  else assert.equal(await provide(unstable), undefined);
+  assert.equal(calls, 3);
 });
 
 test("Windows drive aliases of a root descriptor hold the same configuration barrier", { skip: process.platform !== "win32" }, async t => {

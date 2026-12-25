@@ -35,7 +35,8 @@ interface Session {
 }
 const CONFLICTING_EXTENSION = "elishevkirill.bsl-analyzer-lsp";
 const INITIALIZE_TIMEOUT_MS = 20_000;
-const SHARED_READS = new Set(["textDocument/documentSymbol", "textDocument/inlayHint"]);
+const DOCUMENT_SYMBOL = "textDocument/documentSymbol";
+const DOCUMENT_SYMBOL_RETRIES = 2;
 
 /** Formatting is owned by eska-fmt; no analyzer formatter is registered, including dynamic and on-type routes. */
 class EskaLanguageClient extends LanguageClient {
@@ -625,25 +626,37 @@ export class LanguageService implements vscode.Disposable {
 
   /** Discard reads from replaced servers or changed/closed buffers; writing routes have their own complete-edit guard. */
   private readingMiddleware(revision: number, signal: AbortSignal): Middleware {
-    // URI/version pairs may recur after closing a buffer; its editor document identity must remain distinct.
-    const shared = new WeakMap<vscode.TextDocument, InFlightReads>();
-    /** The generic client middleware expects a protocol cancellation, which it handles without an error notification. */
-    const cancelled = () => new ResponseError(LSPErrorCodes.RequestCancelled, "request_cancelled");
-    const read = async <T>(document: vscode.TextDocument, token: vscode.CancellationToken, action: () => vscode.ProviderResult<T>): Promise<T | undefined> => {
-      const version = document.version;
-      if (!this.sourceAllows(document.uri)) return undefined;
-      while (this.configurationPending && this.current(revision, signal) && !token.isCancellationRequested) {
-        // Returning an empty outline during this barrier makes VS Code cache it for the unchanged buffer.
-        const cancellation = new AbortController(), subscription = token.onCancellationRequested(() => cancellation.abort());
-        try { await cancellableChoice(this.configurationReady, AbortSignal.any([signal, cancellation.signal])); }
-        finally { subscription.dispose(); }
+    // LanguageClient turns RequestCancelled into LSPCancellationError, preserving data by identity.
+    const symbolCancellation = {};
+    const cancelRequest = (data?: object) => new ResponseError(LSPErrorCodes.RequestCancelled, "request_cancelled", data);
+    const cancelSymbol = () => cancelRequest(symbolCancellation);
+    // A shared group owns its method's cancellation factory. URI/version pairs may recur after close.
+    const shared = new Map<string, WeakMap<vscode.TextDocument, InFlightReads>>([
+      [DOCUMENT_SYMBOL, new WeakMap()], ["textDocument/inlayHint", new WeakMap()],
+    ]);
+    const read = async <T>(document: vscode.TextDocument, token: vscode.CancellationToken,
+      action: () => vscode.ProviderResult<T>, retries = 0): Promise<T | undefined> => {
+      const version = document.version, session = this.session, documents = session?.documents;
+      const live = () => this.session === session && !token.isCancellationRequested && !document.isClosed
+        && document.version === version && this.sourceAllows(document.uri);
+      const canRead = () => live() && this.accepts(revision, signal) && !documents?.projected(document.uri.toString());
+      for (let attempt = 0; attempt <= retries; ++attempt) {
+        while (this.configurationPending && this.current(revision, signal) && live()) {
+          const cancellation = new AbortController(), subscription = token.onCancellationRequested(() => cancellation.abort());
+          try { await cancellableChoice(this.configurationReady, AbortSignal.any([signal, cancellation.signal])); }
+          finally { subscription.dispose(); }
+        }
+        if (!canRead()) return undefined;
+        const model = this.modelRevision, languageEpoch = documents?.epoch;
+        const stale = () => model !== this.modelRevision || languageEpoch !== documents?.epoch;
+        try {
+          const value = await action();
+          if (!stale()) return canRead() ? value ?? undefined : undefined;
+        } catch (error) {
+          if (attempt === retries || !isRecord(error) || error.data !== symbolCancellation || !stale()) throw error;
+        }
       }
-      const model = this.modelRevision, documents = this.session?.documents, languageEpoch = documents?.epoch;
-      if (document.isClosed || document.version !== version || !this.sourceAllows(document.uri)) return undefined;
-      if (!this.accepts(revision, signal) || token.isCancellationRequested || documents?.projected(document.uri.toString())) return undefined;
-      const value = await action();
-      return this.accepts(revision, signal) && model === this.modelRevision && languageEpoch === documents?.epoch
-        && !document.isClosed && document.version === version && !token.isCancellationRequested ? value ?? undefined : undefined;
+      return undefined;
     };
     return {
       sendNotification: (type, next, params) => {
@@ -651,6 +664,8 @@ export class LanguageService implements vscode.Disposable {
         return documents ? documents.notification(method, params, value => next(type, value as typeof params)) : next(type, params);
       },
       sendRequest: async (type, params, token, next) => {
+        const method = typeof type === "string" ? type : type.method;
+        const cancelled = method === DOCUMENT_SYMBOL ? cancelSymbol : cancelRequest;
         const model = this.modelRevision;
         const uri = isRecord(params) && isRecord(params.textDocument) ? params.textDocument.uri : undefined;
         const document = typeof uri === "string" ? vscode.workspace.textDocuments.find(value => languageUri(value.uri.toString()) === languageUri(uri)) : undefined;
@@ -663,14 +678,14 @@ export class LanguageService implements vscode.Disposable {
         const cancellation = new vscode.CancellationTokenSource();
         const subscription = token?.onCancellationRequested(() => cancellation.cancel());
         this.reading.add(cancellation);
-        const method = typeof type === "string" ? type : type.method;
-        const key = document && SHARED_READS.has(method) ? JSON.stringify([method, model, languageEpoch, version, params]) : undefined;
+        const groups = shared.get(method);
+        const key = document && groups ? JSON.stringify([model, languageEpoch, version, params]) : undefined;
         let readers: InFlightReads | undefined;
-        if (key && document) {
-          readers = shared.get(document);
+        if (key && document && groups) {
+          readers = groups.get(document);
           if (!readers) {
             readers = new InFlightReads(() => new vscode.CancellationTokenSource(), cancelled);
-            shared.set(document, readers);
+            groups.set(document, readers);
           }
         }
         try {
@@ -682,7 +697,7 @@ export class LanguageService implements vscode.Disposable {
           };
           if (typeof uri === "string") await documents?.settled(uri);
           if (typeof uri === "string" && !this.sourceAllows(vscode.Uri.parse(uri))) throw cancelled();
-        if (!internal && typeof uri === "string" && documents?.projected(uri)) throw cancelled();
+          if (!internal && typeof uri === "string" && documents?.projected(uri)) throw cancelled();
           const value = await (key && readers ? readers.read(key, cancellation.token, send) : send(cancellation.token));
           if (!this.accepts(revision, signal) || model !== this.modelRevision || languageEpoch !== documents?.epoch || token?.isCancellationRequested
             || document?.isClosed || document?.version !== version) throw cancelled();
@@ -704,7 +719,8 @@ export class LanguageService implements vscode.Disposable {
       provideDefinition: (doc, pos, token, next) => read(doc, token, () => next(doc, pos, token)),
       provideTypeDefinition: (doc, pos, token, next) => read(doc, token, () => next(doc, pos, token)),
       provideReferences: (doc, pos, context, token, next) => read(doc, token, () => next(doc, pos, context, token)),
-      provideDocumentSymbols: (doc, token, next) => read(doc, token, () => next(doc, token)),
+      // VS Code can cache the first cancelled or empty outline for the lifetime of an unchanged buffer.
+      provideDocumentSymbols: (doc, token, next) => read(doc, token, () => next(doc, token), DOCUMENT_SYMBOL_RETRIES),
       provideCompletionItem: (doc, pos, context, token, next) => read(doc, token, () => next(doc, pos, context, token)),
       provideSignatureHelp: (doc, pos, context, token, next) => read(doc, token, () => next(doc, pos, context, token)),
       provideDocumentSemanticTokens: (doc, token, next) => read(doc, token, () => next(doc, token)),
