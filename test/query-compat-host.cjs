@@ -23,8 +23,13 @@ exports.run = async function () {
   await until(() => explorer.tree && explorer.connection.state.kind === "ready", "project not ready");
   const startup = { toSuiteMs: suiteStarted - launched, toProjectMs: Date.now() - launched };
   const samples = [];
+  const rpc = {};
+  const child=explorer.connection.child;
+  const orig=child.request.bind(child);
+  child.request=(method,...args)=>{rpc[method]=(rpc[method]??0)+1;return orig(method,...args);};
   const rounds = process.env.ESKA_EDITOR_PERF === "1" ? 9 : 1;
   for (let round = 0; round < rounds; round++) {
+    const rpcStart={...rpc};
     const sourceStarted = performance.now();
     const owner = await vscode.window.showTextDocument(ownerUri);
     const start = owner.document.positionAt(owner.document.getText().indexOf("SELECT ") + 3);
@@ -48,11 +53,19 @@ exports.run = async function () {
       const view = await until(() => explorer.queryDesigner.views.get(draft.uri.toString()), "constructor not opened");
       assert.equal(view.binding.core.model.text, baseline);
       const constructorReady = performance.now();
+      // Catalog and idle require the actual webview ready message to have been
+      // handled. A panel being allocated alone is not visible-content readiness.
+      let catalogReadyMs=null,readyError=null;
+      try {
+        await until(()=>view.catalog && !view.busy,'catalog not ready after webview handshake');
+        catalogReadyMs=performance.now()-draftReady;
+      } catch (error) { readyError=String(error); }
+      const roundRpc=Object.fromEntries(Object.entries(rpc).map(([key,value])=>[key,value-(rpcStart[key]??0)]).filter(([,value])=>value));
       await explorer.queryDesigner.receive(view, { revision: view.binding.core.model.revision, type: "cancel" });
       await until(() => vscode.window.activeTextEditor?.document.uri.toString() === draft.uri.toString(), "query draft not restored");
       assert.equal(vscode.window.activeTextEditor.document.getText(), baseline);
       assert.deepEqual(await fs.readFile(ownerUri.fsPath), disk, "opening and cancelling must not write the BSL file");
-      samples.push({ sourceToDraftMs: draftReady - sourceStarted, constructorMs: constructorReady - draftReady, cancelMs: performance.now() - constructorReady });
+      samples.push({ sourceToDraftMs: draftReady - sourceStarted, constructorMs: constructorReady - draftReady, catalogReadyMs, readyError, roundRpc, cancelMs: performance.now() - (draftReady+(catalogReadyMs??(constructorReady-draftReady))) });
       if (round + 1 < rounds) {
         const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
         assert.ok(tab?.input instanceof vscode.TabInputText && tab.input.uri.toString() === draft.uri.toString());
@@ -66,6 +79,6 @@ exports.run = async function () {
   }
   await fs.writeFile(path.join(fixture.root, "host-result.json"), JSON.stringify({
     passed: true, editor: vscode.version, constructor: "clean draft open/cancel; owner untouched",
-    startup, samples, extensionHostRssMiB: process.memoryUsage.rss() / 1048576,
+    startup, samples, rpc, extensionHostRssMiB: process.memoryUsage.rss() / 1048576,
   }));
 };

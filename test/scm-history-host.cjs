@@ -170,17 +170,49 @@ exports.run = async function () {
     await clickCommit(merge);
     await until(async () => await messageText() === mergeMessage, 'details can be opened again');
     checks.push('real-merge-both-branches-rendered', 'merge-details-sha-parents', 'full-commit-message', 'collapse-commit-details');
-    const firstPage = await ui.webview(`[...document.querySelectorAll('.history-row')].map(row => row.dataset.id)`);
+    const historySize = count => `document.querySelector('[role=listitem]')?.getAttribute('aria-setsize') === '${count}'`;
+    // Sample the mounted windows by logical index, then restore the original viewport.
+    const historyIds = () => ui.webview(`(async () => {
+      const list = document.querySelector('.history-list'), top = list.scrollTop;
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const count = Number(list.querySelector('[role=listitem]').getAttribute('aria-setsize'));
+      const ids = Array(count).fill(null);
+      const step = Math.max(1, Math.floor(list.clientHeight / 48));
+      const sample = async i => {
+        list.scrollTop = i * 48;
+        await frame();
+        for (const item of list.querySelectorAll('[role=listitem]')) ids[Number(item.getAttribute('aria-posinset')) - 1] = item.firstElementChild.dataset.id;
+      };
+      for (let i = 0; i < count; i += step) await sample(i);
+      await sample(count - 1);
+      list.scrollTop = top;
+      await frame();
+      return ids;
+    })()`);
+    const firstPage = await historyIds();
     assert.equal(firstPage.length, 100, 'first history page has 100 commits');
+    assert.ok(firstPage.every(Boolean));
     assert.equal(firstPage[0], merge);
     await ui.webview(`document.querySelector('.history-row').dataset.retained = 'first-page'`);
     await ui.webview(`document.querySelector('.history-more').click()`);
-    await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 109 && document.body.innerText.includes('History baseline')`), 'load more appends the second history page');
-    assert.deepEqual(await ui.webview(`[...document.querySelectorAll('.history-row')].slice(0, 100).map(row => row.dataset.id)`), firstPage, 'first page order retained');
+    await until(() => ui.webview(historySize(109)), 'load more appends the second history page');
+    assert.ok(await ui.webview("document.querySelectorAll('.history-row').length <= Math.ceil(document.querySelector('.history-list').clientHeight / 48) + 14"));
     assert.equal(await ui.webview(`document.querySelector('.history-row')?.dataset.retained`), 'first-page', 'first commit DOM retained');
     assert.equal(await ui.webview(`document.querySelector('.history-row')?.getAttribute('aria-expanded')`), 'true', 'selected merge retained');
     await until(() => ui.webview(`(() => { const node = document.querySelector('.history-details'); const rect = node?.getBoundingClientRect(); return !!rect && rect.height > 0 && rect.top >= -1 && rect.bottom <= innerHeight + 1 && ${JSON.stringify([merge, main, feature])}.every(id => node.textContent.includes(id)); })()`), 'selected details remain visible after second page');
     checks.push('load-more-retains-first-page-and-visible-details');
+    assert.deepEqual((await historyIds()).slice(0, 100), firstPage, 'first page order retained');
+    const press = key => ui.webview(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},bubbles:true,cancelable:true}))`);
+    await ui.webview("document.querySelector('.history-row').focus()");
+    await press('End');
+    await until(() => ui.webview("document.activeElement.textContent.includes('History baseline')"), 'End mounts and focuses last commit');
+    await press('ArrowUp');
+    assert.equal(await ui.webview("document.activeElement.parentElement.getAttribute('aria-posinset')"), "108");
+    await ui.webview("document.querySelector('.history-details-close').click()");
+    await until(() => ui.webview(`document.activeElement.dataset.id === ${JSON.stringify(merge)}`), 'close restores offscreen selection');
+    await press('End'); await press('Home');
+    assert.equal(await ui.webview("document.activeElement.dataset.id"), merge);
+    checks.push('bounded-history-window-and-keyboard-focus');
     // Exercise the real Solid DOM lifecycle, including fresh option identities on
     // every backend snapshot, unchanged selected IDs, and selector remounts.
     const selectionState = async (repositories, repository) => {
@@ -231,19 +263,20 @@ exports.run = async function () {
         ui.close();
         ui = await attachHistory();
         await command('eska.explorer.scmHistory.refresh');
-        await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 100
+        await until(() => ui.webview(`${historySize(100)}
           && document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')
           && document.querySelector('.history-more') && !document.querySelector('.history-more').disabled`), 'native first page, not the previous ESKA page');
         await ui.webview("document.querySelector('.history-more').click()");
-        await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 110 && document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')`), 'native page includes off-HEAD and peeled tag');
-        const ids = await ui.webview("[...document.querySelectorAll('.history-row')].map(row => row.dataset.id)");
+        await until(() => ui.webview(`${historySize(110)} && document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')`), 'native page includes off-HEAD and peeled tag');
+        const ids = await historyIds();
+        assert.ok(ids.every(Boolean));
         assert.equal(new Set(ids).size, 110, 'native graph contains no duplicate commits');
         assert.equal(await ui.webview(`document.querySelector('[data-id="${offHead}"]')?.textContent.includes('origin/off-head')`), true);
         await clickCommit(merge);
         await until(async () => (await messageText())?.trimEnd() === mergeMessage.trimEnd(), 'native full commit message');
         checks.push('native-pagination-off-head-peeled-tag-detail');
         await command('eska.explorer.scmHistory.refresh');
-        await until(() => ui.webview(`document.querySelectorAll('.history-row').length === 100
+        await until(() => ui.webview(`${historySize(100)}
           && document.querySelector('[data-id="${offHead}"]')?.textContent.includes('history-annotated')
           && document.querySelector('.history-more') && !document.querySelector('.history-more').disabled`), 'native first page before moving the tag');
         await git('tag', '-fa', 'history-annotated', '-m', 'Moved without a HEAD change', main);

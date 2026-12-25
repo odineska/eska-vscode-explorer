@@ -1,5 +1,5 @@
-import { createProjection, createRoot, createSignal, createStore, flush, merge, snapshot } from 'solid-js';
-import { prepare, key, formElementPath, pageSelections } from './model.mjs';
+import { createMemo, createProjection, createRoot, createSignal, createStore, flush, merge, snapshot } from 'solid-js';
+import { prepare, key, formElementPath, pageSelections, visibleElementKeys } from './model.mjs';
 import { parsePreviewNavigation } from '../../src/form-preview/navigation.js';
 import { property } from './editor-model.mjs';
 import { defaultInspectorUi, parseInspectorState } from '../../src/form-preview/inspector-state.js';
@@ -12,11 +12,12 @@ export function controller(api, listen = true) {
     ui: { ...defaultInspectorUi(), ...parseInspectorState(saved)?.ui, ...navigation } });
   const [model, setModel] = createSignal(null);
   const [schema, setSchema] = createSignal({ editSchema: null, palette: null });
-  const { disposeProjection, state } = createRoot(dispose => {
+  const { disposeProjection, state, selectedKeys } = createRoot(dispose => {
     // Solid's derived stores keep nested keyed array identities across snapshots.
     const view = createProjection(() => ({ model: model() }), { model: null }, { key: 'reconcileKey' });
     const properties = createProjection(() => schema(), { editSchema: null, palette: null }, { key: 'id' });
-    return { disposeProjection: dispose, state: merge(presentation, view, properties) };
+    const selectedKeys = createMemo(() => new Set(presentation.selectedKeys.length ? presentation.selectedKeys : [presentation.selected]));
+    return { disposeProjection: dispose, state: merge(presentation, view, properties), selectedKeys };
   });
   const [edit, setEdit] = createSignal(null);
   const [fieldPending, setFieldPending] = createSignal(0);
@@ -371,19 +372,21 @@ export function controller(api, listen = true) {
   function select(node, reveal = false, event, ordered) {
     const anchor = state.selected;
     const previous = state.selectedKeys.length ? [...state.selectedKeys] : anchor ? [anchor] : [];
+    let range;
     if (event?.shiftKey && !ordered) {
       const visible = event.target?.closest?.('.form-preview-surface')?.querySelectorAll('[data-element]');
-      if (visible) ordered = [...visible].filter(element=>element.getClientRects().length).map(element=>({key:element.dataset.element})).filter((item,index,items)=>items.findIndex(other=>other.key===item.key)===index);
-    }
+      if (visible) range = visibleElementKeys(visible);
+    } else if (event?.shiftKey) range = ordered.map(item => item.key);
+    const wasSelected = selectedKeys().has(node.key);
     let primary = node;
-    if ((event?.ctrlKey || event?.metaKey) && previous.includes(node.key) && previous.length > 1)
+    if ((event?.ctrlKey || event?.metaKey) && wasSelected && previous.length > 1)
       primary = selectedNodes().find(candidate => candidate.key !== node.key) ?? node;
     selectIdentity(primary.identity, true);
-    if (event?.shiftKey && ordered) {
-      const keys = ordered.map(item => item.key), first = keys.indexOf(anchor), last = keys.indexOf(node.key);
-      if (first >= 0 && last >= 0) set(draft => { draft.selectedKeys = keys.slice(Math.min(first,last), Math.max(first,last)+1); });
+    if (range) {
+      const first = range.indexOf(anchor), last = range.indexOf(node.key);
+      if (first >= 0 && last >= 0) set(draft => { draft.selectedKeys = range.slice(Math.min(first,last), Math.max(first,last)+1); });
     } else if (event?.ctrlKey || event?.metaKey) {
-      const keys = previous.includes(node.key) ? previous.filter(value => value !== node.key) : [...previous, node.key];
+      const keys = wasSelected ? previous.filter(value => value !== node.key) : [...previous, node.key];
       set(draft => { draft.selectedKeys = keys.length ? keys : [node.key]; });
     }
     let result;
@@ -398,7 +401,7 @@ export function controller(api, listen = true) {
     flush();
   }
   function selectedNodes(layoutOnly = false) {
-    const result = [], keys = new Set(state.selectedKeys.length ? state.selectedKeys : [state.selected]);
+    const result = [], keys = selectedKeys();
     function visit(node, layoutChild) {
       if (!node) return;
       if (keys.has(node.key) && (!layoutOnly || layoutChild)) {
@@ -412,7 +415,7 @@ export function controller(api, listen = true) {
     visit(state.model?.root, false);
     return result;
   }
-  const isSelected = node => state.selectedKeys.length ? state.selectedKeys.includes(node.key) : state.selected === node.key;
+  const isSelected = node => selectedKeys().has(node.key);
   const showOnForm = node => {
     select(node);
     post({ type: 'showOnForm', identity: node.identity });

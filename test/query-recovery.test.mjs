@@ -24,6 +24,60 @@ function record() {
     base: "SELECT 1", draft: "SELECT 2\nFROM T", writable: true };
 }
 
+test("draft uploads reuse confirmed descriptions, honor missing bytes and never trust a failed write", async () => {
+  const original = record(), begins = [], sent = [];
+  let current = original, reject = false, resendBase = false;
+  const endpoint = { capabilities: RECOVERY_LIMITS, async request(method, params) {
+    const storeId = "store", updateId = "update";
+    if (method === "query/recoveryOpen") return { storeId, records: [], damaged: [], limited: false };
+    if (method === "query/recoveryBegin") {
+      begins.push(params);
+      const received = Object.fromEntries(Object.entries(params.parts).map(([key, part]) =>
+        [key, key === "base" && resendBase || key === "draft" ? 0 : part.bytes]));
+      return { storeId, updateId, received };
+    }
+    if (method === "query/recoveryAppend") {
+      sent.push([params.part, params.text]);
+      return { storeId, updateId, part: params.part, receivedBytes: Buffer.byteLength(params.text), ready: true };
+    }
+    if (method === "query/recoveryCancel") return { storeId, released: true };
+    assert.equal(method, "query/recoveryCommit");
+    if (reject) throw Error("commit failed");
+    const { ownerText, base, draft, ...metadata } = current;
+    const parts = { ...begins.at(-1).parts };
+    for (const [key, text] of Object.entries({ ownerText, base, draft })) {
+      assert.deepEqual(parts[key], { bytes: Buffer.byteLength(text), snapshot: querySnapshot(text) });
+    }
+    const serialized = JSON.stringify(Object.fromEntries(Object.entries(metadata).reverse()));
+    parts.metadata = { bytes: Buffer.byteLength(serialized), snapshot: querySnapshot(serialized) };
+    return { storeId, id: current.id, metadata, parts, revision: querySnapshot(String(begins.length)) };
+  } };
+  const store = new QueryRecovery(endpoint, "private", assert.fail);
+  await store.create(original);
+  sent.length = 0;
+  current = { ...original, draft: "SELECT 😀\r\n" };
+  await store.saveDraft(current.id, current.draft);
+  for (const key of ["ownerText", "base", "metadata"]) {
+    assert.equal(begins[1].parts[key], begins[0].parts[key], key);
+  }
+  assert.deepEqual(sent, [["draft", current.draft]]);
+  await assert.rejects(store.saveDraft(current.id, "bad\ud800"), { code: "resourceLimit" });
+  assert.equal(begins.length, 2);
+  reject = true;
+  const ownerText = original.ownerText + "!";
+  current = { ...current, ownerText, ownerSnapshot: querySnapshot(ownerText), base: "SELECT 3" };
+  await assert.rejects(store.save(current), /commit failed/);
+  reject = false; resendBase = true;
+  await store.save(current);
+  assert.equal(begins[2].expectedRevision, begins[3].expectedRevision);
+  assert.notEqual(begins[2].parts.ownerText, begins[3].parts.ownerText);
+  sent.length = 0;
+  await store.save(current);
+  assert.equal(begins[3].parts.base, begins[4].parts.base);
+  assert.deepEqual(sent, [["base", current.base], ["draft", current.draft]]);
+  await store.settled();
+});
+
 /** Every test owns a unique sibling-playground directory; no project source is modified. */
 async function directory(t) {
   const path = await mkdtemp(join(process.env.ESKA_TEST_ROOT ?? resolve("../eska-playground"), "explorer-query-recovery-"));

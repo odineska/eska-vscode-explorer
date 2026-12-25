@@ -26,6 +26,7 @@ export interface ProjectTree {
   nodes: Map<string, TreeEntry>;
   root: TreeEntry | undefined;
   rootDirty: boolean;
+  pendingRoot?: Promise<TreeEntry>;
   supportGeneration?: string;
   supportEventSequence?: string;
 }
@@ -106,6 +107,7 @@ export class MetadataTree {
   /** Retire only the member's reads; late responses cannot repopulate released nodes. */
   cancelProject(project: ProjectTree): void {
     this.scopes.get(project)?.abort(); this.scopes.delete(project);
+    delete project.pendingRoot;
   }
 
   private activityChanged(value: unknown): void {
@@ -140,15 +142,23 @@ export class MetadataTree {
   }
 
   /** Keep a broken root independent from other workspace members. */
-  async root(project: ProjectTree): Promise<TreeEntry> {
-    if (!project.root || project.rootDirty) {
-      const result = await this.request(project, "metadata/root");
+  root(project: ProjectTree): Promise<TreeEntry> {
+    if (this.disposed) return Promise.reject(new ExplorerError("obsolete"));
+    if (project.root && !project.rootDirty) return Promise.resolve(project.root);
+    if (project.pendingRoot) return project.pendingRoot;
+    const pending: Promise<TreeEntry> = this.request(project, "metadata/root").then(result => {
+      if (this.disposed || project.pendingRoot !== pending) throw new ExplorerError("obsolete");
+      if (result.generation !== project.info.generation || result.eventSequence !== project.info.eventSequence) {
+        throw new ExplorerError("sourceChanged");
+      }
       const node = parseNode(result.node);
       if (nodeKey(node.id) !== nodeKey(project.info.root) || node.parent !== null) throw new ExplorerError("protocolInvalid");
       project.root = this.upsert(project, node);
       project.rootDirty = false;
-    }
-    return project.root;
+      return project.root;
+    }).finally(() => { if (project.pendingRoot === pending) delete project.pendingRoot; });
+    project.pendingRoot = pending;
+    return pending;
   }
 
   /** In-flight deduplication prevents repeated expansion requests for the same branch. */
@@ -197,8 +207,8 @@ export class MetadataTree {
     return entry.node.parent ? entry.project.nodes.get(nodeKey(entry.node.parent)) : undefined;
   }
 
-  /** Accept a complete backend ancestry without loading sibling lists; partial links still participate in pruning. */
-  acceptAncestry(project: ProjectTree, values: unknown): TreeEntry {
+  /** Decorations can validate an ancestry without materializing it in the visible tree. */
+  parseAncestry(project: ProjectTree, values: unknown): MetadataNode[] {
     if (this.disposed) throw new ExplorerError("obsolete");
     if (!Array.isArray(values) || !values.length || values.length > 128) throw new ExplorerError("protocolInvalid");
     const nodes = values.map(parseNode);
@@ -209,6 +219,12 @@ export class MetadataTree {
         : node.parent !== null || key !== nodeKey(project.info.root))) throw new ExplorerError("protocolInvalid");
       keys.add(key);
     }
+    return nodes;
+  }
+
+  /** Accept a complete backend ancestry without loading sibling lists; partial links still participate in pruning. */
+  acceptAncestry(project: ProjectTree, values: unknown): TreeEntry {
+    const nodes = this.parseAncestry(project, values);
     let parent: TreeEntry | undefined;
     for (const node of nodes) {
       const entry = this.upsert(project, node);

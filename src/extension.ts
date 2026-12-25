@@ -721,8 +721,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
             ? await this.legacyModuleCollections.get(tree, entry, all) : undefined;
           const visible = legacy ? [legacy, ...all] : all;
           if (isForm(entry)) {
-            const rows = await this.forms.children(tree, entry);
-            const queries = await this.queryRows(tree, entry);
+            const { rows, sources } = await this.forms.children(tree, entry);
+            const queries = await this.queryRows(tree, entry, sources);
             const module = rows.some(row => row.target === "form") && !rows.some(row => row.target === "form-module")
               ? visible.find(row => isModuleCollection(row) && row.node.objectCreation !== false) : undefined;
             return tree === this.tree ? [...this.sorting.rows(entry.project, rows, this.treeLanguage,
@@ -764,9 +764,9 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   }
 
   /** Discover persisted query identities through the backend while leaving unsupported template payloads alone. */
-  private async queryRows(tree: MetadataTree, entry: TreeEntry): Promise<QueryEntry[]> {
+  private async queryRows(tree: MetadataTree, entry: TreeEntry, sources?: () => unknown[] | undefined): Promise<QueryEntry[]> {
     if (!isXmlQueryOwner(entry) || this.connection.state.kind !== "ready" || !this.connection.state.queryEditing) return [];
-    try { return queryBranches(entry, await this.queries.discover(tree, entry)); }
+    try { return queryBranches(entry, await this.queries.discover(tree, entry, sources)); }
     catch (error) {
       if (error instanceof ExplorerError && error.domain === "query_failed" && error.details?.reason === "unsupported_structure") return [];
       throw error;

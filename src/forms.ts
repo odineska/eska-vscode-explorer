@@ -7,17 +7,21 @@ export interface FormSource {
   owner: TreeEntry;
   target: "form" | "form-module";
 }
+interface FormBranch {
+  rows: FormSource[];
+  sources(): unknown[] | undefined;
+}
 
 /** Cache form source rows against the lazy branch snapshot, preserving unrelated branches. */
 export class FormSources {
-  private readonly rows = new WeakMap<TreeEntry, { children: TreeEntry[]; pending: Promise<FormSource[]> }>();
+  private readonly rows = new WeakMap<TreeEntry, { children: TreeEntry[]; pending: Promise<FormBranch> }>();
 
   /** Read source availability only when the user expands a form, with concurrent request deduplication. */
-  async children(tree: MetadataTree, owner: TreeEntry): Promise<FormSource[]> {
+  async children(tree: MetadataTree, owner: TreeEntry): Promise<FormBranch> {
     const children = await tree.children(owner);
     const cached = this.rows.get(owner);
     if (cached?.children === children) return cached.pending;
-    const pending = this.load(tree, owner);
+    const pending = this.load(tree, owner, children);
     const row = { children, pending };
     this.rows.set(owner, row);
     try { return await pending; }
@@ -28,13 +32,16 @@ export class FormSources {
   }
 
   /** Preserve Form-before-Module order and show only files confirmed by the backend. */
-  private async load(tree: MetadataTree, owner: TreeEntry): Promise<FormSource[]> {
-    const result = await tree.request(owner.project, "metadata/source", { node: owner.node.id });
-    if (!Array.isArray(result.sources)) throw new ExplorerError("protocolInvalid");
+  private async load(tree: MetadataTree, owner: TreeEntry, children: TreeEntry[]): Promise<FormBranch> {
+    const key = owner.key;
+    const { sources, generation, eventSequence } = await tree.request(owner.project, "metadata/source", { node: owner.node.id });
+    if (!Array.isArray(sources)) throw new ExplorerError("protocolInvalid");
     const rows: FormSource[] = [];
-    if (result.sources.some(isFormPayload)) rows.push({ owner, target: "form" });
-    if (result.sources.some(source => isRecord(source) && isRecord(source.role)
+    if (sources.some(isFormPayload)) rows.push({ owner, target: "form" });
+    if (sources.some(source => isRecord(source) && isRecord(source.role)
       && source.role.kind === "module" && source.role.role === "module")) rows.push({ owner, target: "form-module" });
-    return rows;
+    // Discovery checks this after draining native file events, including on a retry.
+    return { rows, sources: () => owner.children === children && key === owner.key
+      && generation === owner.project.info.generation && eventSequence === owner.project.info.eventSequence ? sources : undefined };
   }
 }

@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { historyGraph, historyDate } from '../out/scm-history-model.js';
+import { historyGraph, historyDate, historyWindow, HISTORY_ROW_HEIGHT } from '../out/scm-history-model.js';
+test('history window retains row identity, visible page edges and offscreen focus without duplicates', () => {
+  const rows = Array.from({ length: 10000 }, (_, index) => ({ index })), height = HISTORY_ROW_HEIGHT;
+  const at = (index, focused) => historyWindow(rows, index * height + 1, 10 * height, focused);
+  const page = at(95, 0);
+  assert.equal(page[0], rows[0]);
+  assert.ok(page.length <= 24);
+  assert.ok(page.includes(rows[99]) && page.includes(rows[100]) && page.includes(rows[105]));
+  assert.ok(at(96).includes(rows[100]));
+  assert.equal(at(0, 9999).at(-1), rows[9999]);
+  assert.deepEqual(at(95, 100), at(95));
+  assert.deepEqual(historyWindow([], 0, 1000, 0), []);
+});
 const commit = (id, ...parents) => ({ id, parents });
 test('merge parents retain lanes through continuation pages and converge', () => {
   const first = [commit('merge', 'left', 'right'), commit('left', 'base')];

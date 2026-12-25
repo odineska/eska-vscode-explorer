@@ -49,6 +49,7 @@ export class QueryTabs implements vscode.FileSystemProvider {
   private readonly inputGrants = new WeakMap<vscode.TextDocument, Thenable<void>>();
   private readonly removals = new Set<string>();
   private readonly gates = new Map<string, Promise<unknown>>();
+  private readonly discoveries = new WeakMap<TreeEntry, { pending: Promise<QueryHeader[]>; current(): boolean }>();
   private recovery: QueryRecovery | undefined;
   private recoveryEndpoint: RecoveryEndpoint | undefined;
   private recoveryAvailable = false;
@@ -97,11 +98,34 @@ export class QueryTabs implements vscode.FileSystemProvider {
   }
 
   /** XML discovery is lazy, uses the current editor buffer, and releases every transient backend document. */
-  async discover(tree: MetadataTree, entry: TreeEntry): Promise<QueryHeader[]> {
-    if (!tree.connection.recovery?.sessions) return [];
-    return this.serial(entry.key, async () => {
-      return await this.withDocument(tree, entry.project, () => xmlQueryOwner(tree, entry), document => document.list()) ?? [];
+  async discover(tree: MetadataTree, entry: TreeEntry, sources?: () => unknown[] | undefined): Promise<QueryHeader[]> {
+    // A join bypasses withDocument's own input barrier. First deliver any queued invalidation.
+    if (this.discoveries.has(entry)) await tree.synchronizeInputs();
+    const endpoint = tree.connection.recovery;
+    if (!endpoint?.sessions) return [];
+    if (this.disposed || tree !== this.currentTree()) throw new ExplorerError("obsolete");
+    const previous = this.discoveries.get(entry);
+    if (previous?.current()) return previous.pending;
+
+    const { generation, eventSequence } = entry.project.info;
+    const key = entry.key;
+    let application = this.application();
+    let buffer: { document: vscode.TextDocument; version: number } | undefined;
+    const pending = this.serial(key, async () => {
+      return await this.withDocument(tree, entry.project, () => xmlQueryOwner(tree, entry, sources?.()),
+        document => document.list(), (document, selected) => {
+          buffer = { document, version: document.version };
+          application = selected;
+        }) ?? [];
     });
+    // An intervening open must keep its place in the per-owner queue.
+    const gate = this.gates.get(key);
+    this.discoveries.set(entry, { pending, current: () => tree === this.currentTree() && endpoint === tree.connection.recovery
+      && entry.key === key && gate !== undefined && gate === this.gates.get(key) && application === this.application()
+      && generation === entry.project.info.generation && eventSequence === entry.project.info.eventSequence
+      && (!buffer || !buffer.document.isClosed && buffer.document.version === buffer.version) });
+    try { return await pending; }
+    finally { if (this.discoveries.get(entry)?.pending === pending) this.discoveries.delete(entry); }
   }
 
   /** Focus an existing session or close its previous query through the editor's native dirty-close prompt. */
@@ -701,7 +725,8 @@ export class QueryTabs implements vscode.FileSystemProvider {
 
   /** No document handle survives discovery, save, cancellation or a thrown callback. */
   private async withDocument<T>(tree: MetadataTree, project: ProjectTree,
-    locate: () => Promise<QueryOwnerView | undefined>, action: (document: QueryDocument, owner: QueryOwnerView) => Promise<T>): Promise<T | undefined> {
+    locate: () => Promise<QueryOwnerView | undefined>, action: (document: QueryDocument, owner: QueryOwnerView) => Promise<T>,
+    opening?: (document: vscode.TextDocument, application: string | undefined) => void): Promise<T | undefined> {
     let owner: QueryOwnerView | undefined;
     for (let attempt = 0; attempt < 3; attempt++) {
       await tree.synchronizeInputs();
@@ -727,6 +752,7 @@ export class QueryTabs implements vscode.FileSystemProvider {
     this.requiredRecovery();
     const client = new QueryClient(tree.connection, tree.session.sessionId, owner.entry.project, state.queryEditing);
     const application = this.application();
+    opening?.(owner.document, application);
     const document = await client.open({ node: owner.entry.node.id, source: owner.source,
       version: String(owner.document.version), text: owner.document.getText(), ...(application ? { application } : {}) });
     try {

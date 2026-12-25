@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspectorType, inspectorTypeDetails, technicalType } from '../webview/forms/inspector-type.mjs';
 import { attributeFor, canExpandData, commandFor, dataRows, indexInspector, inspectorTerms, treeRows } from '../webview/forms/inspector-model.mjs';
-import { prepare, FORM_NS } from '../webview/forms/model.mjs';
+import { prepare, FORM_NS, visibleElementKeys } from '../webview/forms/model.mjs';
 import { parseInspectorState } from '../out/form-preview/inspector-state.js';
 
 const schema = 'http://www.w3.org/2001/XMLSchema';
 const config = 'http://v8.1c.ru/8.1/data/enterprise/current-config';
 const core = 'http://v8.1c.ru/8.1/data/core';
 const source = 'a'.repeat(64);
+test('Shift selection uses first visible occurrences in preview order', () => {
+  const surface = (element, visible = true) => ({ dataset: { element }, getClientRects: () => visible ? [{}] : [] });
+  const duplicate = { dataset: { element: 'a' }, getClientRects: () => assert.fail('duplicate measurement') };
+  assert.deepEqual(visibleElementKeys([surface('b', false), surface('a'), surface('b'), duplicate, surface('c', false)]), ['a', 'b']);
+});
 const strings = { form: 'Форма', 'dataType.string': 'Строка', 'dataType.number': 'Число', 'dataType.boolean': 'Булево',
   'dataType.date': 'Дата', 'dataType.time': 'Время', 'dataType.dateTime': 'Дата и время', 'dataType.composite': 'Составной',
   'dataType.CatalogRef': 'СправочникСсылка', 'dataType.DocumentObject': 'ДокументОбъект', 'dataType.EnumRef': 'ПеречислениеСсылка',

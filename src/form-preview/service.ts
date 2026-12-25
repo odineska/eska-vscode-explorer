@@ -459,7 +459,7 @@ export class FormPreviewService implements vscode.Disposable {
     if (!await movePreviewToNewWindow(frame.panel)) { view.notice = this.strings().floatFailed!; this.publish(view); }
   }
   private async documentChanged(document: vscode.TextDocument): Promise<void> {
-    if (this.disposed || document.uri.scheme !== "file") return;
+    if (this.disposed || !this.views.size || document.uri.scheme !== "file") return;
     const file = await realpath(document.uri.fsPath).catch(() => document.uri.fsPath);
     const path = sourceKey(file);
     for (const view of this.views.values()) if (view.inputs.has(path) || sourceKey(view.path) === path

@@ -34,7 +34,7 @@ function setup(mode, byRole, many = 1, restrictions, relations) {
     } },
   };
   const editor = new RoleRightsEditor(api, () => mode === "readonly", uri(root));
-  const tree = { request: async (scope, method, args) => {
+  const tree = { async synchronizeInputs() {}, request: async (scope, method, args) => {
     assert.equal(scope, project);
     calls.push([method, args]);
     if (method === "metadata/roleRights" && args.includeRestrictions === true && restrictions) return restrictions(args);
@@ -401,6 +401,7 @@ test("bounded viewport changes keep selection, cannot discard a draft, and honor
   const f = setup("apply",false,40);
   await f.run();
   await f.action("pageSize",{size:10_000});
+  assert.equal(f.calls.length, 1 + 32, "only new pairs fetched on grow");
   assert.equal(f.last().pageSize,32);
   assert.equal(f.last().rows.length,32);
   await f.action("page",{delta:1});
@@ -413,9 +414,24 @@ test("bounded viewport changes keep selection, cannot discard a draft, and honor
   assert.equal(f.last().pageSize,32);
   assert.equal(f.last().draft.length,1);
   await f.action("reset");
+  const reads = f.calls.length;
   await f.action("pageSize",{size:16});
+  assert.equal(f.calls.length, reads, "same pairs on the shorter final page");
   assert.equal(f.last().pageSize,16);
   assert.equal(f.last().focus,last.id);
   await f.action("page",{delta:1});
   assert.equal(f.last().offset,32);
+});
+
+test("a viewport change reuses only rows of the same metadata generation", async () => {
+  const f = setup("apply", false, 32);
+  await f.run();
+  f.change();
+  const before = f.calls.length;
+  await f.action("pageSize", { size: 12 });
+  assert.equal(f.calls.length - before, 12);
+  assert.equal(f.last().rows.length, 12);
+  await f.action("pageSize", { size: 8 });
+  assert.equal(f.calls.length - before, 12);
+  assert.equal(f.last().rows.length, 8);
 });

@@ -195,11 +195,12 @@ function App() {
           <table>
             <thead><tr><th scope="col">{mode() === "object" ? t("Роль", "Role") : t("Объект", "Object")}</th>
               <For each={columns()}>{name => <th scope="col">{label(name)}</th>}</For></tr></thead>
-            <tbody hidden={state().relationStatus === "loading"}><For each={state().rows}>{row =>
-              <tr data-permission-row={row.id} class={row.id === state().focus ? "focused" : ""}>
+            <tbody hidden={state().relationStatus === "loading"}><For each={state().rows}>{row => {
+              const rights = createMemo(() => new Map(row.rights.map(right => [right.name, right])));
+              return <tr data-permission-row={row.id} class={row.id === state().focus ? "focused" : ""}>
                 <th scope="row"><button title={caption(row)} disabled={waiting()} onClick={() => { setSelected(""); send("focus", { id: row.id }); }}>{caption(row)}</button></th>
                 <For each={columns()}>{name => {
-                  const right = () => row.rights.find(item => item.name === name);
+                  const right = () => rights().get(name);
                   const changed = () => row.id === state().focus && draft().has(name);
                   const granted = () => changed() ? draft().get(name) : right()?.enabled;
                   const title = (r: Right) => `${caption(row)} · ${label(name)} · ${description(r, changed() ? draft().get(name) : undefined)}`;
@@ -212,8 +213,8 @@ function App() {
                       }}><span class="permission-mark" aria-hidden="true">{mark(r(), changed() ? draft().get(name) : undefined)}</span><Show when={r().restricted}><span class="rls" aria-hidden="true">RLS</span></Show></button>
                   }</Show></td>;
                 }}</For>
-              </tr>
-            }</For></tbody>
+              </tr>;
+            }}</For></tbody>
           </table>
         </div>
         </>}>

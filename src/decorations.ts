@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { sep } from "node:path";
 import { isRecord, isWirePath } from "./protocol.js";
 import { nativePath, isFormPayload } from "./source.js";
-import { relativeFile } from "./reveal.js";
+import { relativeFile, sourceAncestry } from "./reveal.js";
 import { message } from "./messages.js";
 import { gitStatus, type GitStatus } from "./git-status.js";
 import { GitRepositories } from "./git-api.js";
@@ -10,7 +10,12 @@ import type { FormSource } from "./forms.js";
 import { nodeKey, type MetadataTree, type ProjectTree, type TreeEntry } from "./tree.js";
 
 type Entry = TreeEntry | FormSource;
-interface Snapshot { files: Map<string, GitStatus>; names: Set<string>; sortedPaths?: string[] }
+// One sequential reverse lookup per path is useful for small edits only.
+const MAX_ANCESTRY_LOOKUPS = 8;
+interface Snapshot {
+  files: Map<string, GitStatus>; names: Set<string>; sortedPaths?: string[];
+  paths: string[]; collections?: Set<string> | null;
+}
 
 /** Compare paths using the same host rules as source navigation. */
 function comparable(value: string): string { return process.platform === "win32" ? value.toLowerCase() : value; }
@@ -109,6 +114,7 @@ export class GitDecorations implements vscode.FileDecorationProvider, vscode.Dis
     const cached = this.snapshots.get(project);
     if (cached) return cached;
     const files = new Map<string, GitStatus>();
+    const paths: string[] = [];
     const root = nativePath(project.info.sourcePath);
     for (const repository of this.git.api?.repositories ?? []) {
       const state = repository.state;
@@ -122,14 +128,37 @@ export class GitDecorations implements vscode.FileDecorationProvider, vscode.Dis
           if (!path) continue;
           const key = comparable(path);
           const previous = files.get(key);
+          if (!previous && paths.length < MAX_ANCESTRY_LOOKUPS) paths.push(path);
           if (!previous || previous.priority <= status.priority) files.set(key, status);
         }
       }
     }
-    const snapshot: Snapshot = { files, names: new Set() };
+    const snapshot: Snapshot = { files, names: new Set(), paths };
     for (const path of files.keys()) for (const part of path.split(sep)) snapshot.names.add(part.replace(/\.xml$/i, ""));
     this.snapshots.set(project, snapshot);
     return snapshot;
+  }
+
+  /** Only a complete set of backend paths proves that another root section is clean.
+   * Deleted, undeclared, ambiguous and unsupported sources keep the original lookup. */
+  private async changedCollections(tree: MetadataTree, project: ProjectTree, snapshot: Snapshot, epoch: number): Promise<Set<string> | null> {
+    if (snapshot.paths.length !== snapshot.files.size) return null;
+    const collections = new Set<string>();
+    try {
+      for (const path of snapshot.paths) {
+        const result = await sourceAncestry(tree, project, path);
+        if (!result || epoch !== this.epoch) return null;
+        const nodes = tree.parseAncestry(project, result.nodes);
+        const target = nodes.at(-1)!.id;
+        if (result.role.kind === "module" ? target.kind !== "module" || target.role !== result.role.role
+          || !nodes.some(node => node.id.kind === "object" && node.id.objectId === target.owner)
+          : target.kind !== "object") return null;
+        // A root descriptor can also contain inline declarations in other branches.
+        if (nodes[1]?.id.kind !== "collection") return null;
+        for (const node of nodes) if (node.id.kind === "collection") collections.add(nodeKey(node.id));
+      }
+      return collections;
+    } catch { return null; }
   }
 
   /** Use server-provided source paths for exact files and descriptor-owned directories. */
@@ -141,6 +170,11 @@ export class GitDecorations implements vscode.FileDecorationProvider, vscode.Dis
     if (!snapshot.files.size) return undefined;
     if (!owner.node.parent) return this.descendant();
     if (!("owner" in entry) && owner.node.id.kind === "collection") {
+      if (!owner.children && owner.node.id.owner === owner.project.info.root.objectId) {
+        if (snapshot.collections === undefined) snapshot.collections = await this.changedCollections(tree, owner.project, snapshot, epoch);
+        if (epoch !== this.epoch) return undefined;
+        if (snapshot.collections) return snapshot.collections.has(nodeKey(owner.node.id)) ? this.descendant() : undefined;
+      }
       for (const child of await tree.children(owner)) {
         if (epoch !== this.epoch) return undefined;
         try { if (await this.resolve(tree, child, epoch)) return this.descendant(); }

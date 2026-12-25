@@ -34,7 +34,8 @@ export function ConstructorApp(props) {
     controller.post({type:'locate', target:{kind:'offset',offset:range.cloneContents().textContent.length},navigate:true});
   }
 
-  const fragments = createMemo(() => view()?.state.features.linkedText ? (view().state.model.statements ?? []).flatMap(owner => owner.clauses.flatMap(clause => clause.items.map(item => ({
+  const linkedModel = createMemo(() => view()?.state.features.linkedText ? view().state.model : undefined);
+  const fragments = createMemo(() => linkedModel() ? (linkedModel().statements ?? []).flatMap(owner => owner.clauses.flatMap(clause => clause.items.map(item => ({
     selection:{statement:owner.index,clause:clause.index,item:item.index},range:item.range
   })))).sort((a,b) => a.range.start-b.range.start) : []);
 
