@@ -27,6 +27,74 @@ function exited(pid) {
   catch (error) { if (error.code === "ESRCH") return true; throw error; }
 }
 
+/** Keep bounded evidence from the installed client; do not relax the native provider assertion. */
+function traceDocumentSymbols(language) {
+  const events = [], create = language.readingMiddleware;
+  const snapshot = () => ({
+    model: language.modelRevision, epoch: language.session?.documents?.epoch,
+    configurationPending: language.configurationPending, revision: language.revision,
+  });
+  const summarize = value => value === undefined ? "undefined" : value === null ? "null"
+    : Array.isArray(value) ? value.map(item => item?.name ?? item?.kind ?? typeof item).slice(0, 8) : typeof value;
+  const add = (phase, details = {}) => {
+    if (events.length >= 64) events.shift();
+    events.push({ phase, ...snapshot(), ...details });
+  };
+  language.readingMiddleware = function (...args) {
+    const middleware = create.apply(this, args);
+    const originalProvide = middleware.provideDocumentSymbols, originalSend = middleware.sendRequest;
+    middleware.provideDocumentSymbols = async (doc, token, next) => {
+      add("provider:start", { file: path.basename(doc.uri.fsPath), version: doc.version, cancelled: token.isCancellationRequested });
+      try {
+        const result = await originalProvide(doc, token, async (...values) => {
+          add("provider:next");
+          const value = await next(...values);
+          add("provider:next-result", { value: summarize(value) });
+          return value;
+        });
+        add("provider:end", { value: summarize(result), cancelled: token.isCancellationRequested });
+        return result;
+      } catch (error) { add("provider:error", { error: String(error) }); throw error; }
+    };
+    middleware.sendRequest = async (type, params, token, next) => {
+      const method = typeof type === "string" ? type : type.method;
+      if (method !== "textDocument/documentSymbol") return originalSend(type, params, token, next);
+      add("request:start", { cancelled: token?.isCancellationRequested });
+      try {
+        const result = await originalSend(type, params, token, async (...values) => {
+          add("request:upstream");
+          const value = await next(...values);
+          add("request:upstream-result", { value: summarize(value) });
+          return value;
+        });
+        add("request:end", { value: summarize(result) });
+        return result;
+      } catch (error) { add("request:error", { error: String(error), code: error?.code }); throw error; }
+    };
+    return middleware;
+  };
+  const bounded = async action => {
+    let timer;
+    try {
+      const value = await Promise.race([action(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("diagnostic deadline")), 3000); })]);
+      return { value: summarize(value) };
+    } catch (error) { return { error: String(error) }; }
+    finally { clearTimeout(timer); }
+  };
+  return {
+    restore: () => { language.readingMiddleware = create; },
+    async failure(document, session) {
+      const prior = events.slice();
+      const provider = session.client.getFeature("textDocument/documentSymbol")?.getProvider(document);
+      const direct = await bounded(() => session.client.sendRequest("textDocument/documentSymbol", { textDocument: { uri: document.uri.toString() } }));
+      const token = new vscode.CancellationTokenSource();
+      const registered = provider ? await bounded(() => provider.provider.provideDocumentSymbols(document, token.token)) : { error: "provider-not-registered" };
+      token.cancel(); token.dispose();
+      return { prior, direct, registered, final: events.slice(-16), state: snapshot() };
+    },
+  };
+}
+
 /** The only language provider in this profile is the installed/development Explorer and its real upstream server. */
 exports.run = async function () {
   const fixture = JSON.parse(process.env.ESKA_HOST_FIXTURE);
@@ -35,6 +103,7 @@ exports.run = async function () {
   const { file, text } = fixture.languageSource;
   const extension = vscode.extensions.all.find(value => value.packageJSON.name === "eska-explorer");
   const explorer = await extension.activate();
+  const symbolTrace = traceDocumentSymbols(explorer.language);
   await until(() => explorer.connection.state.kind === "ready", () => `metadata ready: ${JSON.stringify({
     connection: explorer.connection.state, project: explorer.tooling.states.project,
     selecting: explorer.selecting, attempted: explorer.attempted, aborted: explorer.connecting?.signal.aborted,
@@ -81,10 +150,17 @@ exports.run = async function () {
     return values?.some(value => (value.uri ?? value.targetUri).fsPath === file && (value.range ?? value.targetSelectionRange).start.line === 1) && values;
   }, "definition points at the expected declaration");
   let observedSymbols;
-  const symbols = await until(async () => {
-    const values = observedSymbols = await vscode.commands.executeCommand("vscode.executeDocumentSymbolProvider", uri);
-    return values?.some(value => value.name === "Проверка") && values;
-  }, () => `document symbols: ${JSON.stringify({ observedSymbols, capability: capabilities.documentSymbolProvider })}`);
+  let symbols;
+  try {
+    symbols = await until(async () => {
+      const values = observedSymbols = await vscode.commands.executeCommand("vscode.executeDocumentSymbolProvider", uri);
+      return values?.some(value => value.name === "Проверка") && values;
+    }, () => `document symbols: ${JSON.stringify({ observedSymbols, capability: capabilities.documentSymbolProvider })}`);
+  } catch (error) {
+    const trace = await symbolTrace.failure(document, session);
+    throw new Error(`${error.message}
+Symbol trace: ${JSON.stringify(trace)}`, { cause: error });
+  } finally { symbolTrace.restore(); }
   const completion = await until(async () => {
     const value = await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", uri, position);
     return value?.items?.some(item => (typeof item.label === "string" ? item.label : item.label.label) === "Проверка") && value;
