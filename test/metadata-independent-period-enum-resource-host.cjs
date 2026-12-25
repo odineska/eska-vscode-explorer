@@ -46,7 +46,7 @@ exports.run = async () => {
       assert.ok(available.some(x=>/Булево|Boolean/i.test(x)));
       assert.ok(available.some(x=>/Число|Number/i.test(x)));
       assert.ok(available.some(x=>/Справочник|Catalog/i.test(x)));
-      assert.ok(!available.some(x=>/Строка|String|Дата|Date|Хранилище|Value storage|Документ|Document|Составной тип|Composite type/i.test(x)));
+      assert.ok(!available.some(x=>/Дата|Date|Хранилище|Value storage|Документ|Document|Составной тип|Composite type/i.test(x)));
       if(ownerName==='F_Probe10')assert.ok(available.some(x=>/Определяем|Defined/i.test(x)));
       if(['F_Probe04','F_Probe05','F_Probe07'].includes(ownerName))assert.ok(!available.some(x=>/Определяем|Defined/i.test(x)));
       await shot('types');

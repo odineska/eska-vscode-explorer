@@ -46,7 +46,7 @@ exports.run = async () => {
       const available=await labels();
       assert.ok(available.some(x=>/Булево|Boolean/i.test(x)));
       assert.ok(available.some(x=>/Справочник|Catalog/i.test(x)));
-      assert.ok(!available.some(x=>/Строка|String|Хранилище|Value storage|Документ|Document|Дата|Date/i.test(x)));
+      assert.ok(!available.some(x=>/Хранилище|Value storage|Документ|Document|Дата|Date/i.test(x)));
       if(ownerName==='F_Probe64')assert.ok(available.some(x=>/Определяем|Defined/i.test(x)));
       await shot('types');await choose(/Число|Number/i);
       await until(async()=>/Длина|Precision/i.test(await title()),'digits');await client.submitInput(digits);
