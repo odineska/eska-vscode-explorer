@@ -45,7 +45,7 @@ try {
     ...(["scm-view-host.cjs", "scm-host.cjs", "decorations-host.cjs", "project-commands-host.cjs", "support-visual-host.cjs"].includes(basename(suite))
       ? { "eska.explorer.scm.mode": "both" } : {}),
   }));
-  const periodic = /^metadata-periodic-(string|reference)-attribute-host\.cjs$/.exec(basename(suite));
+  const periodic = /^metadata-periodic-(string|reference|date)-attribute-host\.cjs$/.exec(basename(suite));
   const fixture = periodic
     ? await (await import(`./metadata-periodic-${periodic[1]}-attribute-fixture.mjs`)).createFixture(join(root, "project"))
     : await createTreeProject(join(root, "project"), ["language-reference-host.cjs", "language-library-host.cjs", "language-add-host.cjs"].includes(basename(suite)) ? "processing" : process.env.ESKA_HOST_PROJECT_TYPE ?? "configuration");

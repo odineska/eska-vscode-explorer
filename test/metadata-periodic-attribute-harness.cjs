@@ -7,7 +7,6 @@ const vscode = require('vscode');
 const { frame, until } = require('./webview-host.cjs');
 const { connectWorkbench } = require('./query-constructor-dom.cjs');
 
-const name = 'НовоеПоле';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 async function fileHash(file) {
   const hash = createHash('sha256');
@@ -31,30 +30,33 @@ const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs);
 const progressVisible = "[...document.querySelectorAll('.part.sidebar .monaco-progress-container.active')].some(x => x.getClientRects().length)";
 
 // Observe the wizard's own RPCs. Never create a replacement plan or repeat a write.
-function observe(tree, owner, onSlowSchema) {
-  const original = tree.request, calls = [];
+function observe(tree, owner, onResponse) {
+  const original = tree.request, calls = [], schemas = [];
   tree.request = async function (project, method, params, ...rest) {
     const call = { method, params };
+    if (method === 'metadata/creationSchema') schemas.push(call);
     if (method === 'metadata/previewCreate' || method === 'metadata/create') calls.push(call);
     const value = await original.call(this, project, method, params, ...rest);
-    if (method === 'metadata/creationSchema' && params.owner === owner && onSlowSchema) await onSlowSchema();
+    if (onResponse && (method === 'metadata/creationSchema' && params.owner === owner
+      || method === 'metadata/previewCreate' && params.request.owner === owner)) await onResponse(method);
     call.value = value;
     return value;
   };
-  return { calls, restore() { tree.request = original; } };
+  return { calls, schemas, restore() { tree.request = original; } };
 }
 
-function checkInsertion(original, updated, type, synonym) {
+function checkInsertion(original, updated, kind, name, type, synonym) {
   const xml = updated.toString('utf8');
-  const added = [...xml.matchAll(/<Attribute\b[^>]*>[\s\S]*?<\/Attribute>/g)]
+  const tag = kind === 'resource' ? 'Resource' : 'Attribute';
+  const added = [...xml.matchAll(new RegExp('<' + tag + '\\b[^>]*>[\\s\\S]*?</' + tag + '>', 'g'))]
     .filter(match => match[0].includes('<Name>' + name + '</Name>'));
   assert.equal(added.length, 1);
   const [{ index, 0: block }] = added;
-  const uuid = block.match(/^<Attribute uuid="([0-9a-f-]{36})">/)?.[1];
-  assert.ok(uuid && !original.includes(uuid), 'fresh Attribute UUID');
+  const uuid = block.match(/^<(?:Attribute|Resource) uuid="([0-9a-f-]{36})">/)?.[1];
+  assert.ok(uuid && !original.includes(uuid), 'fresh ' + tag + ' UUID');
   assert.deepEqual(block.replace(/>\s+</g, '><').match(/<Type>.*?<\/Type>/g), [type]);
   assert.deepEqual(block.match(/<Indexing>.*?<\/Indexing>/g), ['<Indexing>DontIndex</Indexing>']);
-  assert.deepEqual(block.match(/<FillChecking>.*?<\/FillChecking>/g), ['<FillChecking>DontCheck</FillChecking>']);
+  if (kind === 'attribute') assert.deepEqual(block.match(/<FillChecking>.*?<\/FillChecking>/g), ['<FillChecking>DontCheck</FillChecking>']);
   assert.doesNotMatch(block, /TypeSet/);
   if (synonym) {
     const content = synonym.replaceAll('&', '&amp;');
@@ -71,14 +73,14 @@ function checkInsertion(original, updated, type, synonym) {
     if (updated.subarray(offset, offset + size).toString().trim() === block
       && Buffer.concat([updated.subarray(0, offset), updated.subarray(offset + size)]).equals(original)) return uuid;
   }
-  assert.fail('previous owner bytes changed outside the inserted Attribute');
+  assert.fail('previous owner bytes changed outside the inserted field');
 }
 
 // run-host installs the VSIX and verifies its runtime before starting this suite.
-exports.runPeriodic = async ({ inspect, choose }) => {
+exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', delay, guard }) => {
   const { source, root, owners, controls, length } = JSON.parse(process.env.ESKA_HOST_FIXTURE);
   const mode = process.env.ESKA_CREATE_MODE ?? 'apply';
-  assert.ok(['baseline', 'cancel', 'apply'].includes(mode));
+  assert.ok(['baseline', 'cancel', 'apply'].includes(mode) || (mode === 'guard' && guard));
   const dest = process.env.ESKA_SCREENSHOT_DIR;
   const before = await snapshot(source, dest && path.join(dest, 'before'));
   const expected = { ...before };
@@ -93,11 +95,16 @@ exports.runPeriodic = async ({ inspect, choose }) => {
   const binarySha256 = await fileHash(executable);
   const client = await connectWorkbench(until);
   const ru = vscode.env.language.startsWith('ru');
+  if (process.env.ESKA_HOST_LOCALE) assert.equal(vscode.env.language.split('-')[0], process.env.ESKA_HOST_LOCALE);
   const locale = ru ? 'ru-RU' : 'en-US';
   const title = () => client.evaluate("document.activeElement?.matches('.quick-input-widget input') && document.querySelector('.quick-input-title')?.textContent.trim()");
   const labels = () => client.evaluate("[...document.querySelectorAll('.quick-input-widget .monaco-list-row')].filter(row=>row.getClientRects().length).map(row=>row.innerText.trim())");
   const prompt = label => until(async () => await title() === label, 'native prompt ' + label);
   const cases = [], checks = [];
+  const notifications = [];
+  const listener = app.connection.onNotification((method, params) => {
+    if (method === 'metadata/changed') notifications.push(params);
+  });
   let current, review, trace, comparing = false;
   const unexpectedXml = [];
   const watcher = vscode.window.tabGroups.onDidChangeTabs(event => {
@@ -145,7 +152,7 @@ exports.runPeriodic = async ({ inspect, choose }) => {
     await client.evaluate(`for (const panel of document.querySelectorAll('.part.sidebar .pane-header[aria-expanded=true]'))
       if (!panel.textContent.includes('ESKA')) panel.click()`);
     for (current of owners) {
-      const { ownerName } = current;
+      const { ownerName, kind = 'attribute' } = current;
       const id = 'information-register:' + ownerName;
       const relative = path.join('InformationRegisters', ownerName + '.xml');
       const file = path.join(source, relative);
@@ -155,14 +162,15 @@ exports.runPeriodic = async ({ inspect, choose }) => {
       const registers = (await app.getChildren(project)).find(e => e.node?.id.collection?.metadataKind === 'information-register');
       const owner = (await app.getChildren(registers)).find(e => e.node?.id.objectId === id);
       assert.ok(owner, id);
-      const attributes = (await app.getChildren(owner)).find(e => e.node?.id.collection?.metadataKind === 'attribute');
-      assert.ok(attributes, 'Attributes collection of ' + id);
+      const collection = (await app.getChildren(owner)).find(e => e.node?.id.collection?.metadataKind === kind);
+      assert.ok(collection, kind + ' collection of ' + id);
       await vscode.commands.executeCommand('eska.explorer.projects.focus');
       await app.expandRootForReveal(app.tree, owner.project);
-      await app.revealInView(app.tree, attributes, { select: true, focus: true });
-      await until(() => app.view.selection[0]?.key === attributes.key, 'selected Attributes of ' + id);
-      assert.deepEqual(app.view.selection[0].node.id, attributes.node.id);
-      const schema = await app.tree.request(owner.project, 'metadata/creationSchema', { owner: id, kind: 'attribute' });
+      await app.revealInView(app.tree, collection, { select: true, focus: true });
+      await until(() => app.view.selection[0]?.key === collection.key, 'selected ' + kind + ' of ' + id);
+      assert.deepEqual(app.view.selection[0].node.id, collection.node.id);
+      const schemaRequest = kind === 'resource' ? { owner: id } : { owner: id, kind };
+      const schema = await app.tree.request(owner.project, 'metadata/creationSchema', schemaRequest);
       const { primitiveTypes, fieldCaptions } = schema.capabilities;
       const primitives = primitiveTypes.map(type => type.default.kind);
       const references = schema.references.map(ref => ref.caption[locale]);
@@ -171,19 +179,28 @@ exports.runPeriodic = async ({ inspect, choose }) => {
       if (inspect) await inspect({ app, project: owner.project, controls, schema, result, mode, checks, client });
       noXml();
       await shot('01-tree');
-      // The separate legacy control holds one genuine response so a fast local
-      // backend can exercise the delayed progress indicator. Matrix runs are unpaced.
-      trace = observe(app.tree, id, ownerName === 'Legacy' ? async () => {
-        await until(() => client.evaluate(progressVisible), 'tree progress during schema request');
-        await shot('01-progress');
+      const eventStart = notifications.length;
+      // Hold genuine responses only in designated progress checks.
+      trace = observe(app.tree, id, async method => {
+        const legacy = ownerName === 'Legacy' && method === 'metadata/creationSchema';
+        if (!legacy && !delay?.(mode, ownerName, method)) return;
+        await until(() => client.evaluate(progressVisible), 'tree progress during ' + method);
+        // The container can become active before the workbench paints its delayed badge.
+        if (!legacy) await until(() => client.evaluate(`[...document.querySelectorAll('.activitybar .progress-badge')]
+          .some(x => x.getClientRects().length)`), 'visible activity badge during ' + method);
+        await shot(legacy ? '01-progress' : 'progress-' + method.split('/')[1]);
+        (result.progressMethods ??= []).push(method);
         result.progressObserved = true;
-      } : undefined);
+      });
       // No explicit command argument: the command must honor the selected collection.
       const started = performance.now();
       const pending = vscode.commands.executeCommand('eska.explorer.createObject');
       const choice = await choose({ client, title, labels, prompt, shot, locale, ru, mode, name, length,
         result, fieldCaptions, schema, started });
       assert.equal(Boolean(choice), mode !== 'baseline');
+      assert.deepEqual(trace.schemas, [{ method: 'metadata/creationSchema', params: schemaRequest, value: schema }]);
+      result.schemaRequest = trace.schemas[0].params;
+      let verifyGuard;
       if (choice) {
         const { reviewType, type, synonym } = choice;
         await prompt(fieldCaptions.synonym[locale]);
@@ -193,7 +210,7 @@ exports.runPeriodic = async ({ inspect, choose }) => {
         await client.key('Enter', 'Enter', 13);
         review = await reviewFrame();
         const text = key => review.evaluate('document.getElementById(' + JSON.stringify(key) + ').textContent');
-        assert.equal(await text('title'), (ru ? 'Реквизит: ' : 'Attribute: ') + name);
+        assert.equal(await text('title'), schema.kindOptions.find(item => item.value === kind).caption[locale] + ': ' + name);
         assert.equal(await text('source'), ru ? 'Сравнить XML' : 'Compare XML');
         assert.equal(await text('accept'), ru ? 'Создать' : 'Create');
         assert.equal(await text('cancel'), ru ? 'Отмена' : 'Cancel');
@@ -201,7 +218,10 @@ exports.runPeriodic = async ({ inspect, choose }) => {
         assert.deepEqual(trace.calls.map(call => call.method), ['metadata/previewCreate']);
         const plan = trace.calls[0].value;
         assert.equal(plan.prepared.request.owner, id);
+        assert.equal(plan.prepared.request.kind, kind);
+        assert.deepEqual(plan.prepared.request, trace.calls[0].params.request);
         assert.equal(plan.prepared.request.snapshot, result.beforeSha256);
+        if (choice.types) assert.deepEqual(plan.prepared.request.types, choice.types);
         if (result.target) {
           const object = 'catalog:' + result.target;
           assert.deepEqual(plan.prepared.request.types, [{ kind: 'reference', object }]);
@@ -216,27 +236,35 @@ exports.runPeriodic = async ({ inspect, choose }) => {
         noXml();
         assert.deepEqual(await fs.readFile(file), original);
         await shot('04-review');
-        if (mode === 'apply') {
+        if (mode === 'apply' || choice.compare) {
           const preview = await compare(original);
           assert.equal(await text('changes'), result.review);
-          result.uuid = checkInsertion(original, preview, type, synonym);
+          result.uuid = checkInsertion(original, preview, kind, name, type, synonym);
           result.previewSha256 = digest(preview);
           assert.equal(result.uuid, plan.prepared.identity.uuid);
           assert.equal(result.previewSha256, plan.prepared.expectedOutputSnapshot);
         }
         assert.deepEqual(await fs.readFile(file), original);
-        await button(mode === 'apply' ? 'accept' : 'cancel');
+        if (mode === 'guard') verifyGuard = await guard({ file, result, original, client, ru });
+        await button(mode === 'cancel' ? 'cancel' : 'accept');
         review.close();
         review = undefined;
       }
       await pending;
+      if (verifyGuard) expected[relative] = digest(await verifyGuard());
       trace.restore();
       result.methods = trace.calls.map(call => call.method);
-      assert.deepEqual(result.methods, mode === 'baseline' ? [] : mode === 'cancel'
+      assert.deepEqual(result.methods, mode === 'baseline' ? [] : mode !== 'apply'
         ? ['metadata/previewCreate'] : ['metadata/previewCreate', 'metadata/create']);
+      result.notifications = notifications.slice(eventStart);
+      if (dest) await fs.writeFile(path.join(dest, ownerName + '-rpc.json'),
+        JSON.stringify([...trace.schemas, ...trace.calls], null, 2));
       if (mode === 'apply') {
+        assert.ok(result.notifications.some(event => event.projectId === owner.project.info.projectId
+          && event.eventSequence === trace.calls[1].value.eventSequence && event.affected.includes(id)));
         assert.deepEqual(trace.calls[1].params.prepared, trace.calls[0].value.prepared);
         assert.equal(trace.calls[1].value.snapshot, result.previewSha256);
+        assert.equal(trace.calls[1].value.uuid, result.uuid);
       }
       trace = undefined;
       await until(async () => !app.support.loading && !(await title()) && !await client.evaluate(progressVisible),
@@ -245,14 +273,16 @@ exports.runPeriodic = async ({ inspect, choose }) => {
       noXml();
       const after = await fs.readFile(file);
       result.afterSha256 = digest(after);
-      if (mode !== 'apply') assert.deepEqual(after, original);
-      else {
+      if (mode !== 'apply') {
+        assert.equal(result.afterSha256, expected[relative]);
+        if (mode !== 'guard') assert.equal(app.view.selection[0]?.key, collection.key);
+      } else {
         assert.equal(result.afterSha256, result.previewSha256, 'exact reviewed bytes');
-        const created = id + '/attribute:' + name;
+        const created = id + '/' + kind + ':' + name;
         await until(() => app.view.selection[0]?.node?.id.objectId === created, 'created attribute selected');
         result.selected = created;
         expected[relative] = result.afterSha256;
-        if (result.target) {
+        if (result.target || choice.card) {
           const card = await frame({ selector: 'body[aria-busy="false"] #items .property-name', state: {} });
           try {
             result.card = await card.evaluate(`({
@@ -261,8 +291,8 @@ exports.runPeriodic = async ({ inspect, choose }) => {
               properties: document.getElementById('items').innerText
             })`);
             assert.ok(result.card.owner.includes(ownerName), result.card.owner);
-            assert.equal(result.card.title, result.synonym);
-            for (const value of [name, result.target, result.synonym]) assert.ok(result.card.properties.includes(value), value);
+            assert.equal(result.card.title, result.synonym || name);
+            for (const value of [name, result.target, result.synonym].filter(Boolean)) assert.ok(result.card.properties.includes(value), value);
           } finally { card.close(); }
         }
       }
@@ -283,6 +313,7 @@ exports.runPeriodic = async ({ inspect, choose }) => {
     error.message += ' ' + JSON.stringify({ current, selection: app.view.selection[0]?.node?.id, title: await title(), labels: await labels() });
     throw error;
   } finally {
+    listener.dispose();
     trace?.restore();
     watcher.dispose();
     review?.close();

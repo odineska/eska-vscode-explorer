@@ -15,6 +15,8 @@ import { deferCleanup } from './cleanup.mjs';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const caption = (ru, en = ru) => ({ 'ru-RU': ru, 'en-US': en });
 const option = value => ({ value, caption: caption(String(value)) });
+const dateCaptions = { date: caption('Дата', 'Date'), time: caption('Время', 'Time'), dateTime: caption('Дата и время', 'Date and time') };
+const datePart = value => ({ value, caption: dateCaptions[value] ?? caption(String(value)) });
 const lengthMode = value => ({ value, caption: value ? caption('Фиксированная', 'Fixed') : caption('Переменная', 'Variable') });
 const primitiveCaptions = { string: caption('Строка', 'String'), number: caption('Число', 'Number'), date: caption('Дата', 'Date') };
 const original = Buffer.from('\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<Properties><Name>😀 Тест</Name></Properties>\r\n');
@@ -25,8 +27,9 @@ function schema(bytes = original) {
     capabilities: { limits: { nameUtf16Max: 80, stringLengthMin: 0, stringLengthMax: 1024, stringFixedLengthMin: 1, stringFixedLengthMax: 100, numberDigitsMin: 0, numberDigitsMax: 38 },
       primitiveTypes: [{ key: { namespace: 'xs', name: 'boolean' }, default: { kind: 'boolean' }, caption: caption('Булево', 'Boolean') }],
       fieldCaptions: { type: caption('Тип', 'Type'), length: caption('Длина', 'Length'),
-        ...Object.fromEntries(['name', 'synonym', 'comment', 'fixed', 'digits', 'fractionDigits', 'nonNegative', 'fractions'].map(key => [key, caption(key)])) },
-      dateFractions: ['date', 'time', 'dateTime'].map(option), allowedLength: [false, true].map(lengthMode), allowedSign: [false, true].map(option) },
+        fractions: caption('Состав даты', 'Date fractions'),
+        ...Object.fromEntries(['name', 'synonym', 'comment', 'fixed', 'digits', 'fractionDigits', 'nonNegative'].map(key => [key, caption(key)])) },
+      dateFractions: ['date', 'time', 'dateTime'].map(datePart), allowedLength: [false, true].map(lengthMode), allowedSign: [false, true].map(option) },
     references: [{ object: 'opaque-reference', kind: 'Catalog', name: 'Товары', caption: caption('СправочникСсылка.Товары', 'CatalogRef.Товары') }],
     languages: [{ object: 'language-id', name: 'Русский', code: 'ru' }] };
 }
@@ -101,7 +104,7 @@ async function fixture(t) {
 }
 function harness(root, options = {}) {
   const calls = [], requests = [], messages = [], tabs = [], inputs = options.inputs ?? ['НовыйРеквизит', '', ''];
-  const reviews = [];
+  const reviews = [], picks = [];
   const itemOwner = options.register ? "information-register:Codes" : owner;
   let groupPicks = 0;
   let specialPicks = 0;
@@ -133,7 +136,7 @@ function harness(root, options = {}) {
       },
       async showQuickPick(items, settings) {
         assert.equal(working, false);
-        calls.push('pick');
+        calls.push('pick'); picks.push(items);
         if (options.register && options.compositeGroup) {
           if (!settings.canPickMany) return items.find(item => item.group);
           assert.equal(items.length,3);
@@ -157,6 +160,8 @@ function harness(root, options = {}) {
           return [item];
         }
         if (settings.canPickMany) return options.composite ? items : [items[0]];
+        if (options.fractions && items.some(item => item.value === options.fractions))
+          return items.find(item => item.value === options.fractions);
         return options.kind === 'table-part' ? items.find(item => item.value === 'table-part') : items[0];
       },
       async showInputBox() { calls.push('input'); return inputs.shift(); },
@@ -193,6 +198,7 @@ function harness(root, options = {}) {
     calls.push(method);
     if (method === 'metadata/creationSchema') {
       const value = schema();
+      if (options.dateFractions) value.capabilities.dateFractions = options.dateFractions.map(datePart);
       if (options.allowedLength) value.capabilities.allowedLength = options.allowedLength.map(lengthMode);
       if (options.register) {
         value.owner = itemOwner; value.kinds = [options.kind ?? 'dimension']; value.kindOptions = value.kinds.map(option);
@@ -214,7 +220,7 @@ function harness(root, options = {}) {
   } };
   current = tree;
   const creation = new MetadataCreation(api, () => options.readOnly === true);
-  return { creation, calls, requests, reviews, messages, tabs, run: () => creation.run(tree, entry, () => current, options.locale ?? 'ru-RU') };
+  return { creation, calls, requests, reviews, messages, tabs, picks, run: () => creation.run(tree, entry, () => current, options.locale ?? 'ru-RU') };
 }
 
 function reviewType(value) {
@@ -268,8 +274,8 @@ for (const locale of ['ru-RU', 'en-US']) test(`wizard reviews each composite str
   deferCleanup(t, () => value.creation.dispose());
   assert.equal(await value.run(), 'opaque-new-object');
   assert.equal(reviewType(value), locale === 'ru-RU'
-    ? 'Тип: Строка (Фиксированная, Длина 25), Число, Строка (Переменная, Длина 0), Дата, СправочникСсылка.Товары'
-    : 'Type: String (Fixed, Length 25), Number, String (Variable, Length 0), Date, CatalogRef.Товары');
+    ? 'Тип: Строка (Фиксированная, Длина 25), Число, Строка (Переменная, Длина 0), Дата (Состав даты: Дата и время), СправочникСсылка.Товары'
+    : 'Type: String (Fixed, Length 25), Number, String (Variable, Length 0), Date (Date fractions: Date and time), CatalogRef.Товары');
   assert.deepEqual(value.requests[0].types, [{ kind: 'string', length: 25, fixed: true }, { kind: 'number', digits: 20, fractionDigits: 4, nonNegative: true },
     { kind: 'string', length: 0, fixed: false }, { kind: 'date', fractions: 'dateTime' }, { kind: 'reference', object: 'opaque-reference' }]);
   assert.deepEqual(value.requests[0].synonyms, [{ language: 'ru', content: 'Представление' }]);
@@ -477,4 +483,62 @@ for (const [kind, label] of [
   assert.equal(reviewType(value), 'Тип: ' + label);
   assert.equal(value.requests.length, 1);
   assert.ok(value.messages.some(text => text.includes('нельзя сочетать')));
+});
+
+for (const locale of ['ru-RU', 'en-US']) for (const [offered, initial, selected] of [
+  [['date'], 'date', 'date'], [['dateTime'], 'dateTime', 'dateTime'],
+  [['date', 'dateTime'], 'dateTime', 'date'], [['date', 'dateTime'], 'dateTime', 'dateTime'],
+  [['date', 'time', 'dateTime'], 'dateTime', 'time'],
+]) test(`date wizard uses only advertised fractions and reviews the selected value: ${locale}/${offered}/${selected}`, async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { register: true, kind: selected === 'time' ? 'resource' : 'attribute', locale, dateFractions: offered, fractions: selected,
+    primitiveTypes: [{ kind: 'date', fractions: initial }] });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.requests[0].types, [{ kind: 'date', fractions: selected }]);
+  const choices = value.picks.find(items => items.some(item => item.value === initial));
+  assert.deepEqual(choices.map(item => item.value), [initial, ...offered.filter(part => part !== initial)]);
+  assert.equal(choices[0].picked, true);
+  const label = datePart(selected).caption[locale];
+  assert.equal(reviewType(value), locale === 'ru-RU' ? `Тип: Дата (Состав даты: ${label})` : `Type: Date (Date fractions: ${label})`);
+  assert.equal(value.calls.filter(call => call === 'metadata/create').length, 1);
+});
+
+test('date fraction captions alone never advertise a date primitive', async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { register: true, kind: 'attribute' });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.ok(value.picks.every(items => items.every(item => item.value?.kind !== 'date')));
+  assert.deepEqual(value.requests[0].types, [{ kind: 'boolean' }]);
+});
+
+for (const [offered, fractions] of [
+  [['date'], 'dateTime'], [['dateTime'], 'time'], [['unknown'], 'unknown'], [['date', 'unknown'], 'date'], [[], 'date'],
+]) test(`inconsistent date schema is rejected before preview: ${offered}/${fractions}`, async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { register: true, kind: 'attribute', dateFractions: offered, primitiveTypes: [{ kind: 'date', fractions }] });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), undefined);
+  assert.equal(value.requests.length, 0);
+  assert.deepEqual(value.reviews, []);
+  assert.equal(value.calls.includes('metadata/create'), false);
+});
+
+test('date fractions reject values that merely stringify to a known qualifier', () => {
+  const value = schema();
+  value.capabilities.dateFractions = [datePart('date'), datePart(['time'])];
+  assert.throws(() => creationSchema(value, owner), { code: 'protocolInvalid' });
+});
+
+for (const locale of ['ru-RU', 'en-US']) test(`cancelled date review never creates metadata: ${locale}`, async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { register: true, kind: 'attribute', locale, cancel: 'review', dateFractions: ['date'],
+    primitiveTypes: [{ kind: 'date', fractions: 'date' }] });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), undefined);
+  assert.deepEqual(value.requests[0].types, [{ kind: 'date', fractions: 'date' }]);
+  assert.equal(value.reviews.length, 1);
+  assert.equal(value.calls.includes('metadata/create'), false);
+  assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
 });

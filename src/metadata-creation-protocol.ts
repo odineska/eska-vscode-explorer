@@ -47,7 +47,7 @@ const integer = (value: unknown): value is number => Number.isSafeInteger(value)
 const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const kind = (value: unknown): value is CreationKind => value === "attribute" || value === "table-part" || value === "resource" || value === "dimension";
 const caption = (value: unknown): value is Caption => isRecord(value) && text(value["ru-RU"]) && text(value["en-US"]);
-const dateFractions = (value: unknown): boolean => ["date", "time", "dateTime"].includes(String(value));
+const dateFractions = (value: unknown): boolean => typeof value === "string" && ["date", "time", "dateTime"].includes(value);
 const boolean = (value: unknown): boolean => typeof value === "boolean";
 
 /** Optional capabilities leave existing backend connections fully usable. */
@@ -100,7 +100,11 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
       && integer(group.maxMembers) && group.minMembers >= 2 && group.maxMembers >= group.minMembers
       && group.maxMembers <= 64 && caption(group.caption))
     || new Set(groups.map(group => group.kind)).size !== groups.length)) invalid();
-  return value as unknown as CreationSchema;
+  const schema = value as unknown as CreationSchema;
+  for (const { default: type } of schema.capabilities.primitiveTypes) {
+    if (type.kind === "date" && !schema.capabilities.dateFractions.some(option => option.value === type.fractions)) invalid();
+  }
+  return schema;
 }
 
 function request(value: unknown): value is CreateRequest {

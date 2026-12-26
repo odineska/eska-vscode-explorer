@@ -10,7 +10,10 @@ async function choose({ client, title, labels, prompt, shot, locale, ru, mode, n
   const primitive = ru ? 'Строка' : 'String';
   const lengthTitle = ru ? 'Строка: Длина (Переменная)' : 'String: Length (Variable)';
   const reviewType = ru ? `Тип: Строка (Переменная, Длина ${length})` : `Type: String (Variable, Length ${length})`;
-  assert.deepEqual(primitives, mode === 'baseline' ? [] : ['string']);
+  // The date suite checks exactly where newer servers offer the additional primitive.
+  const hasDate = primitives.includes('date') && (period === 'RecorderPosition'
+    || result.writeMode === 'Independent' && !(period === 'Second' && main));
+  assert.deepEqual(primitives, mode === 'baseline' ? [] : hasDate ? ['string', 'date'] : ['string']);
   // Newer servers may also offer the catalog pair. Its exact profile matrix
   // is covered by the separate reference suite. Keep the old named-type check.
   const catalogs = schema.references.filter(ref => ref.kind === 'Catalog');
@@ -43,8 +46,9 @@ async function choose({ client, title, labels, prompt, shot, locale, ru, mode, n
   await prompt(fieldCaptions.type[locale]);
   await until(async () => (await labels()).includes(primitive), 'direct string in native picker');
   result.options = await labels();
-  assert.deepEqual(result.options, [primitive, ...references]);
+  assert.deepEqual(result.options, [...schema.capabilities.primitiveTypes.map(item => item.caption[locale]), ...references]);
   await shot('02-types');
+  assert.equal(result.options[0], primitive);
   await client.key('Enter', 'Enter', 13);
   await prompt(lengthTitle);
   result.lengthTitle = await title();

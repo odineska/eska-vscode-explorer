@@ -37,8 +37,15 @@ async function inspect({ app, project, controls, schema, result, mode, checks, c
       const primitives = s.capabilities.primitiveTypes.map(item => item.default.kind);
       const references = s.references.map(item => item.object);
       const previous = ['NoFilter', 'MonthFilter', 'Named', 'SecondFilter'].includes(profile.ownerName);
-      assert.deepEqual(primitives, previous ? ['string'] : []);
+      const hasDate = primitives.includes('date') && ['NoFilter', 'MonthFilter', 'Named'].includes(profile.ownerName);
+      assert.deepEqual(primitives, previous ? (hasDate ? ['string', 'date'] : ['string']) : []);
       assert.deepEqual(references, profile.ownerName === 'Named' ? [named] : []);
+      if (profile.ownerName === 'Named') {
+        const plan = await request('previewCreate', { request: { owner, snapshot: s.snapshot,
+          kind: 'attribute', name: 'ПоТипу', types: [reference(named)], synonyms: [], comment: '' } });
+        assert.deepEqual(plan.prepared.request.types, [reference(named)]);
+        assert.ok(plan.changes[0].replacement.includes('<v8:TypeSet>cfg:DefinedType.ПроверочныйТип</v8:TypeSet>'));
+      }
       const rejection = await rejected(s, [reference(catalogs[0])]);
       checks.push({ ...profile, primitives, references, rejection });
     }
@@ -52,7 +59,8 @@ async function inspect({ app, project, controls, schema, result, mode, checks, c
   }
 
   const hasString = ['F_Probe01', 'F_Probe02', 'F_Probe03', 'F_Probe04'].includes(result.ownerName);
-  assert.deepEqual(result.primitives, hasString ? ['string'] : []);
+  const hasDate = result.primitives.includes('date') && ['F_Probe01', 'F_Probe04'].includes(result.ownerName);
+  assert.deepEqual(result.primitives, hasString ? (hasDate ? ['string', 'date'] : ['string']) : []);
   if (hasString) assert.deepEqual(schema.capabilities.allowedLength.map(item => item.value), [false]);
   assert.equal(schema.writable, mode !== 'baseline' || hasString);
   assert.deepEqual(schema.references.map(item => item.object).sort(), mode === 'baseline' ? [] : catalogs);
@@ -114,7 +122,7 @@ async function choose({ client, title, labels, prompt, shot, locale, ru, mode, n
   if (result.ownerName === 'Legacy') {
     for (const ref of result.references) assert.ok(result.options.map(readable).includes(readable(ref)), ref);
   } else {
-    const primitives = result.primitives.length ? [ru ? 'Строка' : 'String'] : [];
+    const primitives = schema.capabilities.primitiveTypes.map(item => item.caption[locale]);
     assert.deepEqual(result.options.map(readable), [...primitives, ...result.references].map(readable));
   }
   assert.equal(await client.evaluate("[...document.querySelectorAll('.quick-input-widget .monaco-checkbox')].some(x=>x.getClientRects().length)"), false);
