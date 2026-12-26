@@ -18,6 +18,7 @@ const option = value => ({ value, caption: caption(String(value)) });
 const dateCaptions = { date: caption('Дата', 'Date'), time: caption('Время', 'Time'), dateTime: caption('Дата и время', 'Date and time') };
 const datePart = value => ({ value, caption: dateCaptions[value] ?? caption(String(value)) });
 const lengthMode = value => ({ value, caption: value ? caption('Фиксированная', 'Fixed') : caption('Переменная', 'Variable') });
+const signMode = value => ({ value, caption: value ? caption('Неотрицательный', 'Nonnegative') : caption('Любой', 'Any') });
 const primitiveCaptions = { string: caption('Строка', 'String'), number: caption('Число', 'Number'), date: caption('Дата', 'Date') };
 const original = Buffer.from('\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<Properties><Name>😀 Тест</Name></Properties>\r\n');
 const owner = 'opaque-owner';
@@ -28,8 +29,9 @@ function schema(bytes = original) {
       primitiveTypes: [{ key: { namespace: 'xs', name: 'boolean' }, default: { kind: 'boolean' }, caption: caption('Булево', 'Boolean') }],
       fieldCaptions: { type: caption('Тип', 'Type'), length: caption('Длина', 'Length'),
         fractions: caption('Состав даты', 'Date fractions'),
-        ...Object.fromEntries(['name', 'synonym', 'comment', 'fixed', 'digits', 'fractionDigits', 'nonNegative'].map(key => [key, caption(key)])) },
-      dateFractions: ['date', 'time', 'dateTime'].map(datePart), allowedLength: [false, true].map(lengthMode), allowedSign: [false, true].map(option) },
+        digits: caption('Длина', 'Precision'), fractionDigits: caption('Точность', 'Scale'), nonNegative: caption('Допустимый знак', 'Allowed sign'),
+        ...Object.fromEntries(['name', 'synonym', 'comment', 'fixed'].map(key => [key, caption(key)])) },
+      dateFractions: ['date', 'time', 'dateTime'].map(datePart), allowedLength: [false, true].map(lengthMode), allowedSign: [false, true].map(signMode) },
     references: [{ object: 'opaque-reference', kind: 'Catalog', name: 'Товары', caption: caption('СправочникСсылка.Товары', 'CatalogRef.Товары') }],
     languages: [{ object: 'language-id', name: 'Русский', code: 'ru' }] };
 }
@@ -104,7 +106,7 @@ async function fixture(t) {
 }
 function harness(root, options = {}) {
   const calls = [], requests = [], messages = [], tabs = [], inputs = options.inputs ?? ['НовыйРеквизит', '', ''];
-  const reviews = [], picks = [];
+  const reviews = [], picks = [], pickPrompts = [], inputPrompts = [], writes = [];
   const itemOwner = options.register ? "information-register:Codes" : owner;
   let groupPicks = 0;
   let specialPicks = 0;
@@ -136,7 +138,7 @@ function harness(root, options = {}) {
       },
       async showQuickPick(items, settings) {
         assert.equal(working, false);
-        calls.push('pick'); picks.push(items);
+        calls.push('pick'); picks.push(items); pickPrompts.push(settings);
         if (options.register && options.compositeGroup) {
           if (!settings.canPickMany) return items.find(item => item.group);
           assert.equal(items.length,3);
@@ -160,11 +162,15 @@ function harness(root, options = {}) {
           return [item];
         }
         if (settings.canPickMany) return options.composite ? items : [items[0]];
+        if (items.every(item => item.value && typeof item.value === 'object' && 'digits' in item.value && !('kind' in item.value)))
+          return options.cancel === 'number' ? undefined : items[options.numberProfileIndex ?? 0];
+        if (typeof options.nonNegative === 'boolean' && items.some(item => item.value === options.nonNegative))
+          return items.find(item => item.value === options.nonNegative);
         if (options.fractions && items.some(item => item.value === options.fractions))
           return items.find(item => item.value === options.fractions);
         return options.kind === 'table-part' ? items.find(item => item.value === 'table-part') : items[0];
       },
-      async showInputBox() { calls.push('input'); return inputs.shift(); },
+      async showInputBox(settings) { calls.push('input'); inputPrompts.push(settings); return inputs.shift(); },
       createWebviewPanel() {
         let dispose, receive;
         return { onDidDispose(listener) { dispose = listener; return { dispose() {} }; }, dispose() { dispose?.(); },
@@ -200,6 +206,12 @@ function harness(root, options = {}) {
       const value = schema();
       if (options.dateFractions) value.capabilities.dateFractions = options.dateFractions.map(datePart);
       if (options.allowedLength) value.capabilities.allowedLength = options.allowedLength.map(lengthMode);
+      if (options.allowedSign) value.capabilities.allowedSign = options.allowedSign.map(signMode);
+      if (options.numberQualifiers) {
+        value.capabilities.numberQualifiers = structuredClone(options.numberQualifiers);
+        value.capabilities.limits.numberDigitsMin = Math.min(...options.numberQualifiers.map(profile => profile.digits));
+        value.capabilities.limits.numberDigitsMax = Math.max(...options.numberQualifiers.map(profile => profile.digits));
+      }
       if (options.register) {
         value.owner = itemOwner; value.kinds = [options.kind ?? 'dimension']; value.kindOptions = value.kinds.map(option);
         value.capabilities.sameFamilyReferenceCombinations=[{kind:'Catalog',minMembers:2,maxMembers:4,caption:caption('Справочник')}];
@@ -215,18 +227,141 @@ function harness(root, options = {}) {
     }
     if (method === 'metadata/previewCreate') { requests.push(params.request); return planFor(params.request); }
     assert.equal(method, 'metadata/create');
+    writes.push(params);
     if (options.uncertain) throw new ExplorerError('connectionLost');
     return { changed: true, objectId: 'opaque-new-object', uuid: params.prepared.identity.uuid, snapshot: params.prepared.expectedOutputSnapshot };
   } };
   current = tree;
   const creation = new MetadataCreation(api, () => options.readOnly === true);
-  return { creation, calls, requests, reviews, messages, tabs, picks, run: () => creation.run(tree, entry, () => current, options.locale ?? 'ru-RU') };
+  return { creation, calls, requests, reviews, messages, tabs, picks, pickPrompts, inputPrompts, writes, run: () => creation.run(tree, entry, () => current, options.locale ?? 'ru-RU') };
 }
 
 function reviewType(value) {
   assert.equal(value.reviews.length, 1);
   return value.reviews[0].split('\n').find(line => /^(Тип|Type):/.test(line));
 }
+
+const numberType = ({ digits, fractionDigits, nonNegative }) => ({ kind: 'number', digits, fractionDigits, nonNegative });
+const monthNumbers = [{ digits: 5, fractionDigits: 2, nonNegative: true }];
+const positionNumbers = [{ digits: 15, fractionDigits: 2, nonNegative: false }, { digits: 10, fractionDigits: 4, nonNegative: true }];
+const syntheticNumbers = [
+  { digits: 23, fractionDigits: 8, nonNegative: true, backendNote: 'opaque future field' },
+  { digits: 7, fractionDigits: 0, nonNegative: false },
+];
+const numberProfileCaptions = new Map([
+  [monthNumbers, [caption('Длина 5, Точность 2, Допустимый знак: Неотрицательный', 'Precision 5, Scale 2, Allowed sign: Nonnegative')]],
+  [positionNumbers, [
+    caption('Длина 15, Точность 2, Допустимый знак: Любой', 'Precision 15, Scale 2, Allowed sign: Any'),
+    caption('Длина 10, Точность 4, Допустимый знак: Неотрицательный', 'Precision 10, Scale 4, Allowed sign: Nonnegative'),
+  ]],
+  [syntheticNumbers, [
+    caption('Длина 23, Точность 8, Допустимый знак: Неотрицательный', 'Precision 23, Scale 8, Allowed sign: Nonnegative'),
+    caption('Длина 7, Точность 0, Допустимый знак: Любой', 'Precision 7, Scale 0, Allowed sign: Any'),
+  ]],
+]);
+function numberSchema(profiles) {
+  const value = schema();
+  value.capabilities.primitiveTypes = [{ key: {}, default: numberType(profiles[0]), caption: primitiveCaptions.number }];
+  value.capabilities.numberQualifiers = structuredClone(profiles);
+  value.capabilities.allowedSign = [false, true].filter(sign => profiles.some(profile => profile.nonNegative === sign)).map(signMode);
+  value.capabilities.limits.numberDigitsMin = Math.min(...profiles.map(profile => profile.digits));
+  value.capabilities.limits.numberDigitsMax = Math.max(...profiles.map(profile => profile.digits));
+  return value;
+}
+
+test('exact number profiles are optional and preserve backend order and additional wire fields', () => {
+  assert.equal(creationSchema(schema(), owner).capabilities.numberQualifiers, undefined);
+  const legacy = schema();
+  legacy.capabilities.primitiveTypes = [{ key: {}, default: numberType(monthNumbers[0]), caption: primitiveCaptions.number }];
+  assert.equal(creationSchema(legacy, owner).capabilities.numberQualifiers, undefined);
+  for (const profiles of [monthNumbers, positionNumbers, syntheticNumbers]) {
+    const parsed = creationSchema(numberSchema(profiles), owner);
+    assert.deepEqual(parsed.capabilities.numberQualifiers, profiles);
+    assert.deepEqual(parsed.capabilities.primitiveTypes[0].default, numberType(profiles[0]));
+  }
+});
+
+for (const [name, mutate] of [
+  ['empty list', value => { value.capabilities.numberQualifiers = []; }],
+  ['null list', value => { value.capabilities.numberQualifiers = null; }],
+  ['non-array list', value => { value.capabilities.numberQualifiers = {}; }],
+  ['null profile', value => { value.capabilities.numberQualifiers[1] = null; }],
+  ['missing precision', value => { delete value.capabilities.numberQualifiers[1].digits; }],
+  ['missing scale', value => { delete value.capabilities.numberQualifiers[1].fractionDigits; }],
+  ['missing sign', value => { delete value.capabilities.numberQualifiers[1].nonNegative; }],
+  ['negative precision', value => { value.capabilities.numberQualifiers[1].digits = -1; }],
+  ['non-integer scale', value => { value.capabilities.numberQualifiers[1].fractionDigits = 0.5; }],
+  ['non-finite precision', value => { value.capabilities.numberQualifiers[1].digits = Infinity; }],
+  ['NaN scale', value => { value.capabilities.numberQualifiers[1].fractionDigits = NaN; }],
+  ['unsafe precision', value => { value.capabilities.numberQualifiers[1].digits = Number.MAX_SAFE_INTEGER + 1; }],
+  ['string sign', value => { value.capabilities.numberQualifiers[1].nonNegative = 'false'; }],
+  ['duplicate triple', value => { value.capabilities.numberQualifiers.push({ ...value.capabilities.numberQualifiers[0], backendNote: 'same triple' }); }],
+  ['no numeric primitive', value => { value.capabilities.primitiveTypes = schema().capabilities.primitiveTypes; }],
+  ['default is the second profile', value => { value.capabilities.primitiveTypes[0].default = numberType(positionNumbers[1]); }],
+  ['default is outside the profiles', value => { value.capabilities.primitiveTypes[0].default = { kind: 'number', digits: 15, fractionDigits: 2, nonNegative: true }; }],
+  ['missing advertised sign option', value => { value.capabilities.allowedSign = [signMode(false)]; }],
+  ['missing advertised sign caption', value => { value.capabilities.allowedSign[1].caption['en-US'] = ''; }],
+]) test(`exact number schema rejects ${name}`, () => {
+  const value = numberSchema(positionNumbers);
+  mutate(value);
+  assert.throws(() => creationSchema(value, owner), { code: 'protocolInvalid' });
+});
+
+for (const locale of ['ru-RU', 'en-US']) for (const [name, profiles, selected] of [
+  ['single profile', monthNumbers, 0], ['default profile', positionNumbers, 0], ['second profile', positionNumbers, 1],
+  ['synthetic default', syntheticNumbers, 0], ['synthetic second', syntheticNumbers, 1],
+]) test(`exact number wizard chooses only a complete backend profile: ${locale}/${name}`, async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { register: true, kind: 'attribute', locale, numberQualifiers: profiles, numberProfileIndex: selected,
+    allowedSign: [false, true].filter(sign => profiles.some(profile => profile.nonNegative === sign)), primitiveTypes: [numberType(profiles[0])] });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.requests[0].types, [numberType(profiles[selected])]);
+  assert.deepEqual(Object.keys(value.requests[0].types[0]).sort(), ['digits', 'fractionDigits', 'kind', 'nonNegative']);
+  assert.deepEqual(value.writes[0].prepared.request, value.requests[0]);
+  const profilePicks = value.picks.filter(items => items.some(item => item.value && typeof item.value === 'object' && !('kind' in item.value)));
+  const labels = numberProfileCaptions.get(profiles).map(value => value[locale]);
+  if (profiles.length === 1) assert.deepEqual(profilePicks, []);
+  else assert.deepEqual(profilePicks, [profiles.map((profile, index) => ({ label: labels[index], value: profile }))]);
+  assert.equal(value.calls.filter(call => call === 'pick').length, profiles.length === 1 ? 1 : 2);
+  assert.equal(value.inputPrompts.length, 3, 'exact profiles do not ask for precision, scale or sign separately');
+  assert.equal(reviewType(value), locale === 'ru-RU' ? `Тип: Число (${labels[selected]})` : `Type: Number (${labels[selected]})`);
+  assert.equal(value.calls.filter(call => call === 'metadata/create').length, 1);
+});
+
+for (const locale of ['ru-RU', 'en-US']) for (const cancel of ['number', 'review'])
+  test(`cancelled exact number ${cancel} never creates metadata: ${locale}`, async t => {
+    const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+    const value = harness(root, { register: true, kind: 'attribute', locale, cancel, numberQualifiers: positionNumbers, numberProfileIndex: 1,
+      primitiveTypes: [numberType(positionNumbers[0])] });
+    deferCleanup(t, () => value.creation.dispose());
+    assert.equal(await value.run(), undefined);
+    assert.equal(value.requests.length, cancel === 'review' ? 1 : 0);
+    assert.equal(value.reviews.length, cancel === 'review' ? 1 : 0);
+    assert.equal(value.calls.includes('metadata/create'), false);
+    assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
+  });
+
+for (const locale of ['ru-RU', 'en-US']) test(`legacy number wizard still collects precision, scale and sign separately: ${locale}`, async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { register: true, kind: 'attribute', locale, nonNegative: false,
+    primitiveTypes: [{ kind: 'number', digits: 15, fractionDigits: 2, nonNegative: true }], inputs: ['НовыйРеквизит', '17', '0', '', ''] });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.requests[0].types, [{ kind: 'number', digits: 17, fractionDigits: 0, nonNegative: false }]);
+  assert.deepEqual(value.inputPrompts.slice(1, 3).map(prompt => ({ title: prompt.title, value: prompt.value })), locale === 'ru-RU'
+    ? [{ title: 'Число: Длина', value: '15' }, { title: 'Число: Точность', value: '2' }]
+    : [{ title: 'Number: Precision', value: '15' }, { title: 'Number: Scale', value: '2' }]);
+  assert.equal(value.inputPrompts.length, 5);
+  assert.deepEqual(value.picks[1], locale === 'ru-RU'
+    ? [{ label: 'Неотрицательный', value: true, picked: true }, { label: 'Любой', value: false, picked: false }]
+    : [{ label: 'Nonnegative', value: true, picked: true }, { label: 'Any', value: false, picked: false }]);
+  assert.equal(value.pickPrompts[1].title, locale === 'ru-RU' ? 'Число: Допустимый знак' : 'Number: Allowed sign');
+  assert.equal(value.calls.filter(call => call === 'pick').length, 2);
+  assert.equal(reviewType(value), locale === 'ru-RU'
+    ? 'Тип: Число (Длина 17, Точность 0, Допустимый знак: Любой)'
+    : 'Type: Number (Precision 17, Scale 0, Allowed sign: Any)');
+});
 
 for (const scenario of [
   { name: 'cancel initial input', cancel: 'input' }, { name: 'cancel review', cancel: 'review' },
@@ -266,18 +401,19 @@ test('a lost creation acknowledgement explains uncertainty and never resends', a
 });
 
 
-for (const locale of ['ru-RU', 'en-US']) test(`wizard reviews each composite string with its own qualifiers: ${locale}`, async t => {
+for (const locale of ['ru-RU', 'en-US']) test(`wizard reviews each composite string and number with its own qualifiers: ${locale}`, async t => {
   const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
   const types = [{ kind: 'string', length: 10, fixed: true }, { kind: 'number', digits: 15, fractionDigits: 2, nonNegative: true },
-    { kind: 'string', length: 12, fixed: false }, { kind: 'date', fractions: 'dateTime' }];
-  const value = harness(root, { locale, primitiveTypes: types, composite: true, inputs: ['НовыйРеквизит', '25', '20', '4', '0', 'Представление', 'Комментарий'] });
+    { kind: 'string', length: 12, fixed: false }, { kind: 'number', digits: 8, fractionDigits: 0, nonNegative: false }, { kind: 'date', fractions: 'dateTime' }];
+  const value = harness(root, { locale, primitiveTypes: types, composite: true, inputs: ['НовыйРеквизит', '25', '20', '4', '0', '12', '0', 'Представление', 'Комментарий'] });
   deferCleanup(t, () => value.creation.dispose());
   assert.equal(await value.run(), 'opaque-new-object');
   assert.equal(reviewType(value), locale === 'ru-RU'
-    ? 'Тип: Строка (Фиксированная, Длина 25), Число, Строка (Переменная, Длина 0), Дата (Состав даты: Дата и время), СправочникСсылка.Товары'
-    : 'Type: String (Fixed, Length 25), Number, String (Variable, Length 0), Date (Date fractions: Date and time), CatalogRef.Товары');
+    ? 'Тип: Строка (Фиксированная, Длина 25), Число (Длина 20, Точность 4, Допустимый знак: Неотрицательный), Строка (Переменная, Длина 0), Число (Длина 12, Точность 0, Допустимый знак: Любой), Дата (Состав даты: Дата и время), СправочникСсылка.Товары'
+    : 'Type: String (Fixed, Length 25), Number (Precision 20, Scale 4, Allowed sign: Nonnegative), String (Variable, Length 0), Number (Precision 12, Scale 0, Allowed sign: Any), Date (Date fractions: Date and time), CatalogRef.Товары');
   assert.deepEqual(value.requests[0].types, [{ kind: 'string', length: 25, fixed: true }, { kind: 'number', digits: 20, fractionDigits: 4, nonNegative: true },
-    { kind: 'string', length: 0, fixed: false }, { kind: 'date', fractions: 'dateTime' }, { kind: 'reference', object: 'opaque-reference' }]);
+    { kind: 'string', length: 0, fixed: false }, { kind: 'number', digits: 12, fractionDigits: 0, nonNegative: false },
+    { kind: 'date', fractions: 'dateTime' }, { kind: 'reference', object: 'opaque-reference' }]);
   assert.deepEqual(value.requests[0].synonyms, [{ language: 'ru', content: 'Представление' }]);
   assert.equal(value.requests[0].comment, 'Комментарий');
 });

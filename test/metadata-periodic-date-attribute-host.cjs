@@ -20,7 +20,7 @@ async function inspect(context) {
   const previous = ownerName === 'F_Date04' ? [] : ['string'];
   const hasCatalog = ['F_Date02', 'F_Date06', 'F_Date07'].includes(ownerName);
   const expected = mode === 'baseline' ? previous : [...previous, 'date'];
-  checkPriorPrimitives(result.primitives, expected, mode !== 'baseline' && previous.length > 0);
+  checkPriorPrimitives(caps, expected, mode !== 'baseline' && previous.length > 0);
   await inspectScalar(context, { fractions: mode === 'baseline' ? [] : fractions, hasCatalog,
     probe: date(fractions[0]), resourceTime: ownerName === 'F_Date06' });
 }

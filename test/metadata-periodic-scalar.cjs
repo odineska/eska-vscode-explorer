@@ -23,9 +23,12 @@ exports.inspectScalar = async ({ app, project, schema, result, client }, { fract
   }
   const preview = (types, kind = 'attribute') => app.tree.request(project, 'metadata/previewCreate',
     { request: { owner, snapshot, kind, name: 'Проба', types, synonyms: [], comment: '' } });
-  const invalid = { number: [{ kind: 'number', digits: 10, fractionDigits: 0, nonNegative: false }],
-    fixed: [{ ...variable, fixed: true }], mixed: [probe, variable],
+  const number = { kind: 'number', digits: 10, fractionDigits: 0, nonNegative: false };
+  const supported = caps.numberQualifiers?.some(q => q.digits === number.digits
+    && q.fractionDigits === number.fractionDigits && q.nonNegative === number.nonNegative);
+  const invalid = { fixed: [{ ...variable, fixed: true }], mixed: [probe, variable],
     named: [{ kind: 'reference', object: 'defined-type:ПроверочныйТип' }] };
+  if (!supported) invalid.number = [number];
   if (!result.primitives.includes('boolean')) invalid.boolean = [boolean];
   if (!hasCatalog) invalid.catalog = [catalog];
   if (!hasString) invalid.string = [variable];
@@ -46,6 +49,7 @@ exports.inspectScalar = async ({ app, project, schema, result, client }, { fract
     assert.ok(plan.changes[0].replacement.includes(xml), xml);
     result.retained.push({ kind, type, xml });
   }
+  if (supported) await retain(number, '<v8:Type>xs:decimal</v8:Type>');
   if (hasString) await retain(variable, '<v8:AllowedLength>Variable</v8:AllowedLength>');
   if (hasCatalog) await retain(catalog, '<v8:Type>cfg:CatalogRef.Клиенты</v8:Type>');
   for (const part of fractions) await retain(date(part), '<v8:DateFractions>' + (part === 'date' ? 'Date' : 'DateTime') + '</v8:DateFractions>');

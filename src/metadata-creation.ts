@@ -9,7 +9,7 @@ import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
 import { creationSchema, creationPlan, creationPreview, type Caption, type CreateRequest, type CreateType,
-  type CreationSchema, type CreationPlan, type CreationOption, type CreationKind, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
+  type CreationSchema, type CreationPlan, type CreationOption, type CreationKind, type NumberQualifiers, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
 
 /** Capability-based routing also supports servers predating defined-type flags. */
 export function typedCreationKind(capabilities: { metadataCreation?: boolean; definedResourceCreation?: boolean; definedDimensionCreation?: boolean; definedRegisterAttributeCreation?: boolean },
@@ -37,6 +37,13 @@ export function creationRoute(schema: CreationSchema, kind: CreationKind): "type
 const SCHEME = "eska-metadata-creation";
 type Language = "ru-RU" | "en-US";
 type Prompt = { token: vscode.CancellationToken; check(): void; language: Language };
+
+function numberCaption(caps: CreationSchema["capabilities"], value: NumberQualifiers, language: Language): string {
+  const sign = caps.allowedSign.find(option => option.value === value.nonNegative);
+  if (!sign) throw new ExplorerError("protocolInvalid");
+  const labels = caps.fieldCaptions;
+  return `${labels.digits![language]} ${value.digits}, ${labels.fractionDigits![language]} ${value.fractionDigits}, ${labels.nonNegative![language]}: ${sign.caption[language]}`;
+}
 
 /** The native wizard owns temporary views only; Rust owns validation, identities and source writes. */
 export class MetadataCreation implements vscode.Disposable {
@@ -98,6 +105,7 @@ export class MetadataCreation implements vscode.Disposable {
           ? schema.references.find(item => item.object === type.object)?.caption[language]
           : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
         if (!name) throw new ExplorerError("protocolInvalid");
+        if (type.kind === "number") return `${name} (${numberCaption(schema.capabilities, type, language)})`;
         if (type.kind === "date") {
           const fractions = schema.capabilities.dateFractions.find(option => option.value === type.fractions);
           if (!fractions) throw new ExplorerError("protocolInvalid");
@@ -195,6 +203,16 @@ export class MetadataCreation implements vscode.Disposable {
         const title = onlyMode ? `${label("length")} (${onlyMode.caption[prompt.language]})` : label("length");
         type.length = await this.number(title, type.fixed ? Math.max(type.length, caps.limits.stringFixedLengthMin) : type.length,
           type.fixed ? caps.limits.stringFixedLengthMin : caps.limits.stringLengthMin, type.fixed ? caps.limits.stringFixedLengthMax : caps.limits.stringLengthMax, prompt);
+      } else if (type.kind === "number" && caps.numberQualifiers) {
+        // Exact choices are indivisible. The server puts its default first.
+        const choices = caps.numberQualifiers.map(value => ({ label: numberCaption(caps, value, prompt.language), value }));
+        const choice = choices.length === 1 ? choices[0] : await this.api.window.showQuickPick(choices,
+          { title: selected.label, ignoreFocusOut: true }, prompt.token);
+        prompt.check();
+        if (!choice) throw new ExplorerError("cancelled");
+        const { digits, fractionDigits, nonNegative } = choice.value;
+        result.push({ kind: "number", digits, fractionDigits, nonNegative });
+        continue;
       } else if (type.kind === "number") {
         type.digits = await this.number(label("digits"), type.digits, caps.limits.numberDigitsMin, caps.limits.numberDigitsMax, prompt);
         type.fractionDigits = await this.number(label("fractionDigits"), Math.min(type.fractionDigits, type.digits), 0, type.digits, prompt);

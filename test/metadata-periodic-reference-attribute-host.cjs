@@ -38,7 +38,7 @@ async function inspect({ app, project, controls, schema, result, mode, checks, c
       const references = s.references.map(item => item.object);
       const previous = ['NoFilter', 'MonthFilter', 'Named', 'SecondFilter'].includes(profile.ownerName);
       const hasDate = primitives.includes('date') && ['NoFilter', 'MonthFilter', 'Named'].includes(profile.ownerName);
-      checkPriorPrimitives(primitives, previous ? (hasDate ? ['string', 'date'] : ['string']) : [], hasDate);
+      checkPriorPrimitives(s.capabilities, previous ? (hasDate ? ['string', 'date'] : ['string']) : [], hasDate);
       assert.deepEqual(references, profile.ownerName === 'Named' ? [named] : []);
       let namedPreview;
       if (profile.ownerName === 'Named') {
@@ -62,7 +62,7 @@ async function inspect({ app, project, controls, schema, result, mode, checks, c
 
   const hasString = ['F_Probe01', 'F_Probe02', 'F_Probe03', 'F_Probe04'].includes(result.ownerName);
   const hasDate = result.primitives.includes('date') && ['F_Probe01', 'F_Probe04'].includes(result.ownerName);
-  checkPriorPrimitives(result.primitives, hasString ? (hasDate ? ['string', 'date'] : ['string']) : [],
+  checkPriorPrimitives(schema.capabilities, hasString ? (hasDate ? ['string', 'date'] : ['string']) : [],
     mode !== 'baseline' && ['F_Probe01', 'F_Probe02', 'F_Probe04'].includes(result.ownerName));
   if (hasString) assert.deepEqual(schema.capabilities.allowedLength.map(item => item.value), [false]);
   assert.equal(schema.writable, mode !== 'baseline' || hasString);

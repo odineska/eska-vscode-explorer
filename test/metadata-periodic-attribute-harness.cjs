@@ -76,16 +76,18 @@ function checkInsertion(original, updated, kind, name, type, synonym) {
   assert.fail('previous owner bytes changed outside the inserted field');
 }
 
-// Older suites also run against servers predating Boolean. The Boolean suite
-// itself checks presence and absence strictly, including the localized picker.
-exports.checkPriorPrimitives = (actual, expected, supportsBoolean) => {
+// Keep the old suites strict about their own types. Allow an extra Number
+// only with the server's exact choices, tested in the number suite.
+exports.checkPriorPrimitives = (caps, expected, supportsBoolean) => {
+  const actual = caps.primitiveTypes.map(type => type.default.kind);
   const types = [...expected];
   if (supportsBoolean && actual.includes('boolean')) types.splice(1, 0, 'boolean');
+  if (caps.numberQualifiers?.length) types.splice(1, 0, 'number');
   assert.deepEqual(actual, types);
 };
 
 // run-host installs the VSIX and verifies its runtime before starting this suite.
-exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', delay, guard }) => {
+exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', delay, guard, useMenu = false }) => {
   const { source, root, owners, controls, length, created: previous } = JSON.parse(process.env.ESKA_HOST_FIXTURE);
   const mode = process.env.ESKA_CREATE_MODE ?? 'apply';
   assert.ok(['baseline', 'cancel', 'apply'].includes(mode) || (mode === 'guard' && guard));
@@ -256,9 +258,16 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         (result.progressMethods ??= []).push(method);
         result.progressObserved = true;
       });
-      // No explicit command argument: the command must honor the selected collection.
       const started = performance.now();
-      const pending = vscode.commands.executeCommand('eska.explorer.createObject');
+      let pending;
+      if (useMenu) {
+        const action = await require('./metadata-tree-menu.cjs').treeAction(app, client, collection, 'create', ownerName + '-menu');
+        result.menu = action.labels;
+        pending = action.pending;
+      } else {
+        // No explicit command argument: the command must honor the selected collection.
+        pending = vscode.commands.executeCommand('eska.explorer.createObject');
+      }
       const choice = await choose({ client, title, labels, prompt, shot, locale, ru, mode, name, length,
         result, fieldCaptions, schema, started });
       assert.equal(Boolean(choice), mode !== 'baseline');

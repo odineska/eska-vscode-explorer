@@ -4,8 +4,9 @@ import { ExplorerError, isRecord, isWirePath, MAX_RESPONSE, type WirePath } from
 export type CreationKind = "attribute" | "table-part" | "resource" | "dimension";
 export type Caption = Record<"ru-RU" | "en-US", string>;
 export interface CreationOption<T> { value: T; caption: Caption }
+export interface NumberQualifiers { digits: number; fractionDigits: number; nonNegative: boolean }
 export type CreateType = { kind: "string"; length: number; fixed: boolean }
-  | { kind: "number"; digits: number; fractionDigits: number; nonNegative: boolean }
+  | ({ kind: "number" } & NumberQualifiers)
   | { kind: "boolean" } | { kind: "uuid" } | { kind: "valueStorage" } | { kind: "date"; fractions: "date" | "time" | "dateTime" }
   | { kind: "reference"; object: string };
 export interface CreateRequest {
@@ -31,6 +32,7 @@ export interface CreationSchema {
     fieldCaptions: Record<string, Caption>;
     dateFractions: CreationOption<"date" | "time" | "dateTime">[];
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
+    numberQualifiers?: NumberQualifiers[];
   };
   references: { object: string; kind: string; name: string; caption: Caption }[];
   languages: { object: string; code: string; name: string }[];
@@ -49,6 +51,8 @@ const kind = (value: unknown): value is CreationKind => value === "attribute" ||
 const caption = (value: unknown): value is Caption => isRecord(value) && text(value["ru-RU"]) && text(value["en-US"]);
 const dateFractions = (value: unknown): boolean => typeof value === "string" && ["date", "time", "dateTime"].includes(value);
 const boolean = (value: unknown): boolean => typeof value === "boolean";
+const numberQualifiers = (value: unknown): value is NumberQualifiers => isRecord(value)
+  && integer(value.digits) && integer(value.fractionDigits) && boolean(value.nonNegative);
 
 /** Optional capabilities leave existing backend connections fully usable. */
 export function creationCapability(hello: unknown): boolean {
@@ -65,7 +69,7 @@ export function createType(value: unknown): value is CreateType {
   if (!isRecord(value)) return false;
   switch (value.kind) {
     case "string": return integer(value.length) && boolean(value.fixed);
-    case "number": return integer(value.digits) && integer(value.fractionDigits) && boolean(value.nonNegative);
+    case "number": return numberQualifiers(value);
     case "boolean": case "uuid": case "valueStorage": return true;
     case "date": return dateFractions(value.fractions);
     case "reference": return text(value.object);
@@ -101,6 +105,21 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
       && group.maxMembers <= 64 && caption(group.caption))
     || new Set(groups.map(group => group.kind)).size !== groups.length)) invalid();
   const schema = value as unknown as CreationSchema;
+  const { numberQualifiers: profiles, primitiveTypes, allowedSign, limits } = schema.capabilities;
+  if (profiles !== undefined) {
+    const numbers = primitiveTypes.filter(item => item.default.kind === "number");
+    const initial = numbers[0]?.default;
+    if (!Array.isArray(profiles) || !profiles.length || numbers.length !== 1 || initial?.kind !== "number") invalid();
+    const key = (q: NumberQualifiers) => `${q.digits}/${q.fractionDigits}/${q.nonNegative}`;
+    const seen = new Set<string>();
+    for (const profile of profiles) {
+      if (!numberQualifiers(profile) || profile.digits < limits.numberDigitsMin || profile.digits > limits.numberDigitsMax
+        || profile.fractionDigits > profile.digits || !allowedSign.some(sign => sign.value === profile.nonNegative)
+        || seen.has(key(profile))) invalid();
+      seen.add(key(profile));
+    }
+    if (key(profiles[0]!) !== key(initial)) invalid();
+  }
   for (const { default: type } of schema.capabilities.primitiveTypes) {
     if (type.kind === "date" && !schema.capabilities.dateFractions.some(option => option.value === type.fractions)) invalid();
   }

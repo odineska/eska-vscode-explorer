@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { runPeriodic } = require('./metadata-periodic-attribute-harness.cjs');
+const { runPeriodic, checkPriorPrimitives } = require('./metadata-periodic-attribute-harness.cjs');
 const { inspectScalar, pickPrimitive, guard } = require('./metadata-periodic-scalar.cjs');
 
 const boolean = { kind: 'boolean' };
@@ -15,7 +15,7 @@ async function inspect(context) {
   const expected = ['string'];
   if (mode !== 'baseline') expected.push('boolean');
   if (fractions.length) expected.push('date');
-  assert.deepEqual(result.primitives, expected);
+  checkPriorPrimitives(schema.capabilities, expected, false);
   assert.deepEqual(schema.kinds, ['attribute']);
   await inspectScalar(context, { fractions, hasCatalog: ['F_Bool02', 'F_Bool05', 'F_Bool06'].includes(ownerName),
     probe: boolean, resourceTime: ownerName === 'F_Bool06' });

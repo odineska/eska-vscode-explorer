@@ -2,6 +2,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const vscode = require('vscode');
+const { createHash } = require('node:crypto');
+const { createReadStream } = require('node:fs');
+const { connectWorkbench } = require('./query-constructor-dom.cjs');
+const { treeAction } = require('./metadata-tree-menu.cjs');
 const { frame, until } = require('./webview-host.cjs');
 
 /** Change an unrelated descriptor after the committed object's first real lookup. */
@@ -54,16 +58,46 @@ exports.run = async function () {
   assert.ok(forms);
   assert.equal(explorer.getTreeItem(forms).contextValue, 'eskaMetadataGroup');
   const service = explorer.metadataObjects, originalApi = service.api, originalReview = service.review.show.bind(service.review);
-  const inputs = [], errors = [], reviews = [];
-  let kind = 'CommonForm', cancel = false, duringReview;
+  const inputs = [], errors = [], reviews = [], menus = [], applies = [];
+  const dest = process.env.ESKA_SCREENSHOT_DIR;
+  const locale = vscode.env.language;
+  const language = locale.startsWith('ru') ? 'ru-RU' : 'en-US';
+  const child = explorer.connection.child, transport = child.request;
+  const executable = explorer.connection.state.target.executable;
+  assert.equal(executable, process.env.ESKA_TEST_BINARY);
+  if (process.platform === 'linux') assert.equal(await fs.readlink('/proc/' + child.pid + '/exe'), await fs.realpath(executable));
+  const hash = createHash('sha256');
+  for await (const part of createReadStream(executable)) hash.update(part);
+  const binarySha256 = hash.digest('hex');
+  child.request = function (method, params, ...rest) {
+    if (method === 'metadata/applyObject') applies.push(params.prepared.request.operation);
+    return transport.call(this, method, params, ...rest);
+  };
+  const client = await connectWorkbench(until);
+  const menu = async (entry, operation, shot) => {
+    const context = explorer.getTreeItem(entry).contextValue;
+    const { pending, labels } = await treeAction(explorer, client, entry, operation, shot);
+    menus.push({ operation, labels, context });
+    await pending;
+  };
+  await client.focus();
+  await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+  await vscode.commands.executeCommand('eska.explorer.projects.focus');
+  await client.evaluate(`for (const pane of document.querySelectorAll('.part.sidebar .pane-header[aria-expanded=true]'))
+    if (!pane.textContent.includes('ESKA')) pane.click()`);
+  let cancel = false, duringReview;
   service.api = { Uri: vscode.Uri, ProgressLocation: vscode.ProgressLocation, CancellationTokenSource: vscode.CancellationTokenSource, workspace: vscode.workspace, window: {
     withProgress(options,task) { return vscode.window.withProgress(options,task); },
-    async showQuickPick(items) { return items.find(item => item.metadata?.value === kind) ?? items[0]; },
-    async showInputBox(options) {
+    async showInputBox(options, token) {
       const value = inputs.shift(); assert.notEqual(value, undefined, options.title);
-      assert.equal(options.validateInput?.(value), undefined); return value;
+      assert.equal(options.validateInput?.(value), undefined);
+      const pending = vscode.window.showInputBox(options, token);
+      await until(() => client.evaluate(`document.activeElement?.matches('.quick-input-widget input') &&
+        document.querySelector('.quick-input-title')?.textContent.trim() === ${JSON.stringify(options.title)}`), options.title);
+      await client.submitInput(value);
+      return pending;
     },
-    async showErrorMessage(message) { errors.push(message); },
+    async showErrorMessage(message) { errors.push(message); void vscode.window.showErrorMessage(message); },
     async showInformationMessage() {},
   } };
   service.review.show = async (title, detail, accept, dismiss) => {
@@ -72,6 +106,7 @@ exports.run = async function () {
     try {
       const rendered = await dom.evaluate(`({detail:document.getElementById('changes').textContent,accept:document.getElementById('accept').textContent})`);
       assert.equal(rendered.detail, detail); assert.equal(rendered.accept, accept); reviews.push(rendered);
+      if (dest) await dom.screenshot('review-' + reviews.length + '.png');
       await duringReview?.();
       // Acknowledge CDP evaluation before the click destroys its webview context.
       await dom.evaluate(`setTimeout(() => document.getElementById(${JSON.stringify(cancel ? 'cancel' : 'accept')}).click(), 50); true`);
@@ -93,10 +128,13 @@ exports.run = async function () {
     }
     const original = explorer.view.selection[0];
     assert.equal(original.node.label.text, 'РусскаяФорма');
-    assert.equal(explorer.getTreeItem(original).contextValue, 'eskaFormParent');
+    await vscode.workspace.getConfiguration('eska.explorer').update('treeLanguage', language, vscode.ConfigurationTarget.Workspace);
+    await until(() => explorer.treeLanguage === language, 'match workbench locale');
+    assert.equal(explorer.getTreeItem(original).contextValue, explorer.connection.state.roleRightsEditor ? 'eskaFormRoleRights' : 'eskaForm');
+    await vscode.commands.executeCommand('notifications.clearAll');
     const originalXml = await fs.readFile(descriptor('РусскаяФорма'), 'utf8');
     inputs.push('ФормаДвойник');
-    await vscode.commands.executeCommand('eska.explorer.copyObject', original);
+    await menu(original, 'copy', 'form-menu');
     assert.deepEqual(errors, []);
     await until(() => explorer.view.selection[0]?.node?.label?.text === 'ФормаДвойник', 'copy selected');
     const twin = explorer.view.selection[0];
@@ -106,18 +144,22 @@ exports.run = async function () {
     assert.deepEqual(await fs.readFile(formPath('РусскаяФорма')), await fs.readFile(formPath('ФормаДвойник')));
 
     cancel = true;
-    await vscode.commands.executeCommand('eska.explorer.deleteObject', twin);
+    await menu(twin, 'delete', 'delete-menu');
+    assert.deepEqual(applies, ['create', 'create', 'copy']);
     assert.deepEqual(await fs.readFile(descriptor('ФормаДвойник'), 'utf8'), copiedXml);
     cancel = false;
-    await vscode.commands.executeCommand('eska.explorer.deleteObject', twin);
+    await menu(twin, 'delete');
     assert.deepEqual(errors, []);
     await assert.rejects(fs.readFile(descriptor('ФормаДвойник')), error => error.code === 'ENOENT');
     assert.equal(await fs.readFile(descriptor('РусскаяФорма'), 'utf8'), originalXml);
+    if (vscode.window.tabGroups.activeTabGroup.activeTab?.label.includes('ФормаДвойник'))
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
 
     // Unsaved input created while the native review is open must not be copied or saved.
     const document = await vscode.workspace.openTextDocument(vscode.Uri.file(formPath('РусскаяФорма')));
+    const saved = document.getText();
     duringReview = async () => {
-      const edit = new vscode.WorkspaceEdit(); edit.insert(document.uri, new vscode.Position(0, 0), '<!-- unsaved -->');
+      const edit = new vscode.WorkspaceEdit(); edit.insert(document.uri, document.positionAt(saved.length), '<!-- unsaved -->');
       assert.equal(await vscode.workspace.applyEdit(edit), true); assert.equal(document.isDirty, true);
     };
     inputs.push('НеЗаписывать');
@@ -125,6 +167,14 @@ exports.run = async function () {
     assert.equal(errors.length, 1); assert.match(errors[0], /несохран|unsaved/i);
     assert.equal(document.isDirty, true);
     await assert.rejects(fs.readFile(descriptor('НеЗаписывать')), error => error.code === 'ENOENT');
+    assert.equal(document.getText(), saved + '<!-- unsaved -->');
+    assert.deepEqual(applies, ['create', 'create', 'copy', 'delete']);
+    // The workbench can suppress transient toasts when another window has focus.
+    await vscode.commands.executeCommand('notifications.showList');
+    await until(() => client.evaluate(`[...document.querySelectorAll('.notification-list-item-message')]
+      .some(el => el.textContent.includes(${JSON.stringify(errors[0])}))`), 'unsaved copy notification');
+    if (dest) await client.screenshot(path.join(dest, 'unsaved.png'));
+    await vscode.commands.executeCommand('notifications.clearAll');
     duringReview = undefined;
     await vscode.window.showTextDocument(document);
     await vscode.commands.executeCommand('workbench.action.files.revert');
@@ -135,16 +185,61 @@ exports.run = async function () {
       assert.ok(group, "Modules collection");
       return group;
     };
-    await vscode.commands.executeCommand('eska.explorer.createObject', await modules());
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    await explorer.tree.synchronizeInputs();
+    // The initial empty collection can have been pruned while switching tree languages.
+    const parent = explorer.tree.parent(original);
+    assert.equal(parent.key, forms.key);
+    const initial = await modules();
+    await vscode.commands.executeCommand('eska.explorer.refresh');
+    assert.ok(explorer.tree.parent(original) === parent);
+    const siblings = await explorer.getChildren(parent);
+    assert.ok(siblings.includes(original), 'same form after refresh: ' + JSON.stringify(siblings.map(row => row.node?.id ?? row.label)));
+    const group = await modules();
+    assert.equal(group, initial);
+    assert.equal(explorer.getTreeItem(group).contextValue, 'eskaModulesGroup');
+    await menu(group, 'create', 'modules-menu');
     const modulePath = path.join(fixture.source, 'CommonForms', 'РусскаяФорма', 'Ext', 'Form', 'Module.bsl');
     assert.equal((await fs.readFile(modulePath)).length, 0);
     await until(() => vscode.window.activeTextEditor?.document.uri.fsPath === modulePath, 'created form module opens in editor');
     const formBefore = await fs.readFile(descriptor('РусскаяФорма'));
-    await vscode.commands.executeCommand('eska.explorer.createObject', await modules());
+    if (dest) await client.screenshot(path.join(dest, 'module-open.png'));
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    assert.notEqual(vscode.window.activeTextEditor?.document.uri.fsPath, modulePath);
+    await vscode.commands.executeCommand('eska.explorer.refreshNode', original);
+    const rows = await explorer.getChildren(original);
+    const source = rows.find(row => row.target === 'form-module');
+    assert.ok(source);
+    assert.ok(!rows.some(row => row.node?.id.collection?.kind === 'modules'));
+    const item = explorer.getTreeItem(source);
+    assert.equal(item.contextValue, 'eskaFormModuleFile');
+    assert.equal(item.command.command, 'eska.explorer.openFormSource');
+    await vscode.commands.executeCommand(item.command.command, ...item.command.arguments);
+    await until(() => vscode.window.activeTextEditor?.document.uri.fsPath === modulePath, 'module reopens after refresh');
+    if (dest) {
+      await client.screenshot(path.join(dest, 'module-reopened.png'));
+      await fs.cp(fixture.source, path.join(dest, 'after'), { recursive: true });
+    }
+    // A repeated command with the former group must not publish a second module.
+    await vscode.commands.executeCommand('eska.explorer.createObject', group);
+    assert.deepEqual(applies, ['create', 'create', 'copy', 'delete', 'create-module']);
+    assert.equal(reviews.length, 4);
+    assert.equal(errors.length, 1);
+    assert.equal((await fs.readFile(modulePath)).length, 0);
     assert.deepEqual(await fs.readFile(descriptor('РусскаяФорма')), formBefore);
     assert.equal(inputs.length, 0, 'module creation never asks for an arbitrary name');
-  } finally { service.api = originalApi; service.review.show = originalReview; }
+  } catch (error) {
+    if (dest) await client.screenshot(path.join(dest, 'failure.png')).catch(() => {});
+    throw error;
+  } finally {
+    child.request = transport;
+    service.api = originalApi;
+    service.review.show = originalReview;
+    client.close();
+    if (dest) await fs.writeFile(path.join(dest, 'observations.json'), JSON.stringify({ menus, reviews, applies, errors }, null, 2));
+  }
   await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: true, suite: 'metadata-objects',
+    locale, vscode: vscode.version, executable, backendPid: child.pid, binarySha256, menus, applies,
     treeLanguages: ['en-US', 'ru-RU'], nativeReviews: reviews.length,
-    checked: ['no runtime branch in Explorer', 'six actions in Run and Debug', 'collection-scoped Add', 'public create/copy/delete commands', 'real review DOM', 'form reveal', 'fresh UUID', 'payload bytes', 'cancel delete', 'dirty copy source', 'form module opens in editor', 'duplicate module cannot be created'] }));
+    checked: ['no runtime branch in Explorer', 'six actions in Run and Debug', 'collection-scoped Add', 'public create/copy/delete commands', 'real review DOM', 'form reveal', 'fresh UUID', 'payload bytes', 'cancel delete', 'dirty copy source', 'form module opens and reopens after refresh', 'duplicate module cannot be created'] }));
 };
