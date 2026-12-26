@@ -92,9 +92,15 @@ export class MetadataCreation implements vscode.Disposable {
       const ownerLabel = entry.node.label.kind === "name" ? entry.node.label.text : entry.node.label.translations[language];
       const kind = schema.kindOptions.find(option => option.value === request.kind)?.caption[language];
       const title = kind ? `${kind}: ${request.name}` : request.name;
-      const types = request.types.map(type => (type.kind === "reference"
-        ? schema.references.find(item => item.object === type.object) : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind))?.caption[language]);
       const labels = schema.capabilities.fieldCaptions;
+      const types = request.types.map(type => {
+        if (type.kind === "reference") return schema.references.find(item => item.object === type.object)?.caption[language];
+        const name = schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
+        if (type.kind !== "string" || request.kind !== "resource") return name;
+        const mode = schema.capabilities.allowedLength.find(option => option.value === type.fixed);
+        if (!mode) throw new ExplorerError("protocolInvalid");
+        return `${name} (${mode.caption[language]}, ${labels.length![language]} ${type.length})`;
+      });
       const detail = [
         message(language, "creationReviewNotice", ownerLabel),
         types.length && `${labels.type![language]}: ${types.join(", ")}`,
@@ -177,8 +183,10 @@ export class MetadataCreation implements vscode.Disposable {
       const type = { ...selected.value };
       const label = (key: string): string => `${selected.label}: ${this.caption(caps.fieldCaptions[key]!, prompt.language)}`;
       if (type.kind === "string") {
-        type.fixed = await this.option(caps.allowedLength, label("fixed"), prompt, type.fixed);
-        type.length = await this.number(label("length"), type.fixed ? Math.max(type.length, caps.limits.stringFixedLengthMin) : type.length,
+        const onlyMode = caps.allowedLength.length === 1 ? caps.allowedLength[0] : undefined;
+        type.fixed = onlyMode?.value ?? await this.option(caps.allowedLength, label("fixed"), prompt, type.fixed);
+        const title = onlyMode ? `${label("length")} (${onlyMode.caption[prompt.language]})` : label("length");
+        type.length = await this.number(title, type.fixed ? Math.max(type.length, caps.limits.stringFixedLengthMin) : type.length,
           type.fixed ? caps.limits.stringFixedLengthMin : caps.limits.stringLengthMin, type.fixed ? caps.limits.stringFixedLengthMax : caps.limits.stringLengthMax, prompt);
       } else if (type.kind === "number") {
         type.digits = await this.number(label("digits"), type.digits, caps.limits.numberDigitsMin, caps.limits.numberDigitsMax, prompt);

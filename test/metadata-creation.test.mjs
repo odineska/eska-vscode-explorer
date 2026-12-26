@@ -187,6 +187,7 @@ function harness(root, options = {}) {
     calls.push(method);
     if (method === 'metadata/creationSchema') {
       const value = schema();
+      if (options.allowedLength) value.capabilities.allowedLength = options.allowedLength.map(option);
       if (options.register) {
         value.owner=itemOwner; value.kinds=['dimension']; value.kindOptions=['dimension'].map(option);
         value.capabilities.sameFamilyReferenceCombinations=[{kind:'Catalog',minMembers:2,maxMembers:4,caption:caption('Справочник')}];
@@ -416,6 +417,16 @@ test('native core scalar types are accepted in advertised choices and preview pl
   }
 });
 
+
+test('wizard uses the only advertised string mode without asking for an extra choice', async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { allowedLength: [false], inputs: ['НовыйРеквизит', '0', '', ''],
+    primitiveTypes: [{ kind: 'string', length: 10, fixed: false }] });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.equal(value.calls.filter(call => call === 'pick').length, 2);
+  assert.deepEqual(value.requests[0].types, [{ kind: 'string', length: 0, fixed: false }]);
+});
 
 test('wizard retries single-only combination without previewing or adding qualifiers', async t => {
   const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
