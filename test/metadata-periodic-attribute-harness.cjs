@@ -353,6 +353,7 @@ exports.runPeriodic = async ({ inspect, choose, name: defaultName = 'Новое�
               { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true, preview: false });
           }
           verifyGuard = await guard({ file: target, result, original: bytes, client, ru,
+            reviewTitle: await text('title'), reviewDetail: result.review,
             dirty: scenario === 'unsaved' || (scenario === 'guard' && cases.length === 1) });
           if (dest && staleReference) await fs.copyFile(target, path.join(dest, 'external.xml'));
         }
@@ -360,8 +361,9 @@ exports.runPeriodic = async ({ inspect, choose, name: defaultName = 'Новое�
         review.close();
         review = undefined;
       }
-      await pending;
       if (verifyGuard) expected[guarded] = digest(await verifyGuard());
+      await pending;
+      assert.deepEqual(trace.schemas, [{ method: 'metadata/creationSchema', params: schemaRequest, value: schema }]);
       trace.restore();
       result.methods = trace.calls.map(call => call.method);
       const commits = mode === 'apply' || staleReference;

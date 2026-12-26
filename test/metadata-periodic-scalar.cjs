@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const vscode = require('vscode');
-const { until } = require('./webview-host.cjs');
+const { until, frame } = require('./webview-host.cjs');
 
 const date = fractions => ({ kind: 'date', fractions });
 const variable = { kind: 'string', length: 17, fixed: false };
@@ -101,7 +101,7 @@ exports.pickPrimitive = async ({ client, labels, title, prompt, shot, locale, mo
 };
 
 // Introduce the conflict only after the user has inspected both diff documents.
-exports.guard = async ({ file, result, original, client, ru, dirty }) => {
+exports.guard = async ({ file, result, original, ru, dirty, reviewTitle, reviewDetail }) => {
   result.guard = dirty ? 'unsaved' : 'stale';
   const marker = dirty ? '<!-- ESKA buffer -->' : '<!-- ESKA external -->';
   const uri = vscode.Uri.file(file);
@@ -116,11 +116,22 @@ exports.guard = async ({ file, result, original, client, ru, dirty }) => {
     result.bufferBefore = doc.getText();
   } else await fs.appendFile(file, marker);
   return async () => {
-    const expected = dirty ? (ru ? 'несохранённые изменения' : 'unsaved changes') : (ru ? 'Исходник изменился' : 'The source changed');
-    await until(async () => {
-      result.message = await client.evaluate(`[...document.querySelectorAll('.notification-list-item-message')].map(x=>x.innerText).find(x=>x.includes(${JSON.stringify(expected)}))`);
-      return !!result.message;
-    }, 'visible ' + result.guard + ' notification');
+    const expected = dirty ? (ru ? 'В редакторе XML есть несохранённые изменения' : 'The XML editor has unsaved changes')
+      : (ru ? 'Исходник изменился' : 'The source changed');
+    const draft = await frame({ selector: '#source[hidden]', state: {} });
+    try {
+      const text = id => draft.evaluate('document.getElementById(' + JSON.stringify(id) + ').textContent');
+      await until(async () => (await text('changes')).startsWith(expected), 'visible ' + result.guard + ' draft');
+      assert.equal(await text('title'), reviewTitle);
+      result.message = await text('changes');
+      assert.ok(result.message.endsWith(reviewDetail), 'draft retains original details');
+      assert.equal(await draft.evaluate('document.getElementById("source").hidden'), true);
+      assert.equal(await text('accept'), ru ? 'Проверить черновик' : 'Recheck draft');
+      assert.equal(await draft.evaluate('document.getElementById("accept").disabled'), false);
+      assert.equal(await text('cancel'), ru ? 'Отмена' : 'Cancel');
+      await draft.evaluate('document.getElementById("cancel").focus()');
+      await draft.key(' ', 'Space', 32);
+    } finally { draft.close(); }
     if (dirty) {
       assert.ok(doc.isDirty);
       result.bufferAfter = doc.getText();

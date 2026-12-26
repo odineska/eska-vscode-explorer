@@ -9,7 +9,7 @@ import { verifyCommittedSource } from "./metadata-object-review.js";
 import { MetadataObjects, objectCreationLocation, type CommittedObject } from "./metadata-objects.js";
 import { LegacyModuleCollections, isModuleCollection } from "./metadata-module-collections.js";
 import type { ObjectOperation } from "./metadata-object-protocol.js";
-import { MetadataCreation, typedCreationKind, creationRoute } from "./metadata-creation.js";
+import { MetadataCreation, typedCreationKind, creationRoute, creationSchemaParams } from "./metadata-creation.js";
 import { creationSchema, type CreationSchema } from "./metadata-creation-protocol.js";
 import { configuredReadOnly, configuredReadOnlyResource } from "./editor-policy.js";
 import { revealHit, revealNode } from "./search.js";
@@ -1537,9 +1537,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     const requestedKind = typedCreationKind(state, location);
     if (requestedKind && location) {
       const typedOwner = location.owner;
-      const namedRegisterField = /^information-register:[^/]+$/.test(typedOwner);
       const offered = creationSchema(await withProjectTreeProgress(vscode.window, () =>
-        tree.request(project, "metadata/creationSchema", namedRegisterField && requestedKind !== "resource" ? { owner: typedOwner, kind: requestedKind } : { owner: typedOwner })), typedOwner);
+        tree.request(project, "metadata/creationSchema", creationSchemaParams(typedOwner, requestedKind))), typedOwner);
       if (this.tree !== tree || this.disposed) return;
       const route = creationRoute(offered, requestedKind);
       if (route !== "regular") {

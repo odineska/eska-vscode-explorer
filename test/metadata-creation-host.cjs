@@ -40,7 +40,7 @@ exports.run = async function () {
   const service = explorer.metadataCreation, originalApi = service.api;
   const show = service.review.show.bind(service.review);
   const providerDocuments = [], notices = [], errors = [], inputs = [];
-  let kind = 'attribute', apply = true, beforeApply;
+  let kind = 'attribute', apply = true, beforeApply, reviewTitle, reviewDetail, drafts = 0;
   const window = { tabGroups: vscode.window.tabGroups, withProgress: vscode.window.withProgress,
     async showQuickPick(items, options) {
       if (options.canPickMany) return [items.find(value => value.value.kind === 'boolean')];
@@ -57,6 +57,24 @@ exports.run = async function () {
     workspace: vscode.workspace, commands: vscode.commands, window };
   service.review.show = async (...args) => {
     const result = show(...args);
+    if (!args[5]) {
+      const draft = await frame({ selector: '#source[hidden]', state: {} });
+      try {
+        const text = id => draft.evaluate('document.getElementById(' + JSON.stringify(id) + ').textContent');
+        await until(async () => (await text('changes')).startsWith('The XML editor has unsaved changes'), 'dirty draft');
+        assert.equal(await text('title'), reviewTitle);
+        assert.ok((await text('changes')).endsWith(reviewDetail), 'draft retains original details');
+        assert.equal(await draft.evaluate('document.getElementById("source").hidden'), true);
+        assert.equal(await text('accept'), 'Recheck draft');
+        assert.equal(await draft.evaluate('document.getElementById("accept").disabled'), false);
+        assert.equal(await text('cancel'), 'Cancel');
+        drafts++;
+        await draft.evaluate('document.getElementById("cancel").focus()');
+        await draft.key(' ', 'Space', 32);
+        return await result;
+      } finally { draft.close(); }
+    }
+    [reviewTitle, reviewDetail] = args;
     let visual = await frame({ selector: '#source:not([hidden])', state: {} });
     try {
       const currentDiff = () => vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputTextDiff;
@@ -118,9 +136,14 @@ exports.run = async function () {
     const document = await vscode.workspace.openTextDocument(vscode.Uri.file(fixture.descriptor));
     const edit = new vscode.WorkspaceEdit(); edit.insert(document.uri, new vscode.Position(0, 0), '<!-- unsaved -->');
     beforeApply = async () => { assert.equal(await vscode.workspace.applyEdit(edit), true); assert.equal(document.isDirty, true); };
+    const noticeCount = notices.length, diffCount = providerDocuments.length;
     inputs.push('НеПерезаписывать', '');
     await vscode.commands.executeCommand('eska.explorer.createMetadata', goods);
-    assert.equal(errors.length, 1); assert.match(errors[0], /несохран|unsaved/i);
+    assert.deepEqual(errors, []);
+    assert.equal(drafts, 1);
+    assert.deepEqual(inputs, []);
+    assert.equal(notices.length, noticeCount);
+    assert.equal(providerDocuments.length, diffCount + 1, 'no unsolicited XML comparison after conflict');
     assert.equal(document.isDirty, true); assert.ok(document.getText().startsWith('<!-- unsaved -->'));
     assert.deepEqual(await fs.readFile(fixture.descriptor), saved);
     beforeApply = undefined;

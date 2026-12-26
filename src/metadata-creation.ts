@@ -1,10 +1,10 @@
 import type * as vscode from "vscode";
 import { readFile, stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { ExplorerError, isRecord, MAX_RESPONSE } from "./protocol.js";
+import { ExplorerError, isRecord, MAX_RESPONSE, projectEnabled, type WirePath } from "./protocol.js";
 import { withProjectTreeProgress } from "./view-progress.js";
 import { ApplyReview } from "./apply-review.js";
-import { existingSource } from "./source.js";
+import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
@@ -32,6 +32,59 @@ export function creationRoute(schema: CreationSchema, kind: CreationKind): "type
   if (!/^information-register:[^/]+$/.test(schema.owner) || schema.capabilities.primitiveTypes.length > 0
     || schema.references.some(choice => choice.kind !== "DefinedType")) return "typed";
   return schema.references.some(choice => choice.kind === "DefinedType") ? "choose" : "regular";
+}
+
+/** Register attributes and dimensions opt into their own schema. Resources use the default. */
+export function creationSchemaParams(owner: string, kind?: CreationKind) {
+  return /^information-register:[^/]+$/.test(owner) && (kind === "attribute" || kind === "dimension") ? { owner, kind } : { owner };
+}
+
+function singleType(owner: string, kind: CreationKind | undefined): boolean {
+  return /^information-register:[^/]+$/.test(owner) || kind === "resource" || kind === "dimension";
+}
+
+/** Match the wizard's offered choices without substituting new defaults for the draft. */
+function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey | undefined {
+  const { capabilities: caps, references } = schema, { limits } = caps, { kind, types } = request;
+  if (!schema.kinds.includes(kind) || !schema.kindOptions.some(option => option.value === kind)) return "creationUnsupported";
+  if (!schema.writable) return "propertyLocked";
+  if (request.name.length > limits.nameUtf16Max) return "creationNameLength";
+  if (request.synonyms.some(s => !schema.languages.some(language => language.code === s.language))) return "creationDraftLanguage";
+  if (types.length > 1 && singleType(request.owner, kind)) {
+    const family = caps.sameFamilyReferenceCombinations?.some(group =>
+      types.length >= group.minMembers && types.length <= group.maxMembers && types.every(type => type.kind === "reference"
+        && references.some(ref => ref.object === type.object && ref.kind === group.kind)));
+    if (!family) return "creationDraftType";
+  }
+  for (const type of types) {
+    if (type.kind === "reference") {
+      if (!references.some(ref => ref.object === type.object)) return "creationDraftReference";
+      continue;
+    }
+    if (!caps.primitiveTypes.some(item => item.default.kind === type.kind && (!item.singleOnly || types.length === 1)))
+      return "creationDraftType";
+    if (type.kind === "date" && !caps.dateFractions.some(item => item.value === type.fractions)) return "creationDraftDate";
+    if (type.kind === "string" && (!caps.allowedLength.some(item => item.value === type.fixed)
+      || type.length < (type.fixed ? limits.stringFixedLengthMin : limits.stringLengthMin)
+      || type.length > (type.fixed ? limits.stringFixedLengthMax : limits.stringLengthMax))) return "creationDraftType";
+    if (type.kind === "number" && (type.digits < limits.numberDigitsMin || type.digits > limits.numberDigitsMax
+      || !caps.allowedSign.some(item => item.value === type.nonNegative)
+      || caps.numberQualifiers && !caps.numberQualifiers.some(q => q.digits === type.digits
+        && q.fractionDigits === type.fractionDigits && q.nonNegative === type.nonNegative))) return "creationDraftType";
+  }
+}
+
+/** A sourceChanged from the tree after dispatch can also mean a lost acknowledgement. */
+function draftNotice(error: unknown, committing: boolean, owner: string): MessageKey | undefined {
+  if (!(error instanceof ExplorerError)) return;
+  if (!committing && error.code === "sourceChanged") return "creationDraftConflict";
+  if (!committing && error.domain === "creation_dirty_source") return "creationDraftDirty";
+  if (error.domain === "unknown_object" && error.details?.objectId === owner) return "creationDraftOwner";
+  if (error.code !== "requestFailed") return;
+  if (error.domain === "property_conflict" || error.domain === "stale_generation") return "creationDraftConflict";
+  if (error.domain === "creation_unsupported_owner") return "creationUnsupported";
+  if (error.domain === "creation_invalid" && error.details?.field === "types")
+    return error.details.reason === "unknown_reference" ? "creationDraftReference" : "creationDraftType";
 }
 
 const SCHEME = "eska-metadata-creation";
@@ -66,85 +119,137 @@ export class MetadataCreation implements vscode.Disposable {
   }
 
   /** A replaced backend cancels pending inputs before they can publish into a different project. */
-  stale(): void { this.active?.cancel(); this.active = undefined; this.review.dispose(); }
+  stale(): void { this.active?.cancel(); this.review.dispose(); }
   dispose(): void { this.disposed = true; this.stale(); this.provider.dispose(); this.documents.clear(); }
 
   async run(tree: MetadataTree, entry: TreeEntry, current: () => MetadataTree | undefined, language: Language, initialKind?: CreationKind, offered?: CreationSchema): Promise<string | undefined> {
+    if (this.disposed || !this.api.workspace.isTrusted || entry.node.id.kind !== "object") return;
     if (this.active) { void this.api.window.showInformationMessage(message(language, "creationBusy")); return; }
-    if (!this.api.workspace.isTrusted || entry.node.id.kind !== "object") return;
-    const scope = new this.api.CancellationTokenSource(); this.active = scope;
+    const owner = entry.node.id.objectId, project = entry.project;
+    const identity = () => JSON.stringify([tree.session.sessionId, project.info.projectId, project.info.root,
+      project.info.scope, project.info.rootPath, project.info.sourcePath]);
+    const original = identity();
+    const scope = new this.api.CancellationTokenSource(), controller = new AbortController();
+    this.active = scope;
+    scope.token.onCancellationRequested(() => controller.abort());
     const prompt: Prompt = { token: scope.token, language, check: () => {
-      if (this.disposed || scope.token.isCancellationRequested || tree !== current()) throw new ExplorerError("cancelled");
+      if (this.disposed || scope.token.isCancellationRequested || tree !== current() || !tree.projects.includes(project)
+        || !projectEnabled(project.info) || project.info.requiresReopen || identity() !== original) throw new ExplorerError("cancelled");
       if (!this.api.workspace.isTrusted) throw new ExplorerError("untrusted");
     } };
-    const uris: vscode.Uri[] = []; let committing = false, opening: Thenable<unknown> | undefined;
+    const rpc = (method: string, params: Record<string, unknown>) => withProjectTreeProgress(this.api.window, () => {
+      prompt.check();
+      return tree.request(project, method, params, controller.signal);
+    });
+    const load = async (kind?: CreationKind) =>
+      creationSchema(await rpc("metadata/creationSchema", creationSchemaParams(owner, kind)), owner);
+    const cancel = message(language, "projectActionCancel");
+    let committing = false;
     try {
-      const owner = entry.node.id.objectId;
-      const schema = offered ?? creationSchema(await withProjectTreeProgress(this.api.window, () =>
-        tree.request(entry.project, "metadata/creationSchema", { owner })), owner);
+      let schema = offered ?? await load(initialKind);
       prompt.check();
+      if (schema.owner !== owner || (initialKind && !schema.kinds.includes(initialKind))) throw new ExplorerError("protocolInvalid");
       if (!schema.writable) throw new ExplorerError("requestFailed", "property_read_only");
-      const request = await this.gather(initialKind ? { ...schema, kinds: schema.kinds.filter(kind => kind === initialKind) } : schema, prompt);
-      const plan = creationPlan(await withProjectTreeProgress(this.api.window, () =>
-        tree.request(entry.project, "metadata/previewCreate", { request })));
-      prompt.check();
-      if (!isDeepStrictEqual(plan.prepared.request, request)) throw new ExplorerError("protocolInvalid");
-      const path = await existingSource(entry.project.info.sourcePath, plan.source);
-      const preview = await this.checkedPreview(path, plan);
-      prompt.check();
-      const key = ++this.serial;
-      const before = this.api.Uri.from({ scheme: SCHEME, path: `/${key}/before.xml` });
-      const after = this.api.Uri.from({ scheme: SCHEME, path: `/${key}/after.xml` });
-      uris.push(before, after); this.documents.set(before.toString(), preview.before); this.documents.set(after.toString(), preview.after);
-      const ownerLabel = entry.node.label.kind === "name" ? entry.node.label.text : entry.node.label.translations[language];
-      const kind = schema.kindOptions.find(option => option.value === request.kind)?.caption[language];
-      const title = kind ? `${kind}: ${request.name}` : request.name;
-      const labels = schema.capabilities.fieldCaptions;
-      const types = request.types.map(type => {
-        const name = type.kind === "reference"
-          ? schema.references.find(item => item.object === type.object)?.caption[language]
-          : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
-        if (!name) throw new ExplorerError("protocolInvalid");
-        if (type.kind === "number") return `${name} (${numberCaption(schema.capabilities, type, language)})`;
-        if (type.kind === "date") {
-          const fractions = schema.capabilities.dateFractions.find(option => option.value === type.fractions);
-          if (!fractions) throw new ExplorerError("protocolInvalid");
-          return `${name} (${labels.fractions![language]}: ${fractions.caption[language]})`;
+      const draft = await this.gather(initialKind ? { ...schema, kinds: [initialKind] } : schema, prompt);
+      let review = this.describe(entry, schema, draft, language);
+      const showDraft = (issue: MessageKey) => {
+        const notice = message(language, issue, String(schema.capabilities.limits.nameUtf16Max));
+        const action = issue === "creationDraftConflict" || issue === "creationDraftDirty" ? message(language, "creationRecheck") : null;
+        return this.review.show(review.title, notice + "\n\n" + review.detail, action, cancel);
+      };
+      for (let recheck = false; ; recheck = true) {
+        committing = false;
+        try {
+          prompt.check();
+          if (recheck) {
+            schema = await load(draft.kind);
+            prompt.check();
+            const issue = draftIssue(schema, draft);
+            if (issue) { await showDraft(issue); return; }
+            review = this.describe(entry, schema, draft, language);
+          }
+          const request = { ...draft, snapshot: schema.snapshot };
+          const plan = creationPlan(await rpc("metadata/previewCreate", { request }));
+          prompt.check();
+          if (!isDeepStrictEqual(plan.prepared.request, request)) throw new ExplorerError("protocolInvalid");
+          const preview = await this.checkedPreview(project.info.sourcePath, plan);
+          prompt.check();
+          const detail = recheck ? message(language, "creationDraftReady") + "\n\n" + review.detail : review.detail;
+          if (!await this.confirm(review.title, detail, preview, language)) return;
+          prompt.check();
+          const result = await withProjectTreeProgress(this.api.window, async () => {
+            prompt.check();
+            await this.checkedPreview(project.info.sourcePath, plan);
+            prompt.check();
+            committing = true;
+            return tree.request(project, "metadata/create", { prepared: plan.prepared }, controller.signal);
+          });
+          if (!isRecord(result) || result.changed !== true || result.objectId !== plan.objectId
+            || result.uuid !== plan.prepared.identity.uuid || result.snapshot !== plan.prepared.expectedOutputSnapshot) throw new ExplorerError("protocolInvalid");
+          prompt.check();
+          void this.api.window.showInformationMessage(message(language, "creationCreated", request.name));
+          return plan.objectId;
+        } catch (error) {
+          const notice = draftNotice(error, committing, owner);
+          if (!notice) throw error;
+          prompt.check();
+          if (!await showDraft(notice)) return;
         }
-        if (type.kind !== "string") return name;
-        const mode = schema.capabilities.allowedLength.find(option => option.value === type.fixed);
-        if (!mode) throw new ExplorerError("protocolInvalid");
-        return `${name} (${mode.caption[language]}, ${labels.length![language]} ${type.length})`;
-      });
-      const detail = [
-        message(language, "creationReviewNotice", ownerLabel),
-        types.length && `${labels.type![language]}: ${types.join(", ")}`,
-        ...request.synonyms.map(value => `${labels.synonym![language]} (${value.language}): ${value.content}`),
-        request.comment && `${labels.comment![language]}: ${request.comment}`,
-      ].filter(Boolean).join("\n");
-      if (!await this.review.show(title, detail, message(language, "creationApply"), message(language, "projectActionCancel"), undefined, {
-        title: message(language, "creationReviewTitle"), label: message(language, "creationCompareXml"),
-        open: () => { opening = this.api.commands.executeCommand("vscode.diff", before, after, title, { preview: true }).then(undefined, () => undefined); },
-      })) return;
-      prompt.check();
-      await this.checkedPreview(path, plan); prompt.check();
-      committing = true;
-      // This call is never retried, including a lost acknowledgement after a successful write.
-      const result = await withProjectTreeProgress(this.api.window, () =>
-        tree.request(entry.project, "metadata/create", { prepared: plan.prepared }));
-      if (!isRecord(result) || result.changed !== true || result.objectId !== plan.objectId
-        || result.uuid !== plan.prepared.identity.uuid || result.snapshot !== plan.prepared.expectedOutputSnapshot) throw new ExplorerError("protocolInvalid");
-      if (tree === current() && !this.disposed) void this.api.window.showInformationMessage(message(language, "creationCreated", request.name));
-      return result.objectId as string;
+      }
     } catch (error) {
       if (error instanceof ExplorerError && ["cancelled", "obsolete"].includes(error.code)) return;
-      if (!this.disposed) void this.api.window.showErrorMessage(message(language, this.failure(error, committing)));
+      if (!this.disposed && !scope.token.isCancellationRequested && tree === current())
+        void this.api.window.showErrorMessage(message(language, this.failure(error, committing)));
       return;
     } finally {
       if (this.active === scope) this.active = undefined;
       scope.dispose();
-      await opening;
-      await this.closeReview(uris);
+    }
+  }
+
+  private describe(entry: TreeEntry, schema: CreationSchema, request: CreateRequest, language: Language) {
+    const ownerLabel = entry.node.label.kind === "name" ? entry.node.label.text : entry.node.label.translations[language];
+    const kind = schema.kindOptions.find(option => option.value === request.kind)?.caption[language];
+    const title = kind ? `${kind}: ${request.name}` : request.name;
+    const labels = schema.capabilities.fieldCaptions;
+    const types = request.types.map(type => {
+      const name = type.kind === "reference"
+        ? schema.references.find(item => item.object === type.object)?.caption[language]
+        : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
+      if (!name) throw new ExplorerError("protocolInvalid");
+      if (type.kind === "number") return `${name} (${numberCaption(schema.capabilities, type, language)})`;
+      if (type.kind === "date") {
+        const fractions = schema.capabilities.dateFractions.find(option => option.value === type.fractions);
+        if (!fractions) throw new ExplorerError("protocolInvalid");
+        return `${name} (${labels.fractions![language]}: ${fractions.caption[language]})`;
+      }
+      if (type.kind !== "string") return name;
+      const mode = schema.capabilities.allowedLength.find(option => option.value === type.fixed);
+      if (!mode) throw new ExplorerError("protocolInvalid");
+      return `${name} (${mode.caption[language]}, ${labels.length![language]} ${type.length})`;
+    });
+    const detail = [
+      message(language, "creationReviewNotice", ownerLabel),
+      types.length && `${labels.type![language]}: ${types.join(", ")}`,
+      ...request.synonyms.map(value => `${labels.synonym![language]} (${value.language}): ${value.content}`),
+      request.comment && `${labels.comment![language]}: ${request.comment}`,
+    ].filter(Boolean).join("\n");
+    return { title, detail };
+  }
+
+  private async confirm(title: string, detail: string, preview: { before: string; after: string }, language: Language): Promise<boolean> {
+    const key = ++this.serial, opening: Thenable<unknown>[] = [];
+    const before = this.api.Uri.from({ scheme: SCHEME, path: `/${key}/before.xml` });
+    const after = this.api.Uri.from({ scheme: SCHEME, path: `/${key}/after.xml` });
+    this.documents.set(before.toString(), preview.before); this.documents.set(after.toString(), preview.after);
+    try {
+      return await this.review.show(title, detail, message(language, "creationApply"), message(language, "projectActionCancel"), undefined, {
+        title: message(language, "creationReviewTitle"), label: message(language, "creationCompareXml"),
+        open: () => { opening.push(this.api.commands.executeCommand("vscode.diff", before, after, title, { preview: true }).then(undefined, () => undefined)); },
+      });
+    } finally {
+      await Promise.all(opening);
+      await this.closeReview([before, after]);
     }
   }
 
@@ -177,14 +282,13 @@ export class MetadataCreation implements vscode.Disposable {
       });
     }
     items.push(...schema.references.map(value => this.referenceItem(value, prompt)));
-    const singleType = /^information-register:[^/]+$/.test(schema.owner)
-      || schema.kinds[0] === "resource" || schema.kinds[0] === "dimension";
+    const single = singleType(schema.owner, schema.kinds[0]);
     let picked: Item[];
     for (;;) {
       const pick: Item | Item[] | undefined = await this.api.window.showQuickPick<Item>(items, {
         title: this.caption(caps.fieldCaptions.type!, prompt.language),
-        placeHolder: singleType ? "" : message(prompt.language, "creationTypes"),
-        canPickMany: !singleType, ignoreFocusOut: true, matchOnDescription: true,
+        placeHolder: single ? "" : message(prompt.language, "creationTypes"),
+        canPickMany: !single, ignoreFocusOut: true, matchOnDescription: true,
       }, prompt.token);
       prompt.check();
       picked = Array.isArray(pick) ? pick : pick ? [pick] : [];
@@ -270,12 +374,14 @@ export class MetadataCreation implements vscode.Disposable {
   }
 
   /** Unsaved buffers and native readonly rules are rechecked immediately before the write. */
-  private async checkedPreview(path: string, plan: CreationPlan): Promise<{ before: string; after: string }> {
+  private async checkedPreview(root: WirePath, plan: CreationPlan): Promise<{ before: string; after: string }> {
+    const path = await existingSource(root, plan.source);
     if ((await stat(path)).size > MAX_RESPONSE) throw new ExplorerError("resourceLimit");
     const preview = creationPreview(await readFile(path), plan);
     const document = await this.api.workspace.openTextDocument(this.api.Uri.file(path));
     // VS Code normalizes mixed line endings in clean buffers; the byte snapshot above owns disk identity.
-    if (document.isDirty) throw new ExplorerError("requestFailed", "creation_dirty_source");
+    if (document.isDirty || await hasDirtySource([path], this.api.workspace.textDocuments))
+      throw new ExplorerError("requestFailed", "creation_dirty_source");
     if (this.readOnly(document)) throw new ExplorerError("requestFailed", "property_read_only");
     return preview;
   }
@@ -292,17 +398,16 @@ export class MetadataCreation implements vscode.Disposable {
   private failure(error: unknown, committing: boolean): MessageKey {
     if (!(error instanceof ExplorerError)) return committing ? "creationWriteUnknown" : "requestFailed";
     switch (error.domain) {
-      case "creation_dirty_source": return "propertyDirtyXml";
       case "creation_collision": return "creationCollision";
       case "creation_unsupported_owner": return "creationUnsupported";
       case "creation_invalid_name": return "creationInvalidName";
       case "creation_invalid": case "property_invalid": return "propertyInvalid";
       case "creation_committed_refresh_required": return "creationCommitted";
-      case "property_conflict": case "stale_generation": return "propertyConflict";
+      case "property_conflict": case "stale_generation": return "creationSourceChanged";
       case "property_read_only": return "propertyLocked";
       case "property_edit_busy": return "propertyBusy";
       case "property_recovery_required": return "propertyRecovery";
-      default: return error.code === "sourceChanged" ? "propertyConflict" : committing ? "creationWriteUnknown" : error.code;
+      default: return committing ? "creationWriteUnknown" : error.code === "sourceChanged" ? "creationSourceChanged" : error.code;
     }
   }
 }

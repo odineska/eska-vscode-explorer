@@ -106,7 +106,7 @@ async function fixture(t) {
 }
 function harness(root, options = {}) {
   const calls = [], requests = [], messages = [], tabs = [], inputs = options.inputs ?? ['НовыйРеквизит', '', ''];
-  const reviews = [], picks = [], pickPrompts = [], inputPrompts = [], writes = [];
+  const reviews = [], panels = [], diffs = [], picks = [], pickPrompts = [], inputPrompts = [], writes = [], schemas = [], plans = [];
   const itemOwner = options.registerSchema?.owner ?? (options.register ? "information-register:Codes" : owner);
   let groupPicks = 0;
   let specialPicks = 0;
@@ -118,15 +118,18 @@ function harness(root, options = {}) {
     toString() { return this.scheme + ':' + this.path; }
   }
   class TabInputTextDiff { constructor(original, modified) { this.original = original; this.modified = modified; } }
-  class CancellationTokenSource { token = { isCancellationRequested: false }; cancel() { this.token.isCancellationRequested = true; } dispose() {} }
+  class CancellationTokenSource {
+    token = { isCancellationRequested: false, onCancellationRequested: fn => { this.listener = fn; } };
+    cancel() { this.token.isCancellationRequested = true; this.listener?.(); }
+    dispose() {}
+  }
   let working = false;
   const api = { Uri, TabInputTextDiff, CancellationTokenSource, ViewColumn: { Active: 1 },
-    workspace: { isTrusted: true, registerTextDocumentContentProvider(_scheme, value) { provider = value; return { dispose() {} }; },
+    workspace: { isTrusted: true, textDocuments: [], registerTextDocumentContentProvider(_scheme, value) { provider = value; return { dispose() {} }; },
       async openTextDocument() { return { get isDirty() { return dirty; }, getText: () => text }; } },
     commands: { async executeCommand(command, before, after) {
       assert.equal(command, 'vscode.diff'); calls.push('diff');
-      assert.equal(provider.provideTextDocumentContent(before), text);
-      assert.ok(provider.provideTextDocumentContent(after).includes('НовыйРеквизит'));
+      diffs.push({ uri: before.toString(), before: provider.provideTextDocumentContent(before), after: provider.provideTextDocumentContent(after) });
       tabs.push({ input: new TabInputTextDiff(before, after) });
     } },
     window: { tabGroups: { all: [{ tabs }], async close(values) { for (const tab of values) tabs.splice(tabs.indexOf(tab), 1); return true; } },
@@ -184,9 +187,16 @@ function harness(root, options = {}) {
             },
             async postMessage(value) {
               assert.equal(working, false);
-              reviews.push(value.detail);
+              reviews.push(value.detail); panels.push(value);
               assert.match(value.detail, /Товары/);
-              assert.equal(calls.includes('diff'), false, 'XML is not shown on entry');
+              assert.equal(tabs.length, 0, 'no XML tabs left on entry');
+              if (options.panel) {
+                const action = await options.panel(value, panels.length, { receive, setDirty: value => { dirty = value; } });
+                if (action === 'close') dispose();
+                else receive({ type: action ?? 'cancel' });
+                return;
+              }
+              if (!value.source) return receive({ type: 'cancel' });
               if (options.xml) receive({ type: 'source' });
               if (options.dirty === 'review') dirty = true;
               if (options.changed) await writeFile(join(root, 'owner.xml'), 'changed');
@@ -199,14 +209,16 @@ function harness(root, options = {}) {
       async showWarningMessage(value) { messages.push(value); },
       async showInformationMessage(value) { assert.equal(working, false); messages.push(value); },
       async showErrorMessage(value) { messages.push(value); calls.push('error'); } } };
-  const project = { info: { sourcePath: { value: root, encoding: 'utf-8' } } };
+  const project = { info: { projectId: 'p0', root: { kind: 'object', objectId: 'configuration:Test' }, sourcePath: { value: root, encoding: 'utf-8' } } };
   const entry = { project, node: { id: { kind: 'object', objectId: itemOwner }, label: { kind: 'name', text: 'Товары' } } };
-  const tree = { async request(_project, method, params) {
+  const tree = { projects: [project], session: { sessionId: 's1' }, async request(_project, method, params, signal) {
     assert.equal(working, true);
     calls.push(method);
     if (method === 'metadata/creationSchema') {
-      if (options.registerSchema) return { ...options.registerSchema, snapshot: hash(await readFile(join(root, 'owner.xml'))) };
-      const value = schema();
+      schemas.push(params);
+      const bytes = await readFile(join(root, 'owner.xml'));
+      if (options.registerSchema) return { ...options.registerSchema, snapshot: hash(bytes) };
+      const value = schema(bytes);
       if (options.dateFractions) value.capabilities.dateFractions = options.dateFractions.map(datePart);
       if (options.allowedLength) value.capabilities.allowedLength = options.allowedLength.map(lengthMode);
       if (options.allowedSign) value.capabilities.allowedSign = options.allowedSign.map(signMode);
@@ -226,14 +238,20 @@ function harness(root, options = {}) {
         default: type, caption: primitiveCaptions[type.kind] ?? caption(type.kind), key: {},
       }));
       if (options.singleOnly) value.capabilities.primitiveTypes.push({ ...options.singleOnly, singleOnly: true });
+      if (requests.length) await options.refresh?.(value, signal);
       return value;
     }
     if (method === 'metadata/previewCreate') {
       requests.push(params.request);
-      return planFor(params.request, options.registerSchema ? await readFile(join(root, 'owner.xml')) : original);
+      const plan = planFor(structuredClone(params.request), await readFile(join(root, 'owner.xml')));
+      plans.push(plan);
+      await options.preview?.(plan, plans.length, signal);
+      return plan;
     }
     assert.equal(method, 'metadata/create');
     writes.push(params);
+    const response = await options.commit?.(writes.length);
+    if (response) return response;
     if (options.uncertain) throw new ExplorerError('connectionLost');
     if (options.registerSchema) {
       const file = join(root, 'owner.xml');
@@ -245,7 +263,8 @@ function harness(root, options = {}) {
   } };
   current = tree;
   const creation = new MetadataCreation(api, () => options.readOnly === true);
-  return { creation, calls, requests, reviews, messages, tabs, picks, pickPrompts, inputPrompts, writes, run: () => creation.run(tree, entry, () => current, options.locale ?? 'ru-RU') };
+  return { creation, api, project, tree, calls, requests, reviews, panels, diffs, messages, tabs, picks, pickPrompts, inputPrompts, writes, schemas, plans,
+    run: () => creation.run(tree, entry, () => current, options.locale ?? 'ru-RU', options.initialKind, options.offered) };
 }
 
 function reviewType(value) {
@@ -389,7 +408,12 @@ for (const scenario of [
   if (scenario.cancel === 'type') assert.deepEqual(value.calls, ['metadata/creationSchema','pick','input','pick']);
   assert.equal(value.tabs.length, 0);
   if (!scenario.changed) assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
-  if (scenario.dirty) assert.ok(value.messages.some(text => /несохран|unsaved/i.test(text)));
+  if (scenario.dirty || scenario.changed) {
+    assert.match(value.reviews.at(-1), scenario.dirty ? /несохранённые изменения/ : /Исходник изменился/);
+    assert.equal(value.panels.at(-1).accept, 'Проверить черновик');
+    assert.equal(value.requests.length, 1);
+    assert.deepEqual(value.messages, []);
+  }
 });
 
 for (const locale of ['ru-RU', 'en-US']) test(`native wizard applies exactly the reviewed prepared input: ${locale}`, async t => {
@@ -399,7 +423,11 @@ for (const locale of ['ru-RU', 'en-US']) test(`native wizard applies exactly the
   assert.equal(reviewType(value), locale === 'ru-RU' ? 'Тип: Булево' : 'Type: Boolean');
   assert.equal(value.calls.filter(call => call === 'metadata/create').length, 1);
   assert.equal(value.calls.includes('diff'), locale === 'ru-RU');
-  if (locale === 'ru-RU') assert.ok(value.calls.indexOf('diff') < value.calls.indexOf('metadata/create'));
+  if (locale === 'ru-RU') {
+    assert.ok(value.calls.indexOf('diff') < value.calls.indexOf('metadata/create'));
+    assert.equal(value.diffs[0].before, original.toString().slice(1));
+    assert.ok(value.diffs[0].after.includes('НовыйРеквизит'));
+  }
   assert.equal(value.tabs.length, 0);
   assert.ok(value.messages.some(text => locale === 'ru-RU' ? text.includes('Создан объект') : text.includes('Created')));
 });
@@ -439,6 +467,205 @@ test('tabular section wizard does not collect an attribute type', async t => {
   assert.equal(reviewType(value), undefined);
   assert.equal(value.requests[0].kind, 'table-part');
 });
+
+const external = Buffer.concat([original, Buffer.from('<!-- ESKA external -->')]);
+const dateOptions = { register: true, kind: 'attribute', primitiveTypes: [{ kind: 'date', fractions: 'dateTime' }], fractions: 'date' };
+
+async function draftWizard(t, options) {
+  const root = await fixture(t), file = join(root, 'owner.xml');
+  await writeFile(file, original);
+  const value = harness(root, options);
+  deferCleanup(t, () => value.creation.dispose());
+  return { ...value, file };
+}
+
+for (const locale of ['ru-RU', 'en-US']) for (const conflict of ['owner', 'reference', 'dirty']) {
+  test(`explicit draft recheck and separate confirmation after ${conflict}: ${locale}`, async t => {
+    const reference = conflict === 'reference', ru = locale === 'ru-RU', steps = [];
+    const value = await draftWizard(t, { ...dateOptions, locale, initialKind: 'attribute',
+      referenceObject: reference ? 'opaque-reference' : undefined, inputs: ['Field', 'Синоним', 'Comment & <>'],
+      preview(plan, n) {
+        plan.prepared.identity.uuid += '-' + n;
+        if (reference) plan.prepared.referenceSnapshots = { 'opaque-reference': hash('catalog' + n) };
+      },
+      commit(n) { if (reference && n === 1) throw new ExplorerError('requestFailed', 'property_conflict'); },
+      async panel(panel, n, { receive, setDirty }) {
+        steps.push([panel.accept, value.schemas.length, value.plans.length, value.writes.length]);
+        if (panel.source) receive({ type: 'source' });
+        if (n === 1 && conflict === 'owner') await writeFile(value.file, external);
+        if (conflict === 'dirty') setDirty(n === 1);
+        return n <= 3 ? 'accept' : 'cancel';
+      },
+    });
+    assert.equal(await value.run(), 'opaque-new-object');
+    const create = ru ? 'Создать' : 'Create';
+    assert.deepEqual(steps, [[create, 1, 1, 0], [ru ? 'Проверить черновик' : 'Recheck draft', 1, 1, +reference],
+      [create, 2, 2, +reference]]);
+    assert.deepEqual(value.schemas, Array(2).fill({ owner: 'information-register:Codes', kind: 'attribute' }));
+    assert.equal(value.inputPrompts.length, 3);
+    const [first, fresh] = value.requests, bytes = conflict === 'owner' ? external : original;
+    assert.deepEqual(fresh, { ...first, snapshot: hash(bytes) });
+    assert.deepEqual(fresh.synonyms, [{ language: 'ru', content: 'Синоним' }]);
+    assert.equal(fresh.comment, 'Comment & <>');
+    assert.deepEqual(fresh.types, reference ? [{ kind: 'reference', object: 'opaque-reference' }] : [{ kind: 'date', fractions: 'date' }]);
+    assert.ok(value.panels.every(p => p.title.endsWith(': Field') && p.detail.endsWith(value.reviews[0])));
+    assert.match(value.reviews[1], conflict === 'dirty' ? /несохранённые изменения|unsaved changes/ : /Исходник изменился|The source changed/);
+    assert.equal(value.panels[1].source, undefined);
+    assert.equal(value.diffs.length, 2);
+    assert.notEqual(value.diffs[0].uri, value.diffs[1].uri);
+    assert.equal(value.diffs[1].before, bytes.toString().slice(1));
+    assert.equal(value.diffs[1].after, creationPreview(bytes, value.plans[1]).after);
+    assert.deepEqual(value.writes.map(w => w.prepared), value.plans.slice(reference ? 0 : 1).map(p => p.prepared));
+    assert.equal(value.creation.documents.size, 0);
+    assert.equal(value.tabs.length, 0);
+  });
+}
+
+for (const cancel of ['close', 'cancel', 'fresh']) test(`cancel ${cancel} after conflict releases the wizard without publishing`, async t => {
+  const value = await draftWizard(t, { ...dateOptions, async panel(_panel, n) {
+    if (n === 1) { await writeFile(value.file, external); return 'accept'; }
+    if (n === 2) {
+      await value.run(); // The same wizard stays busy while waiting for the decision.
+      return cancel === 'fresh' ? 'accept' : cancel;
+    }
+    return 'cancel';
+  } });
+  assert.equal(await value.run(), undefined);
+  assert.equal(value.requests.length, cancel === 'fresh' ? 2 : 1);
+  assert.equal(value.schemas.length, value.requests.length);
+  assert.equal(value.writes.length, 0);
+  assert.match(value.messages[0], /Сначала завершите/);
+  assert.equal(value.creation.active, undefined);
+  assert.deepEqual(await readFile(value.file), external);
+});
+
+for (const [name, options, change, expected] of [
+  ['kind', dateOptions, s => { s.kinds = ['resource']; }, /Создание недоступно/],
+  ['locked', dateOptions, s => { s.writable = false; }, /Редактирование/],
+  ['primitive', dateOptions, s => { s.capabilities.primitiveTypes = []; }, /не поддерживает/],
+  ['fractions', dateOptions, s => { s.capabilities.dateFractions = [datePart('dateTime')]; }, /состав даты/],
+  ['reference', { ...dateOptions, referenceObject: 'opaque-reference' }, s => s.references.shift(), /Выбранная ссылка/],
+  ['group', { register: true, compositeGroup: true }, s => { s.capabilities.sameFamilyReferenceCombinations = []; }, /не поддерживает/],
+  ['singleOnly', { composite: true }, s => { s.capabilities.primitiveTypes[0].singleOnly = true; }, /не поддерживает/],
+  ['language', { inputs: ['Field', 'Alias', ''] }, s => { s.languages = []; }, /Язык синонима/],
+  ['length', { primitiveTypes: [{ kind: 'string', length: 10, fixed: false }], inputs: ['Field', '120', '', ''] },
+    s => { s.capabilities.limits.stringLengthMax = 119; }, /не поддерживает/],
+  ['number profile', { register: true, primitiveTypes: [numberType(positionNumbers[0])], numberQualifiers: positionNumbers, numberProfileIndex: 1 },
+    s => { s.capabilities.numberQualifiers.pop(); }, /не поддерживает/],
+]) test(`incompatible draft only offers cancel after schema changes: ${name}`, async t => {
+  const value = await draftWizard(t, { ...options, refresh: change, panel(_panel, n, { setDirty }) {
+    setDirty(n === 1);
+    return n <= 2 ? 'accept' : 'cancel';
+  } });
+  assert.equal(await value.run(), undefined);
+  assert.equal(value.schemas.length, 2);
+  assert.equal(value.requests.length, 1);
+  assert.equal(value.writes.length, 0);
+  assert.equal(value.panels[2].accept, null);
+  assert.match(value.reviews[2], expected);
+  assert.deepEqual(await readFile(value.file), original);
+});
+
+for (const stage of ['schema', 'echo', 'output', 'invalid type', 'still dirty', 'read only', 'stale generation']) {
+  test(`recheck fails closed: ${stage}`, async t => {
+    const value = await draftWizard(t, { ...dateOptions,
+      refresh(s) { if (stage === 'schema') s.owner = 'other'; },
+      preview(plan, n) {
+        if (n === 1) throw new ExplorerError('requestFailed', 'stale_generation');
+        if (stage === 'echo') plan.prepared.request.comment = 'tampered';
+        if (stage === 'output') plan.prepared.expectedOutputSnapshot = hash('tampered');
+        if (stage === 'invalid type') throw new ExplorerError('requestFailed', 'creation_invalid', { field: 'types' });
+        if (stage === 'stale generation') throw new ExplorerError('sourceChanged');
+      },
+      panel(_panel, n, { setDirty }) {
+        if (stage === 'still dirty') setDirty(true);
+        if (stage === 'read only') value.creation.readOnly = () => true;
+        return n === 1 ? 'accept' : 'cancel';
+      },
+    });
+    assert.equal(await value.run(), undefined);
+    assert.equal(value.schemas.length, 2);
+    assert.equal(value.requests.length, stage === 'schema' ? 1 : 2);
+    assert.ok(value.panels.every(panel => !panel.source));
+    if (stage === 'invalid type') assert.equal(value.panels[1].accept, null);
+    if (stage === 'still dirty') assert.match(value.reviews[1], /несохранённые/);
+    assert.equal(value.writes.length, 0);
+  });
+}
+
+for (const outcome of ['sourceChanged', 'timeout', 'connectionLost', 'bad acknowledgement', 'creation_committed_refresh_required']) {
+  test(`no draft retry after dispatched create: ${outcome}`, async t => {
+    const value = await draftWizard(t, { ...dateOptions, commit() {
+      if (outcome === 'creation_committed_refresh_required') throw new ExplorerError('requestFailed', outcome);
+      if (outcome === 'bad acknowledgement') return { changed: true, objectId: 'other' };
+      throw new ExplorerError(outcome);
+    } });
+    assert.equal(await value.run(), undefined);
+    assert.equal(value.writes.length, 1);
+    assert.equal(value.panels.length, 1);
+    assert.equal(value.requests.length, 1);
+    assert.match(value.messages[0], outcome === 'creation_committed_refresh_required' ? /Объект записан/ : /не подтверждён/);
+  });
+}
+
+for (const removed of ['reference', 'owner']) test(`a declaration removed from the root blocks the reviewed plan: ${removed}`, async t => {
+  const value = await draftWizard(t, { ...dateOptions, referenceObject: 'opaque-reference', commit() {
+    if (removed === 'owner') throw new ExplorerError('sourceMissing', 'unknown_object', { objectId: value.requests[0].owner });
+    throw new ExplorerError('requestFailed', 'creation_invalid', { field: 'types', reason: 'unknown_reference' });
+  } });
+  assert.equal(await value.run(), undefined);
+  assert.deepEqual(value.panels.map(panel => panel.accept), ['Создать', null]);
+  assert.match(value.reviews[1], removed === 'owner' ? /Владельца больше нет/ : /Выбранная ссылка больше недоступна/);
+  assert.equal(value.writes.length, 1);
+  assert.deepEqual(await readFile(value.file), original);
+});
+
+test('a stale generation on create requires a new plan, a subsequent lost reply ends the wizard', async t => {
+  const offered = schema();
+  offered.owner = 'information-register:Codes';
+  offered.kinds = ['attribute'];
+  const value = await draftWizard(t, { register: true, kind: 'attribute', initialKind: 'attribute', offered,
+    panel(_panel, n) { return n <= 3 ? 'accept' : 'cancel'; },
+    preview(plan, n) { plan.prepared.identity.uuid += '-' + n; },
+    commit(n) { throw n === 1 ? new ExplorerError('requestFailed', 'stale_generation') : new ExplorerError('connectionLost'); },
+  });
+  assert.equal(await value.run(), undefined);
+  assert.deepEqual(value.panels.map(panel => panel.accept), ['Создать', 'Проверить черновик', 'Создать']);
+  assert.deepEqual(value.schemas, [{ owner: offered.owner, kind: 'attribute' }]);
+  assert.equal(value.plans.length, 2);
+  assert.deepEqual(value.writes.map(w => w.prepared), value.plans.map(p => p.prepared));
+  assert.match(value.messages[0], /не подтверждён/);
+});
+
+for (const stage of ['stale', 'dispose', 'trust', 'session', 'root', 'inactive', 'reopen', 'project', 'during schema', 'during preview']) {
+  test(`draft is confined to the live wizard: ${stage}`, async t => {
+    let aborted;
+    const value = await draftWizard(t, { ...dateOptions,
+      refresh(_schema, signal) { if (stage === 'during schema') { value.creation.dispose(); aborted = signal.aborted; } },
+      preview(_plan, n, signal) { if (stage === 'during preview' && n === 2) { value.creation.stale(); aborted = signal.aborted; } },
+      panel(_panel, n, { setDirty }) {
+        setDirty(n === 1);
+        if (n === 2) {
+          if (stage === 'stale') value.creation.stale();
+          if (stage === 'dispose') value.creation.dispose();
+          if (stage === 'trust') value.api.workspace.isTrusted = false;
+          if (stage === 'session') value.tree.session.sessionId = 's2';
+          if (stage === 'root') value.project.info.root.objectId = 'configuration:Other';
+          if (stage === 'inactive') value.project.info.activity = { enabled: false };
+          if (stage === 'reopen') value.project.info.requiresReopen = true;
+          if (stage === 'project') value.tree.projects = [];
+        }
+        return 'accept';
+      },
+    });
+    assert.equal(await value.run(), undefined);
+    assert.equal(value.panels.length, 2);
+    assert.equal(value.schemas.length, stage.startsWith('during') ? 2 : 1);
+    assert.equal(value.requests.length, stage === 'during preview' ? 2 : 1);
+    if (stage.startsWith('during')) assert.equal(aborted, true);
+    assert.equal(value.writes.length, 0);
+  });
+}
 
 const executable = process.env.ESKA_TEST_BINARY;
 for (const locale of ['ru-RU', 'en-US']) test(`real Rust backend: preview, create, reveal and stale replay rejection: ${locale}`, { skip: !executable }, async t => {
