@@ -31,10 +31,11 @@ const progressVisible = "[...document.querySelectorAll('.part.sidebar .monaco-pr
 
 // Observe the wizard's own RPCs. Never create a replacement plan or repeat a write.
 function observe(tree, owner, onResponse) {
-  const original = tree.request, calls = [], schemas = [];
+  const original = tree.request, calls = [], schemas = [], regular = [];
   tree.request = async function (project, method, params, ...rest) {
     const call = { method, params };
     if (method === 'metadata/creationSchema') schemas.push(call);
+    if (method === 'metadata/previewObject' || method === 'metadata/applyObject') regular.push(call);
     if (method === 'metadata/previewCreate' || method === 'metadata/create') calls.push(call);
     let value;
     try { value = await original.call(this, project, method, params, ...rest); }
@@ -44,7 +45,7 @@ function observe(tree, owner, onResponse) {
     call.value = value;
     return value;
   };
-  return { calls, schemas, restore() { tree.request = original; } };
+  return { calls, schemas, regular, restore() { tree.request = original; } };
 }
 
 function checkInsertion(original, updated, kind, name, type, synonym) {
@@ -59,7 +60,7 @@ function checkInsertion(original, updated, kind, name, type, synonym) {
   assert.deepEqual(block.replace(/>\s+</g, '><').match(/<Type>.*?<\/Type>/g), [type]);
   assert.deepEqual(block.match(/<Indexing>.*?<\/Indexing>/g), ['<Indexing>DontIndex</Indexing>']);
   if (kind === 'attribute') assert.deepEqual(block.match(/<FillChecking>.*?<\/FillChecking>/g), ['<FillChecking>DontCheck</FillChecking>']);
-  assert.doesNotMatch(block, /TypeSet/);
+  if (!type.includes('<v8:TypeSet>')) assert.doesNotMatch(block, /TypeSet/);
   if (synonym) {
     const content = synonym.replaceAll('&', '&amp;');
     assert.ok(block.replace(/>\s+</g, '><').includes(
@@ -89,11 +90,11 @@ exports.checkPriorPrimitives = (caps, expected, supportsBoolean) => {
 };
 
 // run-host installs the VSIX and verifies its runtime before starting this suite.
-exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', delay, guard, useMenu = false }) => {
+exports.runPeriodic = async ({ inspect, choose, name: defaultName = 'НовоеПоле', delay, guard, useMenu = false }) => {
   const { source, root, owners, controls, length, created: previous } = JSON.parse(process.env.ESKA_HOST_FIXTURE);
   const scenario = process.env.ESKA_CREATE_MODE ?? 'apply';
   const staleReference = scenario === 'stale';
-  const mode = staleReference || scenario === 'unsaved' ? 'guard' : scenario;
+  const mode = staleReference || scenario === 'unsaved' ? 'guard' : scenario === 'readonly' ? 'baseline' : scenario;
   assert.ok(['baseline', 'cancel', 'apply'].includes(mode) || (mode === 'guard' && guard));
   const dest = process.env.ESKA_SCREENSHOT_DIR;
   const reopen = process.env.ESKA_HOST_RUN === '1';
@@ -126,19 +127,20 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
   const listener = app.connection.onNotification((method, params) => {
     if (method === 'metadata/changed') notifications.push(params);
   });
-  let current, review, trace, comparing = false;
+  let current, name, evidenceName, review, trace, editingOwner, comparing = false;
   const unexpectedXml = [];
+  const unrequestedXml = tab => xmlTab(tab) && (!editingOwner || tab.input?.uri?.fsPath !== editingOwner);
   const watcher = vscode.window.tabGroups.onDidChangeTabs(event => {
-    for (const tab of event.opened) if (xmlTab(tab) && !comparing) unexpectedXml.push(tab.label);
+    for (const tab of event.opened) if (unrequestedXml(tab) && !comparing) unexpectedXml.push(tab.label);
   });
   const noXml = () => {
     assert.deepEqual(unexpectedXml, [], 'XML opened without an explicit request');
-    assert.ok(!tabs().some(xmlTab), 'unexpected XML tab');
+    assert.ok(!tabs().some(unrequestedXml), 'unexpected XML tab');
   };
   async function shot(stage) {
     if (!dest) return;
     await new Promise(resolve => setTimeout(resolve, 260));
-    await client.screenshot(path.join(dest, current.ownerName + '-' + stage + '.png'));
+    await client.screenshot(path.join(dest, evidenceName + '-' + stage + '.png'));
   }
   async function checkCard(result, typeLabel) {
     const { ownerName } = result;
@@ -185,7 +187,7 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
     };
     assert.deepEqual(await read(diff.original), original);
     const preview = await read(diff.modified);
-    if (dest) await fs.writeFile(path.join(dest, current.ownerName + '-preview.xml'), preview);
+    if (dest) await fs.writeFile(path.join(dest, evidenceName + '-preview.xml'), preview);
     await shot('05-xml');
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     review.close();
@@ -202,11 +204,14 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
       if (!panel.textContent.includes('ESKA')) panel.click()`);
     for (current of owners) {
       const { ownerName, kind = 'attribute' } = current;
+      name = current.field ?? defaultName;
+      evidenceName = current.field ? ownerName + '-' + name : ownerName;
       const id = 'information-register:' + ownerName;
       const relative = path.join('InformationRegisters', ownerName + '.xml');
       const file = path.join(source, relative);
       const original = await fs.readFile(file);
-      assert.equal(digest(original), before[relative]);
+      // Another field of this owner may already have been committed in the same window.
+      assert.equal(digest(original), expected[relative]);
       const project = (await app.getChildren()).find(e => e.node);
       const registers = (await app.getChildren(project)).find(e => e.node?.id.collection?.metadataKind === 'information-register');
       const owner = (await app.getChildren(registers)).find(e => e.node?.id.objectId === id);
@@ -223,7 +228,8 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         const selected = id + '/' + kind + ':' + name;
         const prior = previous[cases.length];
         assert.equal(selected, prior.selected);
-        assert.equal(digest(original), prior.previewSha256, 'reopened the reviewed XML');
+        const last = previous.findLast(item => item.selected.startsWith(id + '/'));
+        assert.equal(digest(original), last.previewSha256, 'reopened the final reviewed XML');
         const entries = await app.getChildren(collection);
         const entry = entries.find(item => item.node?.id.objectId === selected);
         assert.ok(entry, selected);
@@ -265,7 +271,7 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
       const started = performance.now();
       let pending;
       if (useMenu) {
-        const action = await require('./metadata-tree-menu.cjs').treeAction(app, client, collection, 'create', ownerName + '-menu');
+        const action = await require('./metadata-tree-menu.cjs').treeAction(app, client, collection, 'create', evidenceName + '-menu');
         result.menu = action.labels;
         pending = action.pending;
       } else {
@@ -302,8 +308,15 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         if (choice.referenceFile) {
           const [{ object }] = choice.types;
           assert.deepEqual(plan.prepared.request.synonyms, synonym ? [{ language: 'ru', content: synonym }] : []);
-          assert.deepEqual(plan.prepared.referenceSnapshots, { [object]: before[choice.referenceFile] });
-          result.targetSha256 = plan.prepared.referenceSnapshots[object];
+          if (choice.members) {
+            assert.equal(plan.prepared.definedTypeSnapshot, before[choice.referenceFile]);
+            assert.deepEqual(plan.prepared.referenceSnapshots, Object.fromEntries(
+              Object.entries(choice.members).map(([member, file]) => [member, before[file]])));
+          } else {
+            assert.deepEqual(plan.prepared.referenceSnapshots, { [object]: before[choice.referenceFile] });
+            assert.equal(plan.prepared.definedTypeSnapshot, undefined);
+          }
+          result.targetSha256 = before[choice.referenceFile];
         }
         assert.equal(result.review.split('\n')[0], (ru ? 'Владелец: ' : 'Owner: ') + ownerName);
         if (synonym) assert.equal(result.review.split('\n').at(-1), fieldCaptions.synonym[locale] + ' (ru): ' + synonym);
@@ -328,10 +341,17 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         assert.deepEqual(await fs.readFile(file), original);
         if (mode === 'guard') {
           // A stale reference is rejected at commit. A dirty owner is caught locally.
-          if (staleReference) guarded = choice.referenceFile;
+          if (staleReference) guarded = choice.staleFile ?? choice.referenceFile;
           const target = path.join(source, guarded);
           const bytes = await fs.readFile(target);
           assert.equal(digest(bytes), before[guarded]);
+          // Explicitly open the test buffer beside the review. VS Code may otherwise
+          // reveal a hidden document when the workspace edit makes it dirty.
+          if (scenario === 'unsaved') {
+            editingOwner = file;
+            await vscode.window.showTextDocument(vscode.Uri.file(file),
+              { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true, preview: false });
+          }
           verifyGuard = await guard({ file: target, result, original: bytes, client, ru,
             dirty: scenario === 'unsaved' || (scenario === 'guard' && cases.length === 1) });
           if (dest && staleReference) await fs.copyFile(target, path.join(dest, 'external.xml'));
@@ -348,8 +368,12 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
       assert.deepEqual(result.methods, mode === 'baseline' ? [] : commits
         ? ['metadata/previewCreate', 'metadata/create'] : ['metadata/previewCreate']);
       result.notifications = notifications.slice(eventStart);
-      if (dest) await fs.writeFile(path.join(dest, ownerName + '-rpc.json'),
-        JSON.stringify([...trace.schemas, ...trace.calls], null, 2));
+      if (dest) await fs.writeFile(path.join(dest, evidenceName + '-rpc.json'),
+        JSON.stringify([...trace.schemas, ...trace.calls, ...trace.regular], null, 2));
+      if (current.readonly) {
+        assert.deepEqual(trace.regular.map(call => call.method), ['metadata/previewObject', 'metadata/applyObject']);
+        assert.equal(trace.regular[1].error?.domain, 'property_read_only');
+      } else assert.deepEqual(trace.regular, []);
       if (commits) assert.deepEqual(trace.calls[1].params.prepared, trace.calls[0].value.prepared);
       if (staleReference) assert.equal(trace.calls[1].error?.domain, 'property_conflict');
       if (mode === 'apply') {
@@ -380,18 +404,27 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         await until(() => app.view.selection[0]?.node?.id.objectId === created, 'created attribute selected');
         result.selected = created;
         expected[relative] = result.afterSha256;
+        if (current.field) {
+          const entries = await app.getChildren(collection);
+          result.siblings = entries.map(entry => entry.node.id.objectId);
+          for (const field of [...cases, result].filter(item => item.ownerName === ownerName))
+            assert.equal(result.siblings.filter(item => item === field.selected).length, 1);
+        }
         if (result.target || choice.card || choice.typeLabel) await checkCard(result, choice.typeLabel);
       }
       await shot('06-after');
-      if (scenario === 'unsaved' && dest) {
-        comparing = true;
-        const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
+      if (scenario === 'unsaved') {
+        const editor = vscode.window.visibleTextEditors.find(item => item.document.uri.fsPath === editingOwner);
+        assert.ok(editor, 'unsaved owner is still visible');
         assert.ok(editor.document.isDirty);
+        assert.equal(editor.document.getText(), result.bufferBefore);
+        await vscode.window.showTextDocument(editor.document, editor.viewColumn);
         const end = editor.document.positionAt(result.bufferAfter.length);
         editor.revealRange(new vscode.Range(end, end));
         await shot('06-dirty');
+        assert.equal(vscode.window.activeTextEditor?.document, editor.document);
         await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-        comparing = false;
+        editingOwner = undefined;
       }
       if (mode === 'apply') await closeCard(result);
       cases.push(result);

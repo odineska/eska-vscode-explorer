@@ -107,7 +107,7 @@ async function fixture(t) {
 function harness(root, options = {}) {
   const calls = [], requests = [], messages = [], tabs = [], inputs = options.inputs ?? ['НовыйРеквизит', '', ''];
   const reviews = [], picks = [], pickPrompts = [], inputPrompts = [], writes = [];
-  const itemOwner = options.register ? "information-register:Codes" : owner;
+  const itemOwner = options.registerSchema?.owner ?? (options.register ? "information-register:Codes" : owner);
   let groupPicks = 0;
   let specialPicks = 0;
   let current, provider, dirty = options.dirty === 'before', text = original.toString().slice(1);
@@ -161,6 +161,8 @@ function harness(root, options = {}) {
           if (specialPicks++ === 0) return [item, items.find(choice => choice.value.kind === 'reference')];
           return [item];
         }
+        if (options.referenceObject)
+          return items.find(item => item.value?.object === options.referenceObject);
         if (settings.canPickMany) return options.composite ? items : [items[0]];
         if (items.every(item => item.value && typeof item.value === 'object' && 'digits' in item.value && !('kind' in item.value)))
           return options.cancel === 'number' ? undefined : items[options.numberProfileIndex ?? 0];
@@ -203,6 +205,7 @@ function harness(root, options = {}) {
     assert.equal(working, true);
     calls.push(method);
     if (method === 'metadata/creationSchema') {
+      if (options.registerSchema) return { ...options.registerSchema, snapshot: hash(await readFile(join(root, 'owner.xml'))) };
       const value = schema();
       if (options.dateFractions) value.capabilities.dateFractions = options.dateFractions.map(datePart);
       if (options.allowedLength) value.capabilities.allowedLength = options.allowedLength.map(lengthMode);
@@ -225,10 +228,19 @@ function harness(root, options = {}) {
       if (options.singleOnly) value.capabilities.primitiveTypes.push({ ...options.singleOnly, singleOnly: true });
       return value;
     }
-    if (method === 'metadata/previewCreate') { requests.push(params.request); return planFor(params.request); }
+    if (method === 'metadata/previewCreate') {
+      requests.push(params.request);
+      return planFor(params.request, options.registerSchema ? await readFile(join(root, 'owner.xml')) : original);
+    }
     assert.equal(method, 'metadata/create');
     writes.push(params);
     if (options.uncertain) throw new ExplorerError('connectionLost');
+    if (options.registerSchema) {
+      const file = join(root, 'owner.xml');
+      const bytes = await readFile(file);
+      const [edit] = planFor(params.prepared.request, bytes).changes;
+      await writeFile(file, Buffer.concat([bytes, Buffer.from(edit.replacement)]));
+    }
     return { changed: true, objectId: 'opaque-new-object', uuid: params.prepared.identity.uuid, snapshot: params.prepared.expectedOutputSnapshot };
   } };
   current = tree;
@@ -534,6 +546,50 @@ test('dimension with only verified direct references enters the same single-type
   assert.equal(creationRoute({ ...dimension, references: [{kind:'DefinedType'}] }, 'dimension'), 'choose');
   assert.equal(creationRoute({ ...dimension, references: [{kind:'Catalog'}, {kind:'DefinedType'}] }, 'dimension'), 'typed');
 });
+
+// These are backend wire fixtures: XML serialization and register periodicity validation
+// belong to backend coverage, while this regression guards the existing Explorer wizard.
+for (const locale of ['ru-RU', 'en-US']) {
+  for (const scenario of [
+    { register: 'F_Month', reference: { object: 'document:Заявка', kind: 'Document', name: 'Заявка',
+      caption: caption('Документ · ссылка: Заявка', 'Document · reference: Заявка') }, names: ['ДокументОснование'], primitives: [] },
+    { register: 'F_Second', reference: { object: 'defined-type:УчастникЭДО', kind: 'DefinedType', name: 'УчастникЭДО',
+      caption: caption('Определяемый тип: УчастникЭДО', 'Defined Type: УчастникЭДО') }, names: ['Отправитель', 'Получатель'],
+      primitives: [{ kind: 'string', length: 0, fixed: false }, { kind: 'number', digits: 10, fractionDigits: 0, nonNegative: false },
+        { kind: 'boolean' }, { kind: 'date', fractions: 'dateTime' }] },
+  ]) test(`register document and defined-type attribute regression: ${scenario.register} ${locale}`, async t => {
+    const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+    const registerOwner = `information-register:${scenario.register}`;
+    const wire = schema();
+    Object.assign(wire, { owner: registerOwner, kinds: ['attribute'], kindOptions: [option('attribute')], references: [scenario.reference] });
+    const captions = { ...primitiveCaptions, boolean: caption('Булево', 'Boolean') };
+    wire.capabilities.primitiveTypes = scenario.primitives.map(type => ({ key: {}, default: type, caption: captions[type.kind] }));
+    const parsed = creationSchema(wire, registerOwner);
+    assert.equal(creationRoute(parsed, 'attribute'), 'typed');
+    assert.equal(typedCreationKind({ metadataCreation: true, definedRegisterAttributeCreation: true },
+      { kind: 'collection', metadataKind: 'attribute', owner: registerOwner }), 'attribute');
+    const value = harness(root, { registerSchema: parsed, locale, referenceObject: scenario.reference.object,
+      inputs: scenario.names.flatMap(name => [name, '', '']) });
+    deferCleanup(t, () => value.creation.dispose());
+    for (const [index, name] of scenario.names.entries()) {
+      assert.equal(await value.run(), 'opaque-new-object');
+      const snapshot = index ? value.writes[index - 1].prepared.expectedOutputSnapshot : hash(original);
+      assert.deepEqual(value.requests[index], { owner: registerOwner, snapshot, kind: 'attribute',
+        name, types: [{ kind: 'reference', object: scenario.reference.object }], synonyms: [], comment: '' });
+      assert.deepEqual(value.writes[index].prepared.request, value.requests[index]);
+      assert.equal(hash(await readFile(join(root, 'owner.xml'))), value.writes[index].prepared.expectedOutputSnapshot);
+      assert.deepEqual(value.picks[index].map(item => item.label), [
+        ...wire.capabilities.primitiveTypes.map(item => item.caption[locale]), scenario.reference.caption[locale],
+      ]);
+      assert.equal(value.pickPrompts[index].canPickMany, false);
+      assert.equal(value.pickPrompts[index].title, locale === 'ru-RU' ? 'Тип' : 'Type');
+      assert.ok(value.reviews[index].includes(scenario.reference.caption[locale]));
+      assert.equal(value.calls.includes('error'), false);
+    }
+    assert.equal(value.calls.filter(call => call === 'metadata/creationSchema').length, scenario.names.length);
+    assert.equal(value.calls.filter(call => call === 'metadata/create').length, scenario.names.length);
+  });
+}
 
 test('dimension with backend scalar types uses the same direct typed route', () => {
   const sample = schema();
