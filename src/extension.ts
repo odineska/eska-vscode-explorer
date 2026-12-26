@@ -9,7 +9,7 @@ import { verifyCommittedSource } from "./metadata-object-review.js";
 import { MetadataObjects, objectCreationLocation, type CommittedObject } from "./metadata-objects.js";
 import { LegacyModuleCollections, isModuleCollection } from "./metadata-module-collections.js";
 import type { ObjectOperation } from "./metadata-object-protocol.js";
-import { MetadataCreation, discoversAccumulationResource, typedCreationKind, creationRoute, creationSchemaParams } from "./metadata-creation.js";
+import { MetadataCreation, accumulationField, unsupportedCreation, typedCreationKind, creationRoute, creationSchemaParams } from "./metadata-creation.js";
 import { creationSchema, type CreationSchema } from "./metadata-creation-protocol.js";
 import { configuredReadOnly, configuredReadOnlyResource } from "./editor-policy.js";
 import { revealHit, revealNode } from "./search.js";
@@ -1535,8 +1535,9 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     const location = !regular && operation === "create" ? objectCreationLocation(entry) : undefined;
     const requestedKind = typedCreationKind(state, location);
     // Let the wizard own discovery and any refusal. This route has no generic writer.
-    if (location && discoversAccumulationResource(state, location)) {
-      if (!requestedKind) { void vscode.window.showErrorMessage(this.text("creationResourceUnavailable")); return; }
+    const field = accumulationField(location);
+    if (location && field && (field === "dimension" || state.registerFieldDiscovery)) {
+      if (!requestedKind) { void vscode.window.showErrorMessage(this.text(unsupportedCreation(location.owner, field))); return; }
       const owner = await revealNode(tree, project, { kind: "object", objectId: location.owner });
       if (this.tree === tree && !this.disposed) await this.createMetadata(owner, { kind: requestedKind });
       return;

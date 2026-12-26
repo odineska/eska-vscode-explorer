@@ -34,7 +34,7 @@ export interface CreationSchema {
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
     numberQualifiers?: NumberQualifiers[];
   };
-  references: { object: string; kind: string; name: string; caption: Caption }[];
+  references: { object: string; kind: string; name: string; caption: Caption; key?: { name?: string } }[];
   languages: { object: string; code: string; name: string }[];
 }
 export interface CreationPlan {

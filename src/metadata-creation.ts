@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { ExplorerError, isRecord, MAX_RESPONSE, projectEnabled, type WirePath } from "./protocol.js";
 import { withProjectTreeProgress } from "./view-progress.js";
+import { typeChoiceGroup } from "./property-type-group.js";
 import { ApplyReview } from "./apply-review.js";
 import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
@@ -13,16 +14,17 @@ import { accumulationRegister, creationRange, creationSchema, creationPlan, crea
 
 type CreationLocation = ReturnType<typeof objectCreationLocation>;
 
-export function discoversAccumulationResource(capabilities: { registerFieldDiscovery?: boolean }, location: CreationLocation): boolean {
-  return capabilities.registerFieldDiscovery === true && location?.kind === "collection"
-    && location.metadataKind === "resource" && accumulationRegister(location.owner);
+export function accumulationField(location: CreationLocation): "resource" | "dimension" | undefined {
+  if (location?.kind === "collection" && accumulationRegister(location.owner)
+    && (location.metadataKind === "resource" || location.metadataKind === "dimension")) return location.metadataKind;
 }
 
 /** Capability-based routing also supports servers predating defined-type flags. */
 export function typedCreationKind(capabilities: { metadataCreation?: boolean; registerFieldDiscovery?: boolean; definedResourceCreation?: boolean; definedDimensionCreation?: boolean; definedRegisterAttributeCreation?: boolean },
   location: CreationLocation): "attribute" | "resource" | "dimension" | undefined {
   if (!capabilities.metadataCreation || !location) return;
-  if (discoversAccumulationResource(capabilities, location)) return "resource";
+  const field = accumulationField(location);
+  if (field) return capabilities.registerFieldDiscovery === true ? field : undefined;
   if (capabilities.definedResourceCreation && location.kind === "collection" && location.metadataKind === "resource"
     && /^information-register:[^/]+$/.test(location.owner)) return "resource";
   if (capabilities.definedDimensionCreation && location.kind === "collection" && location.metadataKind === "dimension"
@@ -36,7 +38,7 @@ export function typedCreationKind(capabilities: { metadataCreation?: boolean; re
 
 /** Trust the offered schema: direct types use the same wizard; legacy named-only profiles retain the fallback. */
 export function creationRoute(schema: CreationSchema, kind: CreationKind): "typed" | "choose" | "regular" | "unsupported" {
-  if (kind === "resource" && accumulationRegister(schema.owner)) {
+  if ((kind === "resource" || kind === "dimension") && accumulationRegister(schema.owner)) {
     return schema.writable && schema.kinds.includes(kind) && schema.kindOptions.some(option => option.value === kind)
       && (schema.capabilities.primitiveTypes.length || schema.references.length) ? "typed" : "unsupported";
   }
@@ -48,12 +50,13 @@ export function creationRoute(schema: CreationSchema, kind: CreationKind): "type
 
 /** Keep the default resource request for older information register servers. */
 export function creationSchemaParams(owner: string, kind?: CreationKind) {
-  if (kind === "resource" && accumulationRegister(owner)) return { owner, kind };
+  if ((kind === "resource" || kind === "dimension") && accumulationRegister(owner)) return { owner, kind };
   return /^information-register:[^/]+$/.test(owner) && (kind === "attribute" || kind === "dimension") ? { owner, kind } : { owner };
 }
 
-function unsupportedCreation(owner: string): MessageKey {
-  return accumulationRegister(owner) ? "creationResourceUnavailable" : "creationUnsupported";
+export function unsupportedCreation(owner: string, kind?: CreationKind): MessageKey {
+  if (!accumulationRegister(owner)) return "creationUnsupported";
+  return kind === "dimension" ? "creationDimensionUnavailable" : "creationResourceUnavailable";
 }
 
 function singleType(owner: string, kind: CreationKind | undefined): boolean {
@@ -63,7 +66,7 @@ function singleType(owner: string, kind: CreationKind | undefined): boolean {
 /** Match the wizard's offered choices without substituting new defaults for the draft. */
 function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey | undefined {
   const { capabilities: caps, references } = schema, { limits } = caps, { kind, types } = request;
-  if (!schema.kinds.includes(kind) || !schema.kindOptions.some(option => option.value === kind)) return unsupportedCreation(schema.owner);
+  if (!schema.kinds.includes(kind) || !schema.kindOptions.some(option => option.value === kind)) return unsupportedCreation(schema.owner, kind);
   if (!schema.writable) return "propertyLocked";
   if (request.name.length > limits.nameUtf16Max) return "creationNameLength";
   if (request.synonyms.some(s => !schema.languages.some(language => language.code === s.language))) return "creationDraftLanguage";
@@ -95,14 +98,14 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
 }
 
 /** A sourceChanged from the tree after dispatch can also mean a lost acknowledgement. */
-function draftNotice(error: unknown, committing: boolean, owner: string): MessageKey | undefined {
+function draftNotice(error: unknown, committing: boolean, owner: string, kind: CreationKind): MessageKey | undefined {
   if (!(error instanceof ExplorerError)) return;
   if (!committing && error.code === "sourceChanged") return "creationDraftConflict";
   if (!committing && error.domain === "creation_dirty_source") return "creationDraftDirty";
   if (error.domain === "unknown_object" && error.details?.objectId === owner) return "creationDraftOwner";
   if (error.code !== "requestFailed") return;
   if (error.domain === "property_conflict" || error.domain === "stale_generation") return "creationDraftConflict";
-  if (error.domain === "creation_unsupported_owner") return unsupportedCreation(owner);
+  if (error.domain === "creation_unsupported_owner") return unsupportedCreation(owner, kind);
   if (error.domain === "creation_invalid" && error.details?.field === "types")
     return error.details.reason === "unknown_reference" ? "creationDraftReference" : "creationDraftType";
 }
@@ -170,7 +173,7 @@ export class MetadataCreation implements vscode.Disposable {
       prompt.check();
       if (schema.owner !== owner) throw new ExplorerError("protocolInvalid");
       if (initialKind && creationRoute(schema, initialKind) === "unsupported") {
-        void this.api.window.showErrorMessage(message(language, unsupportedCreation(owner)));
+        void this.api.window.showErrorMessage(message(language, unsupportedCreation(owner, initialKind)));
         return;
       }
       if (initialKind && !schema.kinds.includes(initialKind)) throw new ExplorerError("protocolInvalid");
@@ -215,7 +218,7 @@ export class MetadataCreation implements vscode.Disposable {
           void this.api.window.showInformationMessage(message(language, "creationCreated", request.name));
           return plan.objectId;
         } catch (error) {
-          const notice = draftNotice(error, committing, owner);
+          const notice = draftNotice(error, committing, owner, draft.kind);
           if (!notice) throw error;
           prompt.check();
           if (!await showDraft(notice)) return;
@@ -224,7 +227,7 @@ export class MetadataCreation implements vscode.Disposable {
     } catch (error) {
       if (error instanceof ExplorerError && ["cancelled", "obsolete"].includes(error.code)) return;
       if (!this.disposed && !scope.token.isCancellationRequested && tree === current())
-        void this.api.window.showErrorMessage(message(language, this.failure(error, committing, owner)));
+        void this.api.window.showErrorMessage(message(language, this.failure(error, committing, owner, initialKind)));
       return;
     } finally {
       if (this.active === scope) this.active = undefined;
@@ -298,7 +301,8 @@ export class MetadataCreation implements vscode.Disposable {
   private async types(schema: CreationSchema, prompt: Prompt): Promise<CreateType[]> {
     const caps = schema.capabilities;
     type Item = vscode.QuickPickItem & ({ value: CreateType; singleOnly?: boolean } | { group: SameFamilyReferenceCombination });
-    const items: Item[] = caps.primitiveTypes.map(value => ({ label: this.caption(value.caption, prompt.language), value: value.default, ...(value.singleOnly ? { singleOnly: true } : {}) }));
+    type Row = Item | { kind: vscode.QuickPickItemKind.Separator; label: string };
+    const items: Row[] = caps.primitiveTypes.map(value => ({ label: this.caption(value.caption, prompt.language), value: value.default, ...(value.singleOnly ? { singleOnly: true } : {}) }));
     for (const group of caps.sameFamilyReferenceCombinations ?? []) {
       const count = schema.references.filter(reference => reference.kind === group.kind).length;
       if (count >= group.minMembers) items.push({
@@ -306,17 +310,25 @@ export class MetadataCreation implements vscode.Disposable {
         description: `(${count})`, group,
       });
     }
-    items.push(...schema.references.map(value => this.referenceItem(value, prompt)));
+    const grouped = accumulationRegister(schema.owner) && schema.kinds[0] === "dimension";
+    let previous: string | undefined;
+    for (const ref of schema.references) {
+      const family = grouped && typeof ref.key?.name === "string"
+        ? typeChoiceGroup(ref.kind, ref.key.name, prompt.language) : undefined;
+      if (family && family.id !== previous) items.push({ kind: this.api.QuickPickItemKind.Separator, label: family.label });
+      previous = family?.id;
+      items.push(this.referenceItem(ref, prompt));
+    }
     const single = singleType(schema.owner, schema.kinds[0]);
     let picked: Item[];
     for (;;) {
-      const pick: Item | Item[] | undefined = await this.api.window.showQuickPick<Item>(items, {
+      const pick: Row | Row[] | undefined = await this.api.window.showQuickPick<Row>(items, {
         title: this.caption(caps.fieldCaptions.type!, prompt.language),
         placeHolder: single ? "" : message(prompt.language, "creationTypes"),
         canPickMany: !single, ignoreFocusOut: true, matchOnDescription: true,
       }, prompt.token);
       prompt.check();
-      picked = Array.isArray(pick) ? pick : pick ? [pick] : [];
+      picked = (Array.isArray(pick) ? pick : pick ? [pick] : []).filter((row): row is Item => "value" in row || "group" in row);
       if (!picked.length) throw new ExplorerError("cancelled");
       if (picked.length === 1 || !picked.some(item => "value" in item && item.singleOnly)) break;
       void this.api.window.showWarningMessage(message(prompt.language, "creationSingleTypeOnly"));
@@ -421,11 +433,11 @@ export class MetadataCreation implements vscode.Disposable {
     for (const uri of owned) this.documents.delete(uri);
   }
 
-  private failure(error: unknown, committing: boolean, owner: string): MessageKey {
+  private failure(error: unknown, committing: boolean, owner: string, kind?: CreationKind): MessageKey {
     if (!(error instanceof ExplorerError)) return committing ? "creationWriteUnknown" : "requestFailed";
     switch (error.domain) {
       case "creation_collision": return "creationCollision";
-      case "creation_unsupported_owner": return unsupportedCreation(owner);
+      case "creation_unsupported_owner": return unsupportedCreation(owner, kind);
       case "creation_invalid_name": return "creationInvalidName";
       case "creation_invalid": case "property_invalid": return "propertyInvalid";
       case "creation_committed_refresh_required": return "creationCommitted";

@@ -334,8 +334,7 @@ test('accumulation resource discovery is owner-specific and never offers regular
   assert.equal(typedCreationKind({ ...state, metadataCreation: false }, location), undefined);
   for (const other of ['accumulation-register:', owner + '/resource:Other', 'document:Other', 'accounting-register:Other'])
     assert.equal(typedCreationKind(state, { ...location, owner: other }), undefined);
-  for (const metadataKind of ['dimension', 'attribute'])
-    assert.equal(typedCreationKind(state, { ...location, metadataKind }), undefined);
+  assert.equal(typedCreationKind(state, { ...location, metadataKind: 'attribute' }), undefined);
   assert.equal(typedCreationKind(state, { kind: 'direct', owner }), undefined);
   assert.deepEqual(creationSchemaParams(owner, 'resource'), { owner, kind: 'resource' });
   assert.deepEqual(creationSchemaParams('information-register:Prices', 'resource'), { owner: 'information-register:Prices' });
@@ -405,6 +404,40 @@ for (const locale of ['ru-RU', 'en-US']) for (const failure of ['read-only', 'un
     assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
   });
 }
+
+test('accumulation dimension requires discovery and rejects a different or empty offer', () => {
+  const owner = 'accumulation-register:Any', kind = 'dimension', location = { kind: 'collection', metadataKind: kind, owner };
+  const state = { metadataCreation: true, registerFieldDiscovery: true };
+  assert.equal(typedCreationKind(state, location), kind);
+  assert.equal(typedCreationKind({ metadataCreation: true, definedDimensionCreation: true }, location), undefined);
+  assert.equal(typedCreationKind({ ...state, metadataCreation: false }, location), undefined);
+  assert.equal(typedCreationKind(state, { ...location, owner: owner + '/dimension:X' }), undefined);
+  assert.deepEqual(creationSchemaParams(owner, kind), { owner, kind });
+  const offer = { ...schema(), owner, kinds: [kind], kindOptions: [option(kind)] };
+  assert.equal(creationRoute(offer, kind), 'typed');
+  for (const change of [{ writable: false }, { kinds: ['resource'] }, { kindOptions: [option('resource')] },
+    { capabilities: { primitiveTypes: [] }, references: [] }])
+    assert.equal(creationRoute({ ...offer, ...change }, kind), 'unsupported');
+});
+
+for (const locale of ['ru-RU', 'en-US']) test(`accumulation dimension: grouped references retain opaque IDs, ${locale}`, async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const wire = accumulationResourceSchema(false);
+  const reference = { ...schema().references[0], key: { name: 'CatalogRef.Товары' } };
+  Object.assign(wire, { writable: true, kinds: ['dimension'], kindOptions: [option('dimension')],
+    references: [reference, { ...reference, object: 'other-ref' }] });
+  const value = harness(root, { registerSchema: wire, initialKind: 'dimension', locale, referenceObject: 'other-ref', cancel: 'review' });
+  value.api.QuickPickItemKind = { Separator: -1 };
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), undefined);
+  assert.deepEqual(value.schemas, [{ owner: wire.owner, kind: 'dimension' }]);
+  assert.deepEqual(value.picks[0][0], { kind: -1, label: locale === 'ru-RU' ? 'СправочникСсылка' : 'Catalog reference' });
+  assert.deepEqual(value.picks[0].slice(1).map(item => item.value.object), wire.references.map(ref => ref.object));
+  assert.equal(value.pickPrompts[0].canPickMany, false);
+  assert.deepEqual(value.requests[0].types, [{ kind: 'reference', object: 'other-ref' }]);
+  assert.equal(value.writes.length, 0);
+  assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
+});
 
 test('exact number profiles are optional and preserve backend order and additional wire fields', () => {
   assert.equal(creationSchema(schema(), owner).capabilities.numberQualifiers, undefined);
