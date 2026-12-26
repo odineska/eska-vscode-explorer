@@ -45,7 +45,9 @@ try {
     ...(["scm-view-host.cjs", "scm-host.cjs", "decorations-host.cjs", "project-commands-host.cjs", "support-visual-host.cjs"].includes(basename(suite))
       ? { "eska.explorer.scm.mode": "both" } : {}),
   }));
-  const fixture = await createTreeProject(join(root, "project"), ["language-reference-host.cjs", "language-library-host.cjs", "language-add-host.cjs"].includes(basename(suite)) ? "processing" : process.env.ESKA_HOST_PROJECT_TYPE ?? "configuration");
+  const fixture = basename(suite) === "metadata-periodic-string-attribute-host.cjs"
+    ? await (await import("./metadata-periodic-string-attribute-fixture.mjs")).createFixture(join(root, "project"))
+    : await createTreeProject(join(root, "project"), ["language-reference-host.cjs", "language-library-host.cjs", "language-add-host.cjs"].includes(basename(suite)) ? "processing" : process.env.ESKA_HOST_PROJECT_TYPE ?? "configuration");
   if (["scm-history-host.cjs", "document-form-wizard-host.cjs", "workspace-xml-navigation-host.cjs", "choice-link-rows-host.cjs"].includes(basename(suite)))
     await (await import(pathToFileURL(suite).href)).prepare(fixture);
   // Auto-activation can open metadata before the suite starts; publish this fixture first.

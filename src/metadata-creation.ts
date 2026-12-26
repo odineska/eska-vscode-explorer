@@ -94,9 +94,11 @@ export class MetadataCreation implements vscode.Disposable {
       const title = kind ? `${kind}: ${request.name}` : request.name;
       const labels = schema.capabilities.fieldCaptions;
       const types = request.types.map(type => {
-        if (type.kind === "reference") return schema.references.find(item => item.object === type.object)?.caption[language];
-        const name = schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
-        if (type.kind !== "string" || request.kind !== "resource") return name;
+        const name = type.kind === "reference"
+          ? schema.references.find(item => item.object === type.object)?.caption[language]
+          : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
+        if (!name) throw new ExplorerError("protocolInvalid");
+        if (type.kind !== "string") return name;
         const mode = schema.capabilities.allowedLength.find(option => option.value === type.fixed);
         if (!mode) throw new ExplorerError("protocolInvalid");
         return `${name} (${mode.caption[language]}, ${labels.length![language]} ${type.length})`;

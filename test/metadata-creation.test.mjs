@@ -13,18 +13,21 @@ import { createTreeProject } from './fixture.mjs';
 import { deferCleanup } from './cleanup.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const caption = name => ({ 'ru-RU': name, 'en-US': name });
+const caption = (ru, en = ru) => ({ 'ru-RU': ru, 'en-US': en });
 const option = value => ({ value, caption: caption(String(value)) });
+const lengthMode = value => ({ value, caption: value ? caption('Фиксированная', 'Fixed') : caption('Переменная', 'Variable') });
+const primitiveCaptions = { string: caption('Строка', 'String'), number: caption('Число', 'Number'), date: caption('Дата', 'Date') };
 const original = Buffer.from('\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<Properties><Name>😀 Тест</Name></Properties>\r\n');
 const owner = 'opaque-owner';
 function schema(bytes = original) {
   return { schemaVersion: 1, owner, snapshot: hash(bytes), writable: true, kinds: ['attribute', 'table-part'],
     kindOptions: ['attribute', 'table-part'].map(option),
     capabilities: { limits: { nameUtf16Max: 80, stringLengthMin: 0, stringLengthMax: 1024, stringFixedLengthMin: 1, stringFixedLengthMax: 100, numberDigitsMin: 0, numberDigitsMax: 38 },
-      primitiveTypes: [{ key: { namespace: 'xs', name: 'boolean' }, default: { kind: 'boolean' }, caption: caption('Булево') }],
-      fieldCaptions: Object.fromEntries(['name', 'synonym', 'comment', 'type', 'length', 'fixed', 'digits', 'fractionDigits', 'nonNegative', 'fractions'].map(key => [key, caption(key)])),
-      dateFractions: ['date', 'time', 'dateTime'].map(option), allowedLength: [false, true].map(option), allowedSign: [false, true].map(option) },
-    references: [{ object: 'opaque-reference', kind: 'Catalog', name: 'Товары', caption: caption('СправочникСсылка.Товары') }],
+      primitiveTypes: [{ key: { namespace: 'xs', name: 'boolean' }, default: { kind: 'boolean' }, caption: caption('Булево', 'Boolean') }],
+      fieldCaptions: { type: caption('Тип', 'Type'), length: caption('Длина', 'Length'),
+        ...Object.fromEntries(['name', 'synonym', 'comment', 'fixed', 'digits', 'fractionDigits', 'nonNegative', 'fractions'].map(key => [key, caption(key)])) },
+      dateFractions: ['date', 'time', 'dateTime'].map(option), allowedLength: [false, true].map(lengthMode), allowedSign: [false, true].map(option) },
+    references: [{ object: 'opaque-reference', kind: 'Catalog', name: 'Товары', caption: caption('СправочникСсылка.Товары', 'CatalogRef.Товары') }],
     languages: [{ object: 'language-id', name: 'Русский', code: 'ru' }] };
 }
 function planFor(request, bytes = original) {
@@ -42,7 +45,7 @@ for (const locale of ['ru-RU', 'en-US']) test(`creation schema negotiates option
   assert.equal(creationCapability({ apiVersion: { major: 1, minor: 48 }, capabilities: { metadataCreation: { schemaVersion: 1, enabled: false, preparedPlans: true } } }), false);
   assert.throws(() => creationCapability({ apiVersion: { major: 1, minor: 47 }, capabilities: { metadataCreation: { schemaVersion: 1, enabled: true, preparedPlans: true } } }), { code: 'protocolInvalid' });
   const parsed = creationSchema(schema(), owner);
-  assert.equal(parsed.capabilities.primitiveTypes[0].caption[locale], 'Булево');
+  assert.equal(parsed.capabilities.primitiveTypes[0].caption[locale], locale === 'ru-RU' ? 'Булево' : 'Boolean');
   assert.equal(parsed.references[0].object, 'opaque-reference');
   assert.equal(parsed.capabilities.limits.numberDigitsMin, 0);
   for (const mutate of [value => { value.owner = 'other'; }, value => { value.capabilities.allowedLength = []; }, value => { value.capabilities.primitiveTypes[0].default.kind = 'xml'; }, value => { value.capabilities.fieldCaptions.name[locale] = null; }]) {
@@ -56,6 +59,7 @@ test('preview renders backend byte replacements without disturbing BOM, CRLF or 
   assert.equal(preview.before, original.toString().slice(1));
   assert.equal(preview.after, original.toString().slice(1) + '<!-- НовыйРеквизит -->');
   assert.throws(() => creationPreview(Buffer.from('edited'), plan), { code: 'sourceChanged' });
+  assert.throws(() => creationPlan(planFor({ ...request, types: [{ kind: 'unknown' }] })), { code: 'protocolInvalid' });
   const badOutput = structuredClone(plan); badOutput.prepared.expectedOutputSnapshot = '0'.repeat(64);
   assert.throws(() => creationPreview(original, badOutput), { code: 'protocolInvalid' });
   for (const mutate of [value => { value.changes[0].range.end = -1; }, value => { value.changes.push({ range: { start: 0, end: 1 }, replacement: '' }); }, value => { value.prepared.request.snapshot = 'a'.repeat(64); }, value => { value.prepared.request.types = [{ kind: 'number', digits: Infinity }]; }]) {
@@ -97,6 +101,7 @@ async function fixture(t) {
 }
 function harness(root, options = {}) {
   const calls = [], requests = [], messages = [], tabs = [], inputs = options.inputs ?? ['НовыйРеквизит', '', ''];
+  const reviews = [];
   const itemOwner = options.register ? "information-register:Codes" : owner;
   let groupPicks = 0;
   let specialPicks = 0;
@@ -166,6 +171,7 @@ function harness(root, options = {}) {
             },
             async postMessage(value) {
               assert.equal(working, false);
+              reviews.push(value.detail);
               assert.match(value.detail, /Товары/);
               assert.equal(calls.includes('diff'), false, 'XML is not shown on entry');
               if (options.xml) receive({ type: 'source' });
@@ -187,16 +193,18 @@ function harness(root, options = {}) {
     calls.push(method);
     if (method === 'metadata/creationSchema') {
       const value = schema();
-      if (options.allowedLength) value.capabilities.allowedLength = options.allowedLength.map(option);
+      if (options.allowedLength) value.capabilities.allowedLength = options.allowedLength.map(lengthMode);
       if (options.register) {
-        value.owner=itemOwner; value.kinds=['dimension']; value.kindOptions=['dimension'].map(option);
+        value.owner = itemOwner; value.kinds = [options.kind ?? 'dimension']; value.kindOptions = value.kinds.map(option);
         value.capabilities.sameFamilyReferenceCombinations=[{kind:'Catalog',minMembers:2,maxMembers:4,caption:caption('Справочник')}];
         value.references=[...value.references,{object:'catalog:A',kind:'Catalog',name:'A',caption:caption('Справочник A')},{object:'catalog:B',kind:'Catalog',name:'B',caption:caption('Справочник B')},{object:'document:C',kind:'Document',name:'C',caption:caption('Документ C')}];
       }
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
       if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
-      if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({ default: type, caption: caption(type.kind), key: {} }));
-      if (options.singleOnly) value.capabilities.primitiveTypes.push({ key: { name: 'UUID' }, default: { kind: 'uuid' }, caption: caption('UUID'), singleOnly: true });
+      if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({
+        default: type, caption: primitiveCaptions[type.kind] ?? caption(type.kind), key: {},
+      }));
+      if (options.singleOnly) value.capabilities.primitiveTypes.push({ ...options.singleOnly, singleOnly: true });
       return value;
     }
     if (method === 'metadata/previewCreate') { requests.push(params.request); return planFor(params.request); }
@@ -206,7 +214,12 @@ function harness(root, options = {}) {
   } };
   current = tree;
   const creation = new MetadataCreation(api, () => options.readOnly === true);
-  return { creation, calls, requests, messages, tabs, run: () => creation.run(tree, entry, () => current, options.locale ?? 'ru-RU') };
+  return { creation, calls, requests, reviews, messages, tabs, run: () => creation.run(tree, entry, () => current, options.locale ?? 'ru-RU') };
+}
+
+function reviewType(value) {
+  assert.equal(value.reviews.length, 1);
+  return value.reviews[0].split('\n').find(line => /^(Тип|Type):/.test(line));
 }
 
 for (const scenario of [
@@ -230,6 +243,7 @@ for (const locale of ['ru-RU', 'en-US']) test(`native wizard applies exactly the
   const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
   const value = harness(root, { locale, xml: locale === 'ru-RU' }); deferCleanup(t, () => value.creation.dispose());
   assert.equal(await value.run(), 'opaque-new-object');
+  assert.equal(reviewType(value), locale === 'ru-RU' ? 'Тип: Булево' : 'Type: Boolean');
   assert.equal(value.calls.filter(call => call === 'metadata/create').length, 1);
   assert.equal(value.calls.includes('diff'), locale === 'ru-RU');
   if (locale === 'ru-RU') assert.ok(value.calls.indexOf('diff') < value.calls.indexOf('metadata/create'));
@@ -246,13 +260,18 @@ test('a lost creation acknowledgement explains uncertainty and never resends', a
 });
 
 
-test('wizard builds semantic composite qualifiers and references from shared backend options', async t => {
+for (const locale of ['ru-RU', 'en-US']) test(`wizard reviews each composite string with its own qualifiers: ${locale}`, async t => {
   const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
-  const types = [{ kind: 'string', length: 10, fixed: true }, { kind: 'number', digits: 15, fractionDigits: 2, nonNegative: true }, { kind: 'date', fractions: 'dateTime' }];
-  const value = harness(root, { primitiveTypes: types, composite: true, inputs: ['НовыйРеквизит', '25', '20', '4', 'Представление', 'Комментарий'] });
+  const types = [{ kind: 'string', length: 10, fixed: true }, { kind: 'number', digits: 15, fractionDigits: 2, nonNegative: true },
+    { kind: 'string', length: 12, fixed: false }, { kind: 'date', fractions: 'dateTime' }];
+  const value = harness(root, { locale, primitiveTypes: types, composite: true, inputs: ['НовыйРеквизит', '25', '20', '4', '0', 'Представление', 'Комментарий'] });
   deferCleanup(t, () => value.creation.dispose());
   assert.equal(await value.run(), 'opaque-new-object');
-  assert.deepEqual(value.requests[0].types, [{ kind: 'string', length: 25, fixed: true }, { kind: 'number', digits: 20, fractionDigits: 4, nonNegative: true }, { kind: 'date', fractions: 'dateTime' }, { kind: 'reference', object: 'opaque-reference' }]);
+  assert.equal(reviewType(value), locale === 'ru-RU'
+    ? 'Тип: Строка (Фиксированная, Длина 25), Число, Строка (Переменная, Длина 0), Дата, СправочникСсылка.Товары'
+    : 'Type: String (Fixed, Length 25), Number, String (Variable, Length 0), Date, CatalogRef.Товары');
+  assert.deepEqual(value.requests[0].types, [{ kind: 'string', length: 25, fixed: true }, { kind: 'number', digits: 20, fractionDigits: 4, nonNegative: true },
+    { kind: 'string', length: 0, fixed: false }, { kind: 'date', fractions: 'dateTime' }, { kind: 'reference', object: 'opaque-reference' }]);
   assert.deepEqual(value.requests[0].synonyms, [{ language: 'ru', content: 'Представление' }]);
   assert.equal(value.requests[0].comment, 'Комментарий');
 });
@@ -263,6 +282,7 @@ test('tabular section wizard does not collect an attribute type', async t => {
   assert.equal(await value.run(), 'opaque-new-object');
   assert.equal(value.calls.filter(call => call === 'pick').length, 1);
   assert.deepEqual(value.requests[0].types, []);
+  assert.equal(reviewType(value), undefined);
   assert.equal(value.requests[0].kind, 'table-part');
 });
 
@@ -418,21 +438,43 @@ test('native core scalar types are accepted in advertised choices and preview pl
 });
 
 
-test('wizard uses the only advertised string mode without asking for an extra choice', async t => {
+for (const [kind, locale, fixed, length, expected] of [
+  ['attribute', 'ru-RU', false, 0, 'Тип: Строка (Переменная, Длина 0)'],
+  ['dimension', 'en-US', true, 17, 'Type: String (Fixed, Length 17)'],
+  ['resource', 'en-US', false, 1024, 'Type: String (Variable, Length 1024)'],
+]) test(`wizard reviews the only advertised string mode without another pick: ${kind}`, async t => {
   const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
-  const value = harness(root, { allowedLength: [false], inputs: ['НовыйРеквизит', '0', '', ''],
-    primitiveTypes: [{ kind: 'string', length: 10, fixed: false }] });
+  const value = harness(root, { register: true, kind, locale, allowedLength: [fixed], inputs: ['НовыйРеквизит', String(length), '', ''],
+    primitiveTypes: [{ kind: 'string', length: 10, fixed: !fixed }] });
   deferCleanup(t, () => value.creation.dispose());
   assert.equal(await value.run(), 'opaque-new-object');
-  assert.equal(value.calls.filter(call => call === 'pick').length, 2);
-  assert.deepEqual(value.requests[0].types, [{ kind: 'string', length: 0, fixed: false }]);
+  assert.equal(value.calls.filter(call => call === 'pick').length, 1);
+  assert.equal(reviewType(value), expected);
+  assert.equal(value.requests[0].kind, kind);
+  assert.deepEqual(value.requests[0].types, [{ kind: 'string', length, fixed }]);
 });
 
-test('wizard retries single-only combination without previewing or adding qualifiers', async t => {
-  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
-  const value=harness(root,{singleOnly:true}); deferCleanup(t,()=>value.creation.dispose());
-  assert.equal(await value.run(),'opaque-new-object');
-  assert.deepEqual(value.requests[0].types,[{kind:'uuid'}]);
-  assert.equal(value.requests.length,1);
-  assert.ok(value.messages.some(text=>text.includes('нельзя сочетать')));
+for (const type of [
+  { kind: 'unknown' }, { kind: 'string', length: 10, fixed: 'false' }, { kind: 'reference', object: 'unlisted' },
+]) test(`wizard rejects incompatible type data before review or write: ${type.kind}`, async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { primitiveTypes: [type] });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), undefined);
+  assert.equal(value.calls.at(-1), 'error');
+  assert.deepEqual(value.reviews, []);
+  assert.equal(value.calls.includes('metadata/create'), false);
+});
+
+for (const [kind, label] of [
+  ['uuid', 'UUID'], ['valueStorage', 'Хранилище значения'],
+]) test(`wizard retries single-only combination and reviews the plain caption: ${kind}`, async t => {
+  const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+  const value = harness(root, { singleOnly: { key: {}, default: { kind }, caption: caption(label) } });
+  deferCleanup(t, () => value.creation.dispose());
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.requests[0].types, [{ kind }]);
+  assert.equal(reviewType(value), 'Тип: ' + label);
+  assert.equal(value.requests.length, 1);
+  assert.ok(value.messages.some(text => text.includes('нельзя сочетать')));
 });
