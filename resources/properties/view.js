@@ -32,7 +32,8 @@ window.addEventListener("keydown", event => {
   if (focused?.dataset.editId && snapshot.editing.drafts[focused.dataset.editId]) return;
   if (focused === search || focused?.closest(".property-type-picker")) return;
   event.preventDefault();
-  vscode.postMessage({ type: event.shiftKey ? "redo" : "undo", revision: snapshot.revision });
+  const type = event.shiftKey ? "redo" : "undo";
+  if (!document.getElementById(type).disabled) vscode.postMessage({ type, revision: snapshot.revision });
 });
 refresh.addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
 window.addEventListener("message", event => {
@@ -303,7 +304,7 @@ function render() {
     const button = document.getElementById(type);
     button.hidden = !editing.unlocked;
     labelIcon(button, labels[type]);
-    button.disabled = editing.busy || editing.blocked || !editing.schema?.[type];
+    button.disabled = snapshot.status !== "ready" || editing.historyBusy || editing.blocked || !editing.schema?.[type];
   }
   refresh.disabled = Boolean(editing.busy);
   items.setAttribute("aria-label", labels.properties);

@@ -305,6 +305,160 @@ test("edits keep drafts through external conflicts and never write while blocked
   assert.equal(Object.values(tab.state.editing.drafts)[0].value, "mine");
 });
 
+test("first Undo and Redo during the save's watcher check each consume exactly one history step", async t => {
+  const f = fixture(t), tab = await openEditable(f);
+  const before = { ...editable(), redo: true };
+  const after = { ...editable("saved", "b".repeat(64)), undo: true };
+  const saving = tab.receive({ type: "commit", revision: tab.state.revision, field: 0, change: { kind: "text", value: "saved" } });
+  f.change([f.object]);
+  f.requests[2].resolve({ ...response(), editing: after });
+  await settle();
+  for (const [type, current, next] of [["undo", after, before], ["redo", before, after]]) {
+    const check = f.requests.at(-1);
+    assert.equal(check.method, "metadata/propertyEditing");
+    assert.equal(tab.state.editing.schema[type], true);
+    const input = { type, revision: tab.state.revision };
+    f.receive(input);
+    assert.equal(f.requests.at(-1), check, "wait for the actual watcher read");
+    check.resolve({ ...current });
+    await settle();
+    const write = f.requests.at(-1);
+    assert.equal(write.method, "metadata/undoProperty", `first ${type} must survive the check`);
+    assert.deepEqual({ ...write.params }, { direction: type, objectId: "object", snapshot: current.snapshot });
+    if (type === "undo") f.change([f.object]);
+    write.resolve({ ...response(), editing: next });
+    await settle();
+    assert.equal(tab.state.revision, input.revision + 1);
+    assert.equal(tab.state.editing.schema.snapshot, next.snapshot);
+    assert.equal(tab.state.editing.schema[type], false);
+    f.receive(input);
+  }
+  await saving;
+  assert.deepEqual(f.requests.slice(2).map(r => r.params.direction ?? r.method),
+    ["metadata/updateProperty", "metadata/propertyEditing", "undo", "metadata/propertyEditing", "redo"]);
+});
+
+test("history stays focusable during a read, then coalesces clicks across overlapping checks and a write", async t => {
+  const schema = { ...editable(), undo: true, redo: true, redoLinked: true, contextSnapshot: "c".repeat(64) };
+  const f = fixture(t), tab = await openEditable(f, schema);
+  const input = { type: "redo", revision: tab.state.revision };
+  const first = tab.checkExternalChange();
+  assert.equal(tab.state.editing.busy, true);
+  assert.equal(tab.state.editing.historyBusy, false);
+  f.receive(input);
+  assert.equal(tab.state.editing.historyBusy, true);
+  const latest = tab.checkExternalChange();
+  f.receive(input);
+  f.receive({ ...input, type: "undo" });
+  f.requests[2].resolve(schema); await first;
+  assert.equal(f.requests.length, 4, "superseded read releases nothing");
+  f.requests[3].resolve({ ...schema }); await settle();
+  assert.equal(f.requests[4].method, "metadata/undoProperty");
+  assert.deepEqual({ ...f.requests[4].params }, { objectId: "object", direction: "redo",
+    snapshot: schema.snapshot, contextSnapshot: schema.contextSnapshot });
+  f.receive(input);
+  assert.equal(tab.state.editing.historyBusy, true);
+  f.requests[4].resolve({ ...response(), editing: { ...editable("next", "b".repeat(64)), undo: true, redo: true } });
+  await latest;
+  f.receive(input);
+  assert.equal(tab.state.editing.historyBusy, false);
+  assert.equal(f.requests.length, 5, "the same revision cannot consume a second step");
+});
+
+test("a delayed history action needs the displayed source, permissions and clean editors at dispatch", async t => {
+  for (const outcome of ["external", "context", "moved", "read-only", "unavailable", "linked", "rename", "failed read",
+    "dirty XML", "dirty linked", "dirty rename", "draft", "trust", "lock", "removed", "renamed", "disconnect"]) {
+    await t.test(outcome, async t => {
+      const schema = { ...editable(), undo: true, contextSnapshot: "c".repeat(64),
+        undoLinked: outcome === "dirty linked", undoRename: outcome === "dirty rename" };
+      const f = fixture(t), tab = await openEditable(f, schema);
+      const revision = tab.state.revision;
+      const checking = tab.checkExternalChange();
+      f.receive({ type: "undo", revision });
+      assert.equal(tab.state.editing.historyBusy, true);
+      const next = { ...schema };
+      if (outcome === "external") next.snapshot = "b".repeat(64);
+      if (outcome === "context") next.contextSnapshot = "d".repeat(64);
+      if (outcome === "moved") next.source = { ...schema.source, value: "Other.xml" };
+      if (outcome === "read-only") next.writable = false;
+      if (outcome === "unavailable") next.undo = false;
+      if (outcome === "linked") next.undoLinked = true;
+      if (outcome === "rename") next.undoRename = true;
+      if (outcome.startsWith("dirty")) f.vscode.workspace.textDocuments.push({ isDirty: true,
+        uri: { scheme: "file", fsPath: "/project/src/" + (outcome === "dirty XML" ? "Configuration.xml" : "Other.xml") } });
+      if (outcome === "draft") f.receive({ type: "draft", revision, field: 0, change: { kind: "text", value: "keep" } });
+      if (outcome === "trust") f.vscode.workspace.isTrusted = false;
+      if (outcome === "lock") f.receive({ type: "toggleLock", revision });
+      if (outcome === "removed") f.object.project.nodes.delete(nodeKey(f.object.node.id));
+      if (outcome === "renamed") f.object.node.id.objectId = "other";
+      if (outcome === "disconnect") { f.replaceTree(undefined); f.tabs.stale(); }
+      if (outcome === "failed read") f.requests[2].reject(new Error("unavailable"));
+      else f.requests[2].resolve(next);
+      await settle();
+      assert.equal(f.requests.length, 3, "no write after an unsafe read");
+      await checking;
+      assert.equal(tab.state.editing.busy, false);
+      if (outcome === "draft") assert.equal(Object.values(tab.state.editing.drafts)[0].value, "keep");
+      if (outcome === "dirty XML") assert.match(tab.state.notice, /несохранённые изменения/);
+      if (outcome === "disconnect") assert.equal(tab.state.status, "stale");
+      if (["external", "context", "read-only", "failed read"].includes(outcome)) assert.equal(tab.state.editing.blocked, true);
+      if (["moved", "unavailable", "linked", "rename"].includes(outcome)) {
+        assert.ok(tab.state.revision > revision);
+        f.receive({ type: "undo", revision });
+        assert.equal(f.requests.length, 3, "a late message still refers to the old history");
+      }
+    });
+  }
+});
+
+test("refresh or reopening cannot release the previous tab's queued Undo", async t => {
+  for (const action of ["refresh", "reopen", "rebind"]) await t.test(action, async t => {
+    const schema = { ...editable(), undo: true };
+    const f = fixture(t), tab = await openEditable(f, schema);
+    const old = tab.checkExternalChange();
+    f.receive({ type: "undo", revision: tab.state.revision });
+    let loading;
+    if (action === "refresh") {
+      loading = tab.receive({ type: "refresh" });
+      f.requests.at(-1).resolve({}); await settle();
+    } else {
+      if (action === "reopen") tab.dispose();
+      const entry = { ...f.object };
+      entry.project.nodes.set(nodeKey(entry.node.id), entry);
+      loading = f.tabs.show(f.tree, entry);
+    }
+    if (action !== "reopen") {
+      assert.equal(f.requests.at(-1).method, "metadata/propertyEditing");
+      f.requests.at(-1).resolve({ ...schema }); await settle();
+    }
+    f.requests.at(-1).resolve(response()); await loading;
+    f.requests[2].resolve(schema); await old;
+    const [active] = f.tabs.tabs;
+    assert.equal(active.state.editing.unlocked, action !== "reopen");
+    assert.equal(active.state.editing.blocked, false);
+    assert.equal(active.state.editing.busy, false);
+    assert.ok(!f.requests.some(r => r.method === "metadata/undoProperty"));
+  });
+});
+
+test("an unavailable direction and a rejected history write are never retried on invalidation", async t => {
+  const schema = { ...editable(), undo: true };
+  const f = fixture(t), tab = await openEditable(f, schema);
+  const revision = tab.state.revision;
+  f.receive({ type: "redo", revision });
+  const checking = tab.checkExternalChange();
+  f.receive({ type: "redo", revision });
+  f.receive({ type: "undo", revision });
+  f.requests[2].resolve(schema); await settle();
+  assert.equal(f.requests[3].params.direction, "undo");
+  f.change([f.object]);
+  f.requests[3].reject(new Error("connection closed after dispatch")); await settle();
+  f.requests[4].resolve(schema); await checking;
+  assert.equal(tab.state.editing.blocked, true);
+  f.receive({ type: "undo", revision });
+  assert.equal(f.requests.filter(r => r.method === "metadata/undoProperty").length, 1);
+});
+
 test("accepted edits wait for the latest external check and coalesce without duplicate writes", async t => {
   const f = fixture(t), tab = await openEditable(f);
   f.change([f.object]);

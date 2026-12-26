@@ -1,6 +1,6 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { nativePath } from "./source.js";
-import { choiceLinkNames, editingSchema, fieldId, propertyChange, isPropertyKey, type EditingView, type PropertyChange, type EditingField } from "./property-editing.js";
+import { choiceLinkNames, editingSchema, fieldId, propertyChange, isPropertyKey, type EditingSchema, type EditingView, type PropertyChange, type EditingField } from "./property-editing.js";
 import { typeChoiceGroup, type TypeChoiceGroup } from "./property-type-group.js";
 import { renamePlan } from "./metadata-rename.js";
 import { reviewRename } from "./property-rename-review.js";
@@ -30,6 +30,15 @@ function scopedReferenceReview(domain: string | undefined) {
 
 
 type Language = "ru-RU" | "en-US";
+type HistoryDirection = "undo" | "redo";
+
+/** A watcher read can change the available history even when the file bytes match. */
+function sameHistoryControls(before: EditingSchema, after: EditingSchema): boolean {
+  return before.source.value === after.source.value && before.source.encoding === after.source.encoding
+    && before.undo === after.undo && before.redo === after.redo
+    && !!before.undoLinked === !!after.undoLinked && !!before.redoLinked === !!after.redoLinked
+    && !!before.undoRename === !!after.undoRename && !!before.redoRename === !!after.redoRename;
+}
 
 interface TypePickerSession {
   request: number;
@@ -60,7 +69,7 @@ interface ViewState {
   language: Language;
   icons: Record<string, Record<string, string>>;
   picture: PicturePreview | { status: "loading" } | undefined;
-  editing: EditingView;
+  editing: EditingView & { historyBusy: boolean };
   choiceLinkRemovable: boolean;
   properties: VisibleProperty[];
 }
@@ -82,8 +91,8 @@ class PropertyTab implements vscode.Disposable {
   private pendingInvalidation = false;
   private lockAfterSave = false;
   private refreshing = false;
-  private externalCheck = 0;
-  private checkingExternal = false;
+  private externalCheck: { current: () => boolean; history: HistoryDirection | undefined } | undefined;
+  private get checkingExternal(): boolean { return !!this.externalCheck; }
   private renameController: AbortController | undefined;
   private renameDraft: string | undefined;
   private choiceLinkPicking = false;
@@ -119,10 +128,12 @@ class PropertyTab implements vscode.Disposable {
 
   /** Existing object tabs return to focus and bind to the freshest tree entry. */
   async show(tree: MetadataTree, entry: TreeEntry): Promise<void> {
+    const rebound = this.tree !== tree || this.entry !== entry;
     this.tree = tree;
     this.entry = entry;
     // Start before reveal: its visibility event must not schedule a second read.
-    const loading = this.editor.unlocked || Object.keys(this.editor.drafts).length ? Promise.resolve() : this.load();
+    const retain = !rebound && (this.editor.unlocked || Object.keys(this.editor.drafts).length);
+    const loading = retain ? Promise.resolve() : this.load();
     this.panel.reveal(this.panel.viewColumn);
     await loading;
   }
@@ -164,6 +175,7 @@ class PropertyTab implements vscode.Disposable {
   /** Read only this object's properties and ignore requests superseded by refresh or disposal. */
   async load(): Promise<void> {
     if (this.disposed || this.editor.busy) return;
+    this.externalCheck = undefined;
     this.dirty = false;
     this.version = this.projectVersion();
     this.controller?.abort();
@@ -215,6 +227,7 @@ class PropertyTab implements vscode.Disposable {
 
   /** Connection replacement leaves the tab visible but prevents stale XML navigation. */
   stale(): void {
+    this.externalCheck = undefined;
     this.renameController?.abort();
     this.editor.unlocked = false;
     this.editor.blocked = true;
@@ -264,6 +277,7 @@ class PropertyTab implements vscode.Disposable {
   /** Explicit reread bypasses a stale descriptor cache even before its watcher event arrives. */
   private async refresh(): Promise<void> {
     if (this.editor.busy || this.refreshing) return;
+    this.externalCheck = undefined;
     this.closeTypePicker();
     this.refreshing = true;
     this.editorNotice("propertyLoading");
@@ -283,30 +297,44 @@ class PropertyTab implements vscode.Disposable {
 
   /** Read external changes without discarding drafts or mistaking our own watcher event for a conflict. */
   private async checkExternalChange(): Promise<void> {
-    const expected = this.editor.schema?.snapshot;
-    const context = this.editor.schema?.contextSnapshot;
-    if (!expected || this.entry.node.id.kind !== "object") return;
+    const schema = this.editor.schema;
+    if (!schema || this.entry.node.id.kind !== "object") return;
     this.closeTypePicker();
-    const check = ++this.externalCheck;
+    const { tree, entry, revision } = this;
+    const { project } = entry;
     const objectId = this.entry.node.id.objectId;
-    this.checkingExternal = true;
+    const current = () => !this.disposed && this.tree === tree && tree === this.currentTree() && this.entry === entry
+      && entry.node.id.kind === "object" && entry.node.id.objectId === objectId
+      && entry.project === project && project.nodes.get(nodeKey(entry.node.id)) === entry
+      && this.revision === revision && this.editor.schema === schema;
+    // Only a newer read of the very same displayed state can inherit an unsent intent.
+    const check = { current, history: this.externalCheck?.current() ? this.externalCheck.history : undefined };
+    this.externalCheck = check;
     this.state = this.makeState(this.state.status, this.state.notice); this.publish();
+    let result: EditingSchema | undefined;
     try {
-      const result = editingSchema(await this.tree.request(this.entry.project, "metadata/propertyEditing", { objectId }));
-      if (this.disposed || check !== this.externalCheck || expected !== this.editor.schema?.snapshot || context !== this.editor.schema?.contextSnapshot
-        || this.entry.node.id.kind !== "object" || objectId !== this.entry.node.id.objectId) return;
-      if (result.snapshot !== expected || result.contextSnapshot !== context || !result.writable) this.blockEditing("propertyConflict");
-      else this.editor.schema = result;
-    } catch { if (!this.disposed && check === this.externalCheck) this.blockEditing("propertyConflict"); }
-    finally {
-      if (check === this.externalCheck) {
-        this.checkingExternal = false;
-        if (!this.disposed) {
-          this.state = this.makeState(this.state.status, this.state.notice); this.publish();
-          await this.flushPendingEdit();
-        }
-      }
+      result = editingSchema(await tree.request(project, "metadata/propertyEditing", { objectId }));
+    } catch { /* A failed read cannot authorize any pending write. */ }
+    if (this.externalCheck !== check) return;
+    this.externalCheck = undefined;
+    if (!current() || !result?.writable || result.snapshot !== schema.snapshot || result.contextSnapshot !== schema.contextSnapshot) {
+      this.blockEditing("propertyConflict");
+      return;
     }
+    this.editor.schema = result;
+    const historyChanged = !sameHistoryControls(schema, result);
+    if (historyChanged) this.revision++;
+    if (check.history && !this.pendingEdits.size) {
+      if (historyChanged || !vscode.workspace.isTrusted) {
+        this.editorNotice("propertyHistoryChanged");
+        return;
+      }
+      // Consume before dispatch. Run the normal draft and dirty-document guards again.
+      await this.writeEdit(undefined, undefined, check.history);
+      return;
+    }
+    this.state = this.makeState(this.state.status, this.state.notice); this.publish();
+    await this.flushPendingEdit();
   }
 
   private closeTypePicker(): void {
@@ -435,6 +463,7 @@ class PropertyTab implements vscode.Disposable {
       this.closeTypePicker();
       if (this.editor.busy) { this.lockAfterSave = true; this.renameController?.abort(); return; }
       if (this.editor.unlocked) {
+        this.externalCheck = undefined;
         this.editor.unlocked = false;
         this.pendingEdits.clear();
         this.editorNotice("propertyReadOnly");
@@ -460,7 +489,6 @@ class PropertyTab implements vscode.Disposable {
     if (input.type === "rename") { await this.rename(); return; }
     if (input.type === "predefinedMove") { await this.movePredefined(); return; }
     if (input.type === "undo" || input.type === "redo") {
-      if (Object.keys(this.editor.drafts).length) { this.editorNotice("propertyDraftsFirst"); return; }
       await this.writeEdit(undefined, undefined, input.type);
       return;
     }
@@ -749,28 +777,37 @@ class PropertyTab implements vscode.Disposable {
   }
 
   /** Never overwrite a dirty text editor; writes execute once and require an exact backend snapshot. */
-  private async writeEdit(id?: string, change?: PropertyChange, direction?: "undo" | "redo"): Promise<void> {
+  private async writeEdit(id?: string, change?: PropertyChange, direction?: HistoryDirection): Promise<void> {
     const schema = this.editor.schema;
     if (!schema || !schema.writable || this.editor.busy || this.editor.blocked || !this.editor.unlocked || this.disposed || this.tree !== this.currentTree()
       || this.entry.node.id.kind !== "object" || !vscode.workspace.isTrusted) return;
-    if (direction && (direction === "undo" ? schema.undoRename : schema.redoRename) && this.dirtyProject()) {
+    if (direction && (!schema[direction] || this.externalCheck?.history)) return;
+    if (direction && (Object.keys(this.editor.drafts).length || this.pendingEdits.size)) {
+      this.editorNotice("propertyDraftsFirst"); return;
+    }
+    if (direction && schema[`${direction}Rename`] && this.dirtyProject()) {
       this.editorNotice("renameDirtyProject"); return;
     }
     const field = schema.fields.find(field => fieldId(field.path) === id);
     const listChange = change?.kind === "addChoiceLink" || change?.kind === "removeChoiceLink";
     const editPath = listChange ? schema.choiceLinkList : field?.path;
     if (!direction && (!editPath || !change)) return;
-    if (this.checkingExternal) {
-      if (id && change && !direction) { this.pendingEdits.set(id, change); this.editorNotice("propertySaving"); }
+    if (this.checkingExternal && !direction) {
+      if (id && change) { this.pendingEdits.set(id, change); this.editorNotice("propertySaving"); }
       return;
     }
-    const linked = direction ? (direction === "undo" ? schema.undoLinked : schema.redoLinked) : field?.linked;
+    const linked = direction ? schema[`${direction}Linked`] : field?.linked;
     const scoped = Boolean(scopedReferenceReview(field?.schema.domain)) || field?.schema.domain === "predefinedCharacteristic";
     if ((linked || scoped) && this.dirtyProject()) { this.editorNotice("propertyLinkedDirty"); return; }
     const path = resolve(nativePath(this.entry.project.info.sourcePath), nativePath(schema.source));
     if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === "file"
       && relative(path, resolve(document.uri.fsPath)) === "")) {
       this.editorNotice("propertyDirtyXml"); return;
+    }
+    if (direction && this.externalCheck) {
+      this.externalCheck.history = direction;
+      this.editorNotice("propertyLoading");
+      return;
     }
     this.editor.busy = true;
     this.editorNotice("propertySaving");
@@ -880,6 +917,7 @@ class PropertyTab implements vscode.Disposable {
       type: "state", revision: this.revision, title: heading.title, path: heading.path, status, notice,
       readOnly: this.entry.node.id.kind !== "object", sourceAvailable: this.entry.node.id.kind === "object",
       language: this.language(), editing: { ...this.editor, busy: this.editor.busy || this.refreshing || this.checkingExternal,
+        historyBusy: this.editor.busy || this.refreshing || !!this.externalCheck?.history,
         drafts: { ...this.editor.drafts }, draftTitles: { ...this.editor.draftTitles } },
       icons: this.icons(),
       picture: status === "ready" ? this.picture
@@ -956,6 +994,7 @@ class PropertyTab implements vscode.Disposable {
 
   dispose(): void {
     if (this.disposed) return;
+    this.externalCheck = undefined;
     this.disposed = true;
     this.closeTypePicker();
     this.renameController?.abort();

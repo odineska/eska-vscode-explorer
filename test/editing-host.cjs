@@ -98,12 +98,36 @@ exports.run = async function () {
     await dom.evaluate(`(()=>{const input=${selector}; input.focus();input.value='Changed <field>';input.dispatchEvent(new Event('input'));input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()`);
     await until(async () => !tab.state.editing.busy && (await fs.readFile(file, 'utf8')).includes('Changed &lt;field&gt;'), 'text autosave');
     assert.equal(await fs.readFile(file, 'utf8'), original.replace('😀 Кириллица', 'Changed &lt;field&gt;'));
-    await dom.rendered();
-    await dom.evaluate("window.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true}))");
-    await until(async () => !tab.state.editing.busy && await fs.readFile(file, 'utf8') === original, 'saved undo');
-    await dom.rendered();
-    await dom.evaluate("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Z',ctrlKey:true,shiftKey:true,bubbles:true}))");
-    await until(async () => !tab.state.editing.busy && (await fs.readFile(file, 'utf8')).includes('Changed &lt;field&gt;'), 'saved redo');
+    // Keep the real backend read in flight across native input without changing its result.
+    const stdout = explorer.connection.child.child.stdout;
+    const history = () => requests.filter(r => r.method === 'metadata/undoProperty');
+    const changed = await fs.readFile(file, 'utf8');
+    for (const direction of ['undo', 'redo']) {
+      await dom.rendered();
+      const count = history().length, start = editEvents.length;
+      const point = await dom.evaluate(`(() => {
+        const rect = document.getElementById('undo').getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      })()`);
+      if (direction === 'undo') await dom.mouse('mousePressed', point, true);
+      stdout.pause();
+      try {
+        void tab.checkExternalChange();
+        assert.equal(await dom.evaluate(`document.body.getAttribute('aria-busy') === 'true' &&
+          !document.getElementById('${direction}').disabled`), true);
+        if (direction === 'undo') {
+          assert.equal(await dom.evaluate('document.activeElement.id'), 'undo');
+          await dom.mouse('mouseReleased', point);
+        } else await dom.key('Z', 'KeyZ', 90, 10);
+        await until(() => editEvents.slice(start).some(e => e.type === direction), direction + ' during check');
+        assert.equal(tab.checkingExternal, true);
+        assert.equal(history().length, count);
+      } finally { stdout.resume(); }
+      const expected = direction === 'undo' ? original : changed;
+      await until(async () => !tab.state.editing.busy && await fs.readFile(file, 'utf8') === expected, 'saved ' + direction);
+      assert.equal(history().length, count + 1);
+      assert.equal(history().at(-1).params.direction, direction);
+    }
     const saved = await fs.readFile(file, 'utf8');
     await dom.rendered();
     await dom.evaluate(`(()=>{const input=${selector};input.value='cancel';input.dispatchEvent(new Event('input'));input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));input.dispatchEvent(new Event('blur'));})()`);
@@ -192,7 +216,10 @@ async function valueEditor(explorer, root, fixture, standard) {
   const tab = [...explorer.propertiesTabs.tabs.values()].find(tab => tab.entry.node.id.objectId === entry.node.id.objectId);
   const dom = await frame(tab);
   try {
-    await dom.evaluate("document.getElementById('read-only').click()");
+    // The previous attribute's Undo also invalidates this owner. Drain its notifications before unlocking.
+    await explorer.tree.synchronizeInputs();
+    await dom.rendered();
+    await dom.pointer('#read-only', true);
     await until(() => tab.state.editing.unlocked, 'value editor unlock');
     const index = tab.state.editing.schema.fields.findIndex(field => field.schema.kind === 'value');
     await until(() => dom.evaluate(`Boolean(document.getElementById('edit-${index}'))`), 'value editor button');
