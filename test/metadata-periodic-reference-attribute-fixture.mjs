@@ -1,8 +1,10 @@
-import { createPeriodicProject } from './metadata-periodic-string-attribute-fixture.mjs';
+import { copyPeriodicMatrix, createPeriodicProject } from './metadata-periodic-string-attribute-fixture.mjs';
 
 // IDs correspond to the seven native XML 2.20 cases. Controls exercise adjacent
 // profiles, including the four remaining owners of the earlier string matrix.
 export function createFixture(root) {
+  if (process.env.ESKA_PERIODIC_CHARACTERISTIC_FIXTURE)
+    return copyPeriodicMatrix(root, 'ESKA_PERIODIC_CHARACTERISTIC_FIXTURE', 'F_Recorder');
   const independent = 'Independent', recorder = 'RecorderSubordinate';
   const profile = (ownerName, writeMode, period, main = false, first = false, last = false) =>
     ({ ownerName, writeMode, period, main, first, last });

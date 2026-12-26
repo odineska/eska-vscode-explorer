@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
+const { join } = require('node:path');
 const { until } = require('./webview-host.cjs');
 const { runPeriodic, checkPriorPrimitives } = require('./metadata-periodic-attribute-harness.cjs');
+const { guard } = require('./metadata-periodic-scalar.cjs');
 
-exports.run = () => runPeriodic({ inspect, choose });
+exports.run = () => runPeriodic({ inspect, choose, guard, useMenu: !!process.env.ESKA_PERIODIC_CHARACTERISTIC_FIXTURE });
 
 const catalogs = ['catalog:Клиенты', 'catalog:Товары'];
 const named = 'defined-type:ПроверочныйТип';
@@ -10,7 +12,25 @@ const reference = object => ({ kind: 'reference', object });
 const string = { kind: 'string', length: 17, fixed: false };
 const readable = label => label.replace(/[\u2068\u2069]/g, '');
 
+function checkChart(ref) {
+  assert.equal(ref.kind, 'ChartOfCharacteristicTypes');
+  assert.equal(ref.object, 'chart-of-characteristic-types:' + ref.name);
+  assert.equal(ref.key.name, 'ChartOfCharacteristicTypesRef.' + ref.name);
+}
+
 async function inspect({ app, project, controls, schema, result, mode, checks, client }) {
+  if (result.ownerName === 'F_Recorder') {
+    const charts = ['F_Characteristics', 'F_Other'];
+    result.target = process.env.ESKA_CHART_TARGET ?? result.target;
+    assert.ok(charts.includes(result.target));
+    assert.deepEqual(schema.kinds, ['attribute']);
+    assert.ok(schema.writable && !schema.capabilities.sameFamilyReferenceCombinations?.length);
+    const [catalog, ...refs] = schema.references;
+    assert.equal(catalog.object, 'catalog:Клиенты');
+    assert.deepEqual(refs.map(ref => ref.name), mode === 'baseline' ? [] : charts);
+    refs.forEach(checkChart);
+    return;
+  }
   const request = (method, args) => app.tree.request(project, 'metadata/' + method, args);
   async function rejected(s, types) {
     let failure;
@@ -66,9 +86,14 @@ async function inspect({ app, project, controls, schema, result, mode, checks, c
     mode !== 'baseline' && ['F_Probe01', 'F_Probe02', 'F_Probe04'].includes(result.ownerName));
   if (hasString) assert.deepEqual(schema.capabilities.allowedLength.map(item => item.value), [false]);
   assert.equal(schema.writable, mode !== 'baseline' || hasString);
-  assert.deepEqual(schema.references.map(item => item.object).sort(), mode === 'baseline' ? [] : catalogs);
+  // Only F_Probe04 shares the recorder-position profile with F_Recorder.
+  const chart = 'chart-of-characteristic-types:Свойства';
+  const objects = schema.references.map(item => item.object).sort();
+  const hasChart = result.ownerName === 'F_Probe04' && objects.includes(chart);
+  assert.deepEqual(objects, mode === 'baseline' ? [] : hasChart ? [...catalogs, chart] : catalogs);
   assert.ok(!schema.capabilities.sameFamilyReferenceCombinations?.length);
   for (const item of schema.references) {
+    if (item.object === chart) { checkChart(item); continue; }
     assert.equal(item.kind, 'Catalog');
     assert.equal(item.object, 'catalog:' + item.name);
     assert.equal(item.key.name, 'CatalogRef.' + item.name);
@@ -80,7 +105,7 @@ async function inspect({ app, project, controls, schema, result, mode, checks, c
   result.synonym = 'Выбор & проверка ' + result.ownerName.slice(-2);
   const ref = reference('catalog:' + result.target);
   const invalid = { orphan: [reference('catalog:ВнеКорня')], document: [reference('document:Заявка')],
-    enum: [reference('enum:Состояние')], chart: [reference('chart-of-characteristic-types:Свойства')],
+    enum: [reference('enum:Состояние')], chart: [reference(hasChart ? 'chart-of-characteristic-types:ВнеКорня' : chart)],
     named: [reference(named)], pair: catalogs.map(reference), mixed: [ref, string] };
   if (!hasString) invalid.string = [string];
   if (mode === 'baseline') invalid.catalog = [ref];
@@ -134,14 +159,19 @@ async function choose({ client, title, labels, prompt, shot, locale, ru, mode, n
     await client.key('Escape', 'Escape', 27);
     return;
   }
-  const caption = schema.references.find(item => item.name === result.target).caption[locale];
+  const chart = result.ownerName === 'F_Recorder';
+  const object = (chart ? 'chart-of-characteristic-types:' : 'catalog:') + result.target;
+  const ref = schema.references.find(item => item.object === object);
+  const caption = ref.caption[locale];
   await client.typeText(result.target);
   await until(async () => {
     const options = await labels();
     return options.length === 1 && readable(options[0]) === readable(caption);
-  }, 'only selected catalog');
-  await shot('03-catalog');
+  }, 'only selected reference');
+  await shot(chart ? '03-chart' : '03-catalog');
   await client.key('Enter', 'Enter', 13);
   return { reviewType: fieldCaptions.type[locale] + ': ' + caption, synonym: result.synonym,
-    type: '<Type><v8:Type>cfg:CatalogRef.' + result.target + '</v8:Type></Type>' };
+    compare: chart, types: [reference(ref.object)],
+    referenceFile: join(chart ? 'ChartsOfCharacteristicTypes' : 'Catalogs', result.target + '.xml'),
+    type: '<Type><v8:Type>cfg:' + (chart ? 'ChartOfCharacteristicTypesRef.' : 'CatalogRef.') + result.target + '</v8:Type></Type>' };
 }

@@ -36,7 +36,9 @@ function observe(tree, owner, onResponse) {
     const call = { method, params };
     if (method === 'metadata/creationSchema') schemas.push(call);
     if (method === 'metadata/previewCreate' || method === 'metadata/create') calls.push(call);
-    const value = await original.call(this, project, method, params, ...rest);
+    let value;
+    try { value = await original.call(this, project, method, params, ...rest); }
+    catch (error) { call.error = { code: error.code, domain: error.domain }; throw error; }
     if (onResponse && (method === 'metadata/creationSchema' && params.owner === owner
       || method === 'metadata/previewCreate' && params.request.owner === owner)) await onResponse(method);
     call.value = value;
@@ -89,7 +91,9 @@ exports.checkPriorPrimitives = (caps, expected, supportsBoolean) => {
 // run-host installs the VSIX and verifies its runtime before starting this suite.
 exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', delay, guard, useMenu = false }) => {
   const { source, root, owners, controls, length, created: previous } = JSON.parse(process.env.ESKA_HOST_FIXTURE);
-  const mode = process.env.ESKA_CREATE_MODE ?? 'apply';
+  const scenario = process.env.ESKA_CREATE_MODE ?? 'apply';
+  const staleReference = scenario === 'stale';
+  const mode = staleReference || scenario === 'unsaved' ? 'guard' : scenario;
   assert.ok(['baseline', 'cancel', 'apply'].includes(mode) || (mode === 'guard' && guard));
   const dest = process.env.ESKA_SCREENSHOT_DIR;
   const reopen = process.env.ESKA_HOST_RUN === '1';
@@ -273,7 +277,7 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
       assert.equal(Boolean(choice), mode !== 'baseline');
       assert.deepEqual(trace.schemas, [{ method: 'metadata/creationSchema', params: schemaRequest, value: schema }]);
       result.schemaRequest = trace.schemas[0].params;
-      let verifyGuard;
+      let verifyGuard, guarded = relative;
       if (choice) {
         const { reviewType, type, synonym } = choice;
         await prompt(fieldCaptions.synonym[locale]);
@@ -295,11 +299,10 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         assert.deepEqual(plan.prepared.request, trace.calls[0].params.request);
         assert.equal(plan.prepared.request.snapshot, result.beforeSha256);
         if (choice.types) assert.deepEqual(plan.prepared.request.types, choice.types);
-        if (result.target) {
-          const object = 'catalog:' + result.target;
-          assert.deepEqual(plan.prepared.request.types, [{ kind: 'reference', object }]);
-          assert.deepEqual(plan.prepared.request.synonyms, [{ language: 'ru', content: synonym }]);
-          assert.deepEqual(plan.prepared.referenceSnapshots, { [object]: before[path.join('Catalogs', result.target + '.xml')] });
+        if (choice.referenceFile) {
+          const [{ object }] = choice.types;
+          assert.deepEqual(plan.prepared.request.synonyms, synonym ? [{ language: 'ru', content: synonym }] : []);
+          assert.deepEqual(plan.prepared.referenceSnapshots, { [object]: before[choice.referenceFile] });
           result.targetSha256 = plan.prepared.referenceSnapshots[object];
         }
         assert.equal(result.review.split('\n')[0], (ru ? 'Владелец: ' : 'Owner: ') + ownerName);
@@ -323,20 +326,32 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
           assert.equal(result.previewSha256, plan.prepared.expectedOutputSnapshot);
         }
         assert.deepEqual(await fs.readFile(file), original);
-        if (mode === 'guard') verifyGuard = await guard({ file, result, original, client, ru, dirty: cases.length === 1 });
+        if (mode === 'guard') {
+          // A stale reference is rejected at commit. A dirty owner is caught locally.
+          if (staleReference) guarded = choice.referenceFile;
+          const target = path.join(source, guarded);
+          const bytes = await fs.readFile(target);
+          assert.equal(digest(bytes), before[guarded]);
+          verifyGuard = await guard({ file: target, result, original: bytes, client, ru,
+            dirty: scenario === 'unsaved' || (scenario === 'guard' && cases.length === 1) });
+          if (dest && staleReference) await fs.copyFile(target, path.join(dest, 'external.xml'));
+        }
         await button(mode === 'cancel' ? 'cancel' : 'accept');
         review.close();
         review = undefined;
       }
       await pending;
-      if (verifyGuard) expected[relative] = digest(await verifyGuard());
+      if (verifyGuard) expected[guarded] = digest(await verifyGuard());
       trace.restore();
       result.methods = trace.calls.map(call => call.method);
-      assert.deepEqual(result.methods, mode === 'baseline' ? [] : mode !== 'apply'
-        ? ['metadata/previewCreate'] : ['metadata/previewCreate', 'metadata/create']);
+      const commits = mode === 'apply' || staleReference;
+      assert.deepEqual(result.methods, mode === 'baseline' ? [] : commits
+        ? ['metadata/previewCreate', 'metadata/create'] : ['metadata/previewCreate']);
       result.notifications = notifications.slice(eventStart);
       if (dest) await fs.writeFile(path.join(dest, ownerName + '-rpc.json'),
         JSON.stringify([...trace.schemas, ...trace.calls], null, 2));
+      if (commits) assert.deepEqual(trace.calls[1].params.prepared, trace.calls[0].value.prepared);
+      if (staleReference) assert.equal(trace.calls[1].error?.domain, 'property_conflict');
       if (mode === 'apply') {
         const created = trace.calls[1].value;
         assert.equal(created.changed, true);
@@ -345,7 +360,6 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         assert.equal(result.notifications.filter(event => event.projectId === owner.project.info.projectId
           && event.sessionId === created.sessionId && event.eventSequence === created.eventSequence
           && event.affected.includes(id)).length, 1, JSON.stringify(result.notifications));
-        assert.deepEqual(trace.calls[1].params.prepared, trace.calls[0].value.prepared);
         assert.equal(trace.calls[1].value.snapshot, result.previewSha256);
         assert.equal(trace.calls[1].value.uuid, result.uuid);
       }
@@ -369,6 +383,16 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         if (result.target || choice.card || choice.typeLabel) await checkCard(result, choice.typeLabel);
       }
       await shot('06-after');
+      if (scenario === 'unsaved' && dest) {
+        comparing = true;
+        const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
+        assert.ok(editor.document.isDirty);
+        const end = editor.document.positionAt(result.bufferAfter.length);
+        editor.revealRange(new vscode.Range(end, end));
+        await shot('06-dirty');
+        await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+        comparing = false;
+      }
       if (mode === 'apply') await closeCard(result);
       cases.push(result);
     }

@@ -88,7 +88,8 @@ export async function copyPeriodicMatrix(root, variable, prefix, size) {
   await cp(join(fixture, 'eska.toml'), join(root, 'eska.toml'));
   await cp(join(fixture, 'src'), source, { recursive: true });
   const matrix = JSON.parse(await readFile(join(fixture, '..', 'matrix.json'), 'utf8'));
-  assert.deepEqual(matrix.map(row => row.name), Array.from({ length: size }, (_, i) => prefix + '0' + (i + 1)));
+  const names = size === undefined ? [prefix] : Array.from({ length: size }, (_, i) => prefix + '0' + (i + 1));
+  assert.deepEqual(matrix.map(row => row.name), names);
   const owners = matrix.map(({ name: ownerName, ...profile }) => ({ ownerName, ...profile }));
   return { root, source, owners: process.env.ESKA_CREATE_MODE === 'guard' ? owners.slice(0, 2) : owners };
 }
