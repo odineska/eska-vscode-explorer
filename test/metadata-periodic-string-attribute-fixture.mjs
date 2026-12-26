@@ -19,6 +19,13 @@ export async function createFixture(root) {
   const length = Number(process.env.ESKA_STRING_LENGTH ?? 0);
   const column = [0, 1, 1024].indexOf(length);
   assert.notEqual(column, -1, 'expected a boundary length');
+  const owners = profiles.map(([writeMode, period, main, numbers]) => ({
+    ownerName: 'F_Probe' + String(numbers[column]).padStart(2, '0'), writeMode, period, main,
+  }));
+  return { ...await createPeriodicProject(root, owners), length };
+}
+
+export async function createPeriodicProject(root, owners, controls = []) {
   const source = join(root, 'src');
   await mkdir(source, { recursive: true });
   await writeFile(join(root, 'eska.toml'), "[project]\nname='periodic-attributes'\ntype='configuration'\nsource='src'\n");
@@ -31,7 +38,7 @@ export async function createFixture(root) {
   const registrations = [];
   async function write(kind, name, properties, children = []) {
     const configuration = kind === 'Configuration';
-    const dir = configuration ? source : join(source, kind + 's');
+    const dir = configuration ? source : join(source, kind === 'ChartOfCharacteristicTypes' ? 'ChartsOfCharacteristicTypes' : kind + 's');
     await mkdir(dir, { recursive: true });
     if (!configuration) registrations.push(`<${kind}>${name}</${kind}>`);
     const lines = [header, `\t<${kind} uuid="${uuid()}">`, '\t\t<Properties>',
@@ -51,19 +58,23 @@ export async function createFixture(root) {
     + '<Synonym/><Comment>Исходное значение</Comment><Type><v8:Type>xs:string</v8:Type>'
     + `<v8:StringQualifiers><v8:Length>${size}</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength>`
     + `</v8:StringQualifiers></Type><Indexing>DontIndex</Indexing></Properties></${kind}>`;
-  const owners = [], records = [];
-  for (const [writeMode, period, main, numbers] of profiles) {
-    const ownerName = 'F_Probe' + String(numbers[column]).padStart(2, '0');
-    owners.push({ ownerName, writeMode, period, main });
+  const records = [];
+  for (const { ownerName, writeMode, period, main, first = false, last = false } of [...owners, ...controls]) {
     if (writeMode === 'RecorderSubordinate')
       records.push(`<xr:Item xsi:type="xr:MDObjectRef">InformationRegister.${ownerName}</xr:Item>`);
     await write('InformationRegister', ownerName, [
       `<InformationRegisterPeriodicity>${period}</InformationRegisterPeriodicity>`,
       `<WriteMode>${writeMode}</WriteMode>`, `<MainFilterOnPeriod>${main}</MainFilterOnPeriod>`,
-      '<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>', '<EnableTotalsSliceLast>false</EnableTotalsSliceLast>',
+      `<EnableTotalsSliceFirst>${first}</EnableTotalsSliceFirst>`, `<EnableTotalsSliceLast>${last}</EnableTotalsSliceLast>`,
     ], [field('Resource', 'ProbeValue', 0), field('Attribute', 'Контроль', 23), field('Dimension', 'ProbeKey', 10)]);
   }
   await write('Document', 'Заявка', ['<RegisterRecords>', ...records, '</RegisterRecords>']);
+  if (controls.length) {
+    await write('Enum', 'Состояние', []);
+    await write('ChartOfCharacteristicTypes', 'Свойства', []);
+  }
   await write('Configuration', 'Контроль', ['<DefaultLanguage>Language.Русский</DefaultLanguage>', '<CompatibilityMode>Version8_3_27</CompatibilityMode>'], registrations);
-  return { root, source, owners, length };
+  // A real descriptor intentionally absent from Configuration.ChildObjects.
+  if (controls.length) await write('Catalog', 'ВнеКорня', []);
+  return { root, source, owners, controls };
 }
