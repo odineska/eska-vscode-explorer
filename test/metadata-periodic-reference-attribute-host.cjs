@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { until } = require('./webview-host.cjs');
-const { runPeriodic } = require('./metadata-periodic-attribute-harness.cjs');
+const { runPeriodic, checkPriorPrimitives } = require('./metadata-periodic-attribute-harness.cjs');
 
 exports.run = () => runPeriodic({ inspect, choose });
 
@@ -38,16 +38,18 @@ async function inspect({ app, project, controls, schema, result, mode, checks, c
       const references = s.references.map(item => item.object);
       const previous = ['NoFilter', 'MonthFilter', 'Named', 'SecondFilter'].includes(profile.ownerName);
       const hasDate = primitives.includes('date') && ['NoFilter', 'MonthFilter', 'Named'].includes(profile.ownerName);
-      assert.deepEqual(primitives, previous ? (hasDate ? ['string', 'date'] : ['string']) : []);
+      checkPriorPrimitives(primitives, previous ? (hasDate ? ['string', 'date'] : ['string']) : [], hasDate);
       assert.deepEqual(references, profile.ownerName === 'Named' ? [named] : []);
+      let namedPreview;
       if (profile.ownerName === 'Named') {
         const plan = await request('previewCreate', { request: { owner, snapshot: s.snapshot,
           kind: 'attribute', name: 'ПоТипу', types: [reference(named)], synonyms: [], comment: '' } });
         assert.deepEqual(plan.prepared.request.types, [reference(named)]);
         assert.ok(plan.changes[0].replacement.includes('<v8:TypeSet>cfg:DefinedType.ПроверочныйТип</v8:TypeSet>'));
+        namedPreview = plan;
       }
       const rejection = await rejected(s, [reference(catalogs[0])]);
-      checks.push({ ...profile, primitives, references, rejection });
+      checks.push({ ...profile, primitives, references, rejection, namedPreview });
     }
     // Check valid sibling families independently of the new Attribute picker.
     for (const kind of ['dimension', 'resource']) {
@@ -60,7 +62,8 @@ async function inspect({ app, project, controls, schema, result, mode, checks, c
 
   const hasString = ['F_Probe01', 'F_Probe02', 'F_Probe03', 'F_Probe04'].includes(result.ownerName);
   const hasDate = result.primitives.includes('date') && ['F_Probe01', 'F_Probe04'].includes(result.ownerName);
-  assert.deepEqual(result.primitives, hasString ? (hasDate ? ['string', 'date'] : ['string']) : []);
+  checkPriorPrimitives(result.primitives, hasString ? (hasDate ? ['string', 'date'] : ['string']) : [],
+    mode !== 'baseline' && ['F_Probe01', 'F_Probe02', 'F_Probe04'].includes(result.ownerName));
   if (hasString) assert.deepEqual(schema.capabilities.allowedLength.map(item => item.value), [false]);
   assert.equal(schema.writable, mode !== 'baseline' || hasString);
   assert.deepEqual(schema.references.map(item => item.object).sort(), mode === 'baseline' ? [] : catalogs);

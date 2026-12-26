@@ -1,5 +1,5 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import assert from 'node:assert/strict';
 
 // Native control case IDs at lengths 0, 1 and 1024. One owner per profile per window.
@@ -77,4 +77,18 @@ export async function createPeriodicProject(root, owners, controls = []) {
   // A real descriptor intentionally absent from Configuration.ChildObjects.
   if (controls.length) await write('Catalog', 'ВнеКорня', []);
   return { root, source, owners, controls };
+}
+
+// Matrix fixtures contain only the exported project, never the native data directory.
+export async function copyPeriodicMatrix(root, variable, prefix, size) {
+  const fixture = process.env[variable];
+  assert.ok(fixture && isAbsolute(fixture), `Set ${variable} to the small ${prefix} project`);
+  const source = join(root, 'src');
+  await mkdir(root, { recursive: true });
+  await cp(join(fixture, 'eska.toml'), join(root, 'eska.toml'));
+  await cp(join(fixture, 'src'), source, { recursive: true });
+  const matrix = JSON.parse(await readFile(join(fixture, '..', 'matrix.json'), 'utf8'));
+  assert.deepEqual(matrix.map(row => row.name), Array.from({ length: size }, (_, i) => prefix + '0' + (i + 1)));
+  const owners = matrix.map(({ name: ownerName, ...profile }) => ({ ownerName, ...profile }));
+  return { root, source, owners: process.env.ESKA_CREATE_MODE === 'guard' ? owners.slice(0, 2) : owners };
 }

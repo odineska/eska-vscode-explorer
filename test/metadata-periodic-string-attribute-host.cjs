@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { until } = require('./webview-host.cjs');
-const { runPeriodic } = require('./metadata-periodic-attribute-harness.cjs');
+const { runPeriodic, checkPriorPrimitives } = require('./metadata-periodic-attribute-harness.cjs');
 
 exports.run = () => runPeriodic({ choose });
 
@@ -13,7 +13,8 @@ async function choose({ client, title, labels, prompt, shot, locale, ru, mode, n
   // The date suite checks exactly where newer servers offer the additional primitive.
   const hasDate = primitives.includes('date') && (period === 'RecorderPosition'
     || result.writeMode === 'Independent' && !(period === 'Second' && main));
-  assert.deepEqual(primitives, mode === 'baseline' ? [] : hasDate ? ['string', 'date'] : ['string']);
+  checkPriorPrimitives(primitives, mode === 'baseline' ? [] : hasDate ? ['string', 'date'] : ['string'],
+    mode !== 'baseline' && (hasDate || result.writeMode === 'RecorderSubordinate' && period === 'Day'));
   // Newer servers may also offer the catalog pair. Its exact profile matrix
   // is covered by the separate reference suite. Keep the old named-type check.
   const catalogs = schema.references.filter(ref => ref.kind === 'Catalog');

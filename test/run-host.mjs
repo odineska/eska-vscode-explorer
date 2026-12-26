@@ -45,7 +45,7 @@ try {
     ...(["scm-view-host.cjs", "scm-host.cjs", "decorations-host.cjs", "project-commands-host.cjs", "support-visual-host.cjs"].includes(basename(suite))
       ? { "eska.explorer.scm.mode": "both" } : {}),
   }));
-  const periodic = /^metadata-periodic-(string|reference|date)-attribute-host\.cjs$/.exec(basename(suite));
+  const periodic = /^metadata-periodic-(string|reference|date|boolean)-attribute-host\.cjs$/.exec(basename(suite));
   const fixture = periodic
     ? await (await import(`./metadata-periodic-${periodic[1]}-attribute-fixture.mjs`)).createFixture(join(root, "project"))
     : await createTreeProject(join(root, "project"), ["language-reference-host.cjs", "language-library-host.cjs", "language-add-host.cjs"].includes(basename(suite)) ? "processing" : process.env.ESKA_HOST_PROJECT_TYPE ?? "configuration");
@@ -367,6 +367,7 @@ try {
   // The general explorer suite separately exercises discovery through the isolated PATH.
   const explicitBinary = process.env.ESKA_HOST_GLOBAL_BINARY || basename(suite) !== "extension-host.cjs";
   await writeFile(join(workspaceFolder, ".vscode/settings.json"), JSON.stringify({ ...nativeUiSettings, "eska.explorer.checkForUpdates": false, "eska.explorer.checkForAnalyzerUpdates": false, "eska.explorer.checkForFormatterUpdates": false, ...nativeToolSettings, "eska.explorer.languageFeatures": process.env.ESKA_TEST_LANGUAGE === "1", "eska.explorer.analyzerExecutable": fixture.activity?.analyzer ?? process.env.ESKA_TEST_ANALYZER_BINARY ?? join(root, "missing-analyzer"), "eska.explorer.backend": backend,
+    ...(periodic && locale ? { "eska.explorer.treeLanguage": locale === "ru" ? "ru-RU" : "en-US", "files.autoSave": "off" } : {}),
     ...(explicitBinary ? { "eska.explorer.executable": binary } : {}),
     ...(process.env.ESKA_HOST_SUPPORT_DISABLED ? { "eska.explorer.supportPolicy": false } : {}) }));
   const executable = process.env.VSCODE_EXECUTABLE ?? "code";
@@ -423,7 +424,8 @@ try {
     const directories = [`--user-data-dir=${join(root, "profile")}`, `--extensions-dir=${join(root, "extensions")}`];
     await runCli([...directories, "--install-extension", process.env.ESKA_TEST_VSIX], { timeout: installTimeout });
     const { stdout } = await runCli([...directories, "--list-extensions", "--show-versions"], { timeout: 30000 });
-    const installed = stdout.split(/\r?\n/).find(line => line.startsWith("1c-tooling.eska-explorer@"));
+    receipt.installedExtensions = stdout.trim().split(/\r?\n/);
+    const installed = receipt.installedExtensions.find(line => line.startsWith("1c-tooling.eska-explorer@"));
     if (!installed) throw new Error(`VSIX was not installed: ${stdout}`);
     extensionPath = join(root, "extensions", installed.replace("@", "-"));
     receipt.timings.installCliMs = performance.now() - installStarted;
@@ -549,7 +551,8 @@ exports.activate = async function () {
 };\n`);
   }
   let installedStartupProbe = false;
-  if (process.env.ESKA_HOST_RESTART || process.env.ESKA_HOST_NORMAL || basename(suite) === "style-color-override-host.cjs") {
+  // Periodic suites reopen the same XML in a second test process and need the test-only tree API.
+  if ((process.env.ESKA_HOST_RESTART && !periodic) || process.env.ESKA_HOST_NORMAL || basename(suite) === "style-color-override-host.cjs") {
     // VS Code deliberately skips editor restoration in extension-test mode. Run the
     // same assertions from a disposable startup extension in a normal development host.
     const probe = join(root, "restore-probe");
@@ -601,6 +604,8 @@ ${basename(suite) === "run-debug-presence-normal-host.cjs"
         await writeFile(settingsFile, JSON.stringify({ ...settings, "eska.explorer.scm.mode": mode }));
       }
     }
+    if (periodic && run === 1) fixture.created = receipt.runs.at(-1).result.cases.map(
+      ({ selected, previewSha256, card, synonym, target }) => ({ selected, previewSha256, card, synonym, target }));
     const hostStarted = performance.now();
     await rm(join(fixture.root, "host-result.json"), { force: true });
     const child = spawn(executable, ["--verbose", "--skip-welcome", "--skip-release-notes", ...(locale ? [`--locale=${locale}`] : []), ...(process.env.ESKA_HOST_DEBUG_PORT ? [`--remote-debugging-port=${process.env.ESKA_HOST_DEBUG_PORT}`] : []),

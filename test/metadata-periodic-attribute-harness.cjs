@@ -76,13 +76,25 @@ function checkInsertion(original, updated, kind, name, type, synonym) {
   assert.fail('previous owner bytes changed outside the inserted field');
 }
 
+// Older suites also run against servers predating Boolean. The Boolean suite
+// itself checks presence and absence strictly, including the localized picker.
+exports.checkPriorPrimitives = (actual, expected, supportsBoolean) => {
+  const types = [...expected];
+  if (supportsBoolean && actual.includes('boolean')) types.splice(1, 0, 'boolean');
+  assert.deepEqual(actual, types);
+};
+
 // run-host installs the VSIX and verifies its runtime before starting this suite.
 exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', delay, guard }) => {
-  const { source, root, owners, controls, length } = JSON.parse(process.env.ESKA_HOST_FIXTURE);
+  const { source, root, owners, controls, length, created: previous } = JSON.parse(process.env.ESKA_HOST_FIXTURE);
   const mode = process.env.ESKA_CREATE_MODE ?? 'apply';
   assert.ok(['baseline', 'cancel', 'apply'].includes(mode) || (mode === 'guard' && guard));
   const dest = process.env.ESKA_SCREENSHOT_DIR;
-  const before = await snapshot(source, dest && path.join(dest, 'before'));
+  const reopen = process.env.ESKA_HOST_RUN === '1';
+  if (reopen) assert.equal(mode, 'apply');
+  const manifest = path.join(root, 'eska.toml');
+  const manifestSha256 = await fileHash(manifest);
+  const before = await snapshot(source, dest && !reopen && path.join(dest, 'before'));
   const expected = { ...before };
   const extension = vscode.extensions.getExtension('1c-tooling.eska-explorer');
   if (process.env.ESKA_TEST_VSIX)
@@ -92,7 +104,10 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
   await until(() => app.connection.state.kind === 'ready' && !app.support.loading, 'ready tree');
   const executable = app.connection.state.target.executable;
   assert.equal(executable, process.env.ESKA_TEST_BINARY);
+  const backendPid = app.connection.child.pid;
   const binarySha256 = await fileHash(executable);
+  if (process.platform === 'linux')
+    assert.equal(await fs.readlink('/proc/' + backendPid + '/exe'), await fs.realpath(executable));
   const client = await connectWorkbench(until);
   const ru = vscode.env.language.startsWith('ru');
   if (process.env.ESKA_HOST_LOCALE) assert.equal(vscode.env.language.split('-')[0], process.env.ESKA_HOST_LOCALE);
@@ -119,6 +134,32 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
     await new Promise(resolve => setTimeout(resolve, 260));
     await client.screenshot(path.join(dest, current.ownerName + '-' + stage + '.png'));
   }
+  async function checkCard(result, typeLabel) {
+    const { ownerName } = result;
+    const card = await frame({ selector: 'body[aria-busy="false"] #items .property-name', state: {} });
+    try {
+      result.card = await card.evaluate(`({
+        owner: document.getElementById('breadcrumb').innerText,
+        title: document.getElementById('title').innerText,
+        properties: document.getElementById('items').innerText
+      })`);
+      assert.ok(result.card.owner.includes(ownerName), result.card.owner);
+      assert.equal(result.card.title, result.synonym || name);
+      if (typeLabel) {
+        const rows = result.card.properties.split('\n');
+        const index = rows.indexOf(ru ? 'Тип' : 'Type');
+        assert.ok(index >= 0);
+        assert.equal(rows[index + 1], typeLabel);
+      }
+      for (const value of [name, result.target, result.synonym].filter(Boolean)) assert.ok(result.card.properties.includes(value), value);
+    } finally { card.close(); }
+  }
+  async function closeCard(result) {
+    // Keep hidden property webviews out of the next review's frame discovery.
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    if (tab?.input instanceof vscode.TabInputWebview && tab.label.includes(result.synonym || name))
+      await vscode.window.tabGroups.close(tab);
+  }
   async function button(id) {
     await review.evaluate('document.getElementById(' + JSON.stringify(id) + ').focus()');
     await review.key(' ', 'Space', 32);
@@ -132,7 +173,9 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
     const diff = active();
     const read = async uri => {
       assert.equal(uri.scheme, 'eska-metadata-creation');
-      return Buffer.from('\uFEFF' + (await vscode.workspace.openTextDocument(uri)).getText());
+      // The provider strips the source BOM before opening either virtual document.
+      const bom = original.subarray(0, 3).equals(Buffer.from('\uFEFF')) ? '\uFEFF' : '';
+      return Buffer.from(bom + (await vscode.workspace.openTextDocument(uri)).getText());
     };
     assert.deepEqual(await read(diff.original), original);
     const preview = await read(diff.modified);
@@ -169,6 +212,27 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
       await app.revealInView(app.tree, collection, { select: true, focus: true });
       await until(() => app.view.selection[0]?.key === collection.key, 'selected ' + kind + ' of ' + id);
       assert.deepEqual(app.view.selection[0].node.id, collection.node.id);
+      if (reopen) {
+        // Second VS Code process, same isolated project. Never replay the creation command.
+        const selected = id + '/' + kind + ':' + name;
+        const prior = previous[cases.length];
+        assert.equal(selected, prior.selected);
+        assert.equal(digest(original), prior.previewSha256, 'reopened the reviewed XML');
+        const entries = await app.getChildren(collection);
+        const entry = entries.find(item => item.node?.id.objectId === selected);
+        assert.ok(entry, selected);
+        await app.revealInView(app.tree, entry, { select: true, focus: true });
+        await until(() => app.view.selection[0]?.node?.id.objectId === selected, 'persisted selection');
+        await vscode.commands.executeCommand('eska.explorer.properties', entry);
+        const result = { ownerName, selected, synonym: prior.synonym, target: prior.target,
+          siblings: entries.map(item => item.node.id.objectId), afterSha256: digest(original) };
+        await checkCard(result);
+        if (prior.card) assert.deepEqual(result.card, prior.card);
+        await shot('07-reopened');
+        await closeCard(result);
+        cases.push(result);
+        continue;
+      }
       const schemaRequest = kind === 'resource' ? { owner: id } : { owner: id, kind };
       const schema = await app.tree.request(owner.project, 'metadata/creationSchema', schemaRequest);
       const { primitiveTypes, fieldCaptions } = schema.capabilities;
@@ -238,6 +302,11 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         await shot('04-review');
         if (mode === 'apply' || choice.compare) {
           const preview = await compare(original);
+          const [edit] = plan.changes;
+          assert.equal(plan.changes.length, 1);
+          assert.equal(edit.range.start, edit.range.end);
+          assert.deepEqual(preview, Buffer.concat([original.subarray(0, edit.range.start),
+            Buffer.from(edit.replacement), original.subarray(edit.range.end)]));
           assert.equal(await text('changes'), result.review);
           result.uuid = checkInsertion(original, preview, kind, name, type, synonym);
           result.previewSha256 = digest(preview);
@@ -245,7 +314,7 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
           assert.equal(result.previewSha256, plan.prepared.expectedOutputSnapshot);
         }
         assert.deepEqual(await fs.readFile(file), original);
-        if (mode === 'guard') verifyGuard = await guard({ file, result, original, client, ru });
+        if (mode === 'guard') verifyGuard = await guard({ file, result, original, client, ru, dirty: cases.length === 1 });
         await button(mode === 'cancel' ? 'cancel' : 'accept');
         review.close();
         review = undefined;
@@ -260,8 +329,13 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
       if (dest) await fs.writeFile(path.join(dest, ownerName + '-rpc.json'),
         JSON.stringify([...trace.schemas, ...trace.calls], null, 2));
       if (mode === 'apply') {
-        assert.ok(result.notifications.some(event => event.projectId === owner.project.info.projectId
-          && event.eventSequence === trace.calls[1].value.eventSequence && event.affected.includes(id)));
+        const created = trace.calls[1].value;
+        assert.equal(created.changed, true);
+        assert.equal(created.objectId, id + '/' + kind + ':' + name);
+        // The create event invalidates the owner. Its new child appears on refresh.
+        assert.equal(result.notifications.filter(event => event.projectId === owner.project.info.projectId
+          && event.sessionId === created.sessionId && event.eventSequence === created.eventSequence
+          && event.affected.includes(id)).length, 1, JSON.stringify(result.notifications));
         assert.deepEqual(trace.calls[1].params.prepared, trace.calls[0].value.prepared);
         assert.equal(trace.calls[1].value.snapshot, result.previewSha256);
         assert.equal(trace.calls[1].value.uuid, result.uuid);
@@ -275,6 +349,7 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
       result.afterSha256 = digest(after);
       if (mode !== 'apply') {
         assert.equal(result.afterSha256, expected[relative]);
+        assert.ok(!result.notifications.some(event => event.affected.includes(id + '/' + kind + ':' + name)));
         if (mode !== 'guard') assert.equal(app.view.selection[0]?.key, collection.key);
       } else {
         assert.equal(result.afterSha256, result.previewSha256, 'exact reviewed bytes');
@@ -282,31 +357,18 @@ exports.runPeriodic = async ({ inspect, choose, name = 'НовоеПоле', del
         await until(() => app.view.selection[0]?.node?.id.objectId === created, 'created attribute selected');
         result.selected = created;
         expected[relative] = result.afterSha256;
-        if (result.target || choice.card) {
-          const card = await frame({ selector: 'body[aria-busy="false"] #items .property-name', state: {} });
-          try {
-            result.card = await card.evaluate(`({
-              owner: document.getElementById('breadcrumb').innerText,
-              title: document.getElementById('title').innerText,
-              properties: document.getElementById('items').innerText
-            })`);
-            assert.ok(result.card.owner.includes(ownerName), result.card.owner);
-            assert.equal(result.card.title, result.synonym || name);
-            for (const value of [name, result.target, result.synonym].filter(Boolean)) assert.ok(result.card.properties.includes(value), value);
-          } finally { card.close(); }
-        }
+        if (result.target || choice.card || choice.typeLabel) await checkCard(result, choice.typeLabel);
       }
       await shot('06-after');
-      // Keep hidden property webviews out of the next review's frame discovery.
-      const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
-      if (mode === 'apply' && tab?.input instanceof vscode.TabInputWebview && tab.label.includes(result.synonym || name))
-        await vscode.window.tabGroups.close(tab);
+      if (mode === 'apply') await closeCard(result);
       cases.push(result);
     }
-    const after = await snapshot(source, dest && path.join(dest, 'after'));
+    const after = await snapshot(source, dest && !reopen && path.join(dest, 'after'));
     assert.deepEqual(after, expected);
+    assert.equal(await fileHash(manifest), manifestSha256);
+    assert.equal(app.connection.child.pid, backendPid);
     const result = { passed: true, locale: vscode.env.language, vscode: vscode.version, explorer: extension.packageJSON.version,
-      executable, binarySha256, mode, length, before, after, unexpectedXml, cases, checks };
+      executable, backendPid, binarySha256, manifestSha256, mode, reopen, length, before, after, unexpectedXml, cases, checks };
     await fs.writeFile(path.join(root, 'host-result.json'), JSON.stringify(result));
   } catch (error) {
     if (current) await shot('failure').catch(() => {});
