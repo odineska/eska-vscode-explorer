@@ -3,6 +3,7 @@ import { nativePath } from "./source.js";
 import { choiceLinkNames, editingSchema, fieldId, propertyChange, isPropertyKey, type EditingSchema, type EditingView, type PropertyChange, type EditingField } from "./property-editing.js";
 import { typeChoiceGroup, type TypeChoiceGroup } from "./property-type-group.js";
 import { renamePlan } from "./metadata-rename.js";
+import { accumulationRegister } from "./metadata-creation-protocol.js";
 import { reviewRename } from "./property-rename-review.js";
 import { pickPropertyValue } from "./property-value-picker.js";
 import * as vscode from "vscode";
@@ -77,6 +78,7 @@ interface ViewState {
 /** One editor tab belongs to one project-scoped metadata identity. */
 class PropertyTab implements vscode.Disposable {
   readonly panel: vscode.WebviewPanel;
+  private readonly compactCard: boolean;
   private choices: PropertyChoice[] = [];
   private picture: PicturePreview | undefined;
   private ready = false;
@@ -103,6 +105,11 @@ class PropertyTab implements vscode.Disposable {
     private readonly openXml: (entry: TreeEntry, choice: PropertyChoice) => Promise<void>,
     private readonly openReference: (tree: MetadataTree, entry: TreeEntry) => Promise<void>,
     private readonly closed: () => void) {
+    // The editing hint and Comment controls must match the HTML for the lifetime of this tab.
+    const { metadataKind, parent } = entry.node, state = tree.connection.state;
+    this.compactCard = metadataKind === "catalog" || metadataKind === "document"
+      || metadataKind === "resource" && parent?.kind === "collection" && accumulationRegister(parent.owner)
+        && state.kind === "ready" && state.registerFieldDiscovery === true;
     const roots = [vscode.Uri.joinPath(context.extensionUri, "resources", "properties"),
       vscode.Uri.joinPath(context.extensionUri, "resources", "icons"), vscode.Uri.joinPath(context.extensionUri, "resources", "shared"),
       vscode.Uri.joinPath(context.extensionUri, "out")];
@@ -438,10 +445,6 @@ class PropertyTab implements vscode.Disposable {
     this.editor.blocked = true;
     this.pendingEdits.clear();
     this.editorNotice(key);
-  }
-
-  private get compactCard(): boolean {
-    return this.entry.node.metadataKind === "catalog" || this.entry.node.metadataKind === "document";
   }
 
   private editingHint(): Parameters<typeof message>[1] {

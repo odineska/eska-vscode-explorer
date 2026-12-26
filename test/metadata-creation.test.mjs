@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { creationCapability, creationSchema, creationPlan, creationPreview } from '../out/metadata-creation-protocol.js';
-import { MetadataCreation, typedCreationKind, creationRoute } from '../out/metadata-creation.js';
+import { MetadataCreation, typedCreationKind, creationRoute, creationSchemaParams } from '../out/metadata-creation.js';
 import { MetadataTree, parseNode } from '../out/tree.js';
 import { Connection } from '../out/connection.js';
 import { ExplorerError } from '../out/protocol.js';
@@ -216,6 +216,7 @@ function harness(root, options = {}) {
     calls.push(method);
     if (method === 'metadata/creationSchema') {
       schemas.push(params);
+      if (options.schemaFailure) throw options.schemaFailure;
       const bytes = await readFile(join(root, 'owner.xml'));
       if (options.registerSchema) return { ...options.registerSchema, snapshot: hash(bytes) };
       const value = schema(bytes);
@@ -298,6 +299,111 @@ function numberSchema(profiles) {
   value.capabilities.limits.numberDigitsMin = Math.min(...profiles.map(profile => profile.digits));
   value.capabilities.limits.numberDigitsMax = Math.max(...profiles.map(profile => profile.digits));
   return value;
+}
+
+// Match ide/creation.rs: accumulation resources omit string/date capabilities,
+// and an unavailable resource omits number limits and numberQualifiers as well.
+function accumulationResourceSchema(writable = true) {
+  const value = schema();
+  const resourceOption = { value: 'resource', metadataKind: 'Resource', caption: caption('Ресурс', 'Resource') };
+  Object.assign(value, { owner: `accumulation-register:${writable ? 'F_AccumTurnovers' : 'F_AccumBalance'}`, writable,
+    kinds: ['resource'], kindOptions: [resourceOption], references: [],
+    languages: [{ object: 'language:Русский', name: 'Русский', code: 'ru' }] });
+  const profile = { digits: 15, fractionDigits: 2, nonNegative: false };
+  const fieldCaptions = Object.fromEntries(Object.entries(value.capabilities.fieldCaptions)
+    .filter(([key]) => !['length', 'fixed', 'fractions'].includes(key)));
+  Object.assign(fieldCaptions, { name: caption('Имя', 'Name'), synonym: caption('Синоним', 'Synonym'), comment: caption('Комментарий', 'Comment') });
+  value.capabilities = {
+    ownerKinds: ['AccumulationRegister'], kinds: ['resource'], kindOptions: [resourceOption],
+    ownerOptions: [{ value: 'AccumulationRegister', caption: caption('Регистр накопления', 'Accumulation Register') }],
+    primitiveTypes: writable ? [{ key: { namespace: 'http://www.w3.org/2001/XMLSchema', name: 'decimal' },
+      default: numberType(profile), caption: primitiveCaptions.number }] : [],
+    stringFixedSupported: false, limits: { nameUtf16Max: 80, ...(writable ? { numberDigitsMin: 15, numberDigitsMax: 15 } : {}) },
+    ...(writable ? { numberQualifiers: [profile] } : {}),
+    fieldCaptions, dateFractions: [], allowedLength: [], allowedSign: writable ? [signMode(false)] : [],
+  };
+  return value;
+}
+
+test('accumulation resource discovery is owner-specific and never offers regular creation after refusal', () => {
+  const wire = accumulationResourceSchema(), owner = wire.owner;
+  const location = { kind: 'collection', metadataKind: 'resource', owner };
+  const state = { metadataCreation: true, registerFieldDiscovery: true };
+  assert.equal(typedCreationKind(state, location), 'resource');
+  assert.equal(typedCreationKind({ metadataCreation: true, definedResourceCreation: true }, location), undefined);
+  assert.equal(typedCreationKind({ ...state, metadataCreation: false }, location), undefined);
+  for (const other of ['accumulation-register:', owner + '/resource:Other', 'document:Other', 'accounting-register:Other'])
+    assert.equal(typedCreationKind(state, { ...location, owner: other }), undefined);
+  for (const metadataKind of ['dimension', 'attribute'])
+    assert.equal(typedCreationKind(state, { ...location, metadataKind }), undefined);
+  assert.equal(typedCreationKind(state, { kind: 'direct', owner }), undefined);
+  assert.deepEqual(creationSchemaParams(owner, 'resource'), { owner, kind: 'resource' });
+  assert.deepEqual(creationSchemaParams('information-register:Prices', 'resource'), { owner: 'information-register:Prices' });
+  assert.equal(creationRoute(wire, 'resource'), 'typed');
+  for (const refusal of [accumulationResourceSchema(false), { ...wire, kinds: ['dimension'] },
+    { ...wire, kindOptions: [] }, { ...accumulationResourceSchema(false), writable: true }])
+    assert.equal(creationRoute(refusal, 'resource'), 'unsupported');
+});
+
+for (const [label, mutate] of [
+  ['missing number profiles', value => { delete value.capabilities.numberQualifiers; }],
+  ['missing sign choices', value => { delete value.capabilities.allowedSign; }],
+  ['missing precision caption', value => { delete value.capabilities.fieldCaptions.digits; }],
+  ['missing minimum precision', value => { delete value.capabilities.limits.numberDigitsMin; }],
+  ['string primitive with no string modes', value => {
+    value.capabilities.primitiveTypes.push({ key: { namespace: 'http://www.w3.org/2001/XMLSchema', name: 'string' },
+      default: { kind: 'string', length: 0, fixed: false }, caption: primitiveCaptions.string });
+  }],
+]) test(`sparse accumulation resource schema rejects ${label}`, () => {
+  const value = accumulationResourceSchema();
+  mutate(value);
+  assert.throws(() => creationSchema(value, value.owner), { code: 'protocolInvalid' });
+});
+
+for (const locale of ['ru-RU', 'en-US']) for (const cancel of [undefined, 'review']) {
+  test(`accumulation resource wizard reviews the only sparse Number(15,2,false) choice: ${locale}/${cancel ?? 'accept'}`, async t => {
+    const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+    const wire = accumulationResourceSchema();
+    const value = harness(root, { registerSchema: wire, initialKind: 'resource', locale, cancel });
+    deferCleanup(t, () => value.creation.dispose());
+    assert.equal(await value.run(), cancel ? undefined : 'opaque-new-object');
+    assert.deepEqual(value.schemas, [{ owner: wire.owner, kind: 'resource' }]);
+    assert.deepEqual(value.requests, [{ owner: wire.owner, snapshot: hash(original), kind: 'resource',
+      name: 'НовыйРеквизит', types: [{ kind: 'number', digits: 15, fractionDigits: 2, nonNegative: false }], synonyms: [], comment: '' }]);
+    assert.deepEqual(value.picks.map(items => items.map(item => item.label)), [[primitiveCaptions.number[locale]]]);
+    assert.equal(value.pickPrompts[0].canPickMany, false);
+    assert.equal(reviewType(value), locale === 'ru-RU'
+      ? 'Тип: Число (Длина 15, Точность 2, Допустимый знак: Любой)'
+      : 'Type: Number (Precision 15, Scale 2, Allowed sign: Any)');
+    assert.ok(value.inputPrompts.every(prompt => !/Indexing|Индексирован/i.test(JSON.stringify(prompt))));
+    assert.ok(value.reviews.every(review => !/Indexing|Индексирован/i.test(review)));
+    assert.equal(value.writes.length, cancel ? 0 : 1);
+    if (cancel) assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
+    else {
+      assert.deepEqual(value.writes, [{ prepared: value.plans[0].prepared }]);
+      assert.deepEqual(value.writes[0].prepared.request, value.requests[0]);
+      assert.equal(hash(await readFile(join(root, 'owner.xml'))), value.plans[0].prepared.expectedOutputSnapshot);
+      assert.ok(value.calls.indexOf('metadata/previewCreate') < value.calls.indexOf('metadata/create'));
+    }
+    assert.deepEqual(value.messages, cancel ? [] : [locale === 'ru-RU' ? 'Создан объект НовыйРеквизит.' : 'Created НовыйРеквизит.']);
+  });
+}
+
+for (const locale of ['ru-RU', 'en-US']) for (const failure of ['read-only', 'unsupported-owner']) {
+  test(`accumulation resource refusal is localized without prompts, retries or writes: ${locale}/${failure}`, async t => {
+    const root = await fixture(t); await writeFile(join(root, 'owner.xml'), original);
+    const wire = accumulationResourceSchema(false);
+    const value = harness(root, { registerSchema: wire, initialKind: 'resource', locale,
+      ...(failure === 'unsupported-owner' ? { schemaFailure: new ExplorerError('requestFailed', 'creation_unsupported_owner') } : {}) });
+    deferCleanup(t, () => value.creation.dispose());
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.schemas, [{ owner: wire.owner, kind: 'resource' }]);
+    assert.deepEqual(value.messages, [locale === 'ru-RU'
+      ? 'В этот регистр нельзя добавить ресурс.'
+      : 'Cannot add a resource to this register.']);
+    for (const events of [value.picks, value.inputPrompts, value.requests, value.reviews, value.writes]) assert.deepEqual(events, []);
+    assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
+  });
 }
 
 test('exact number profiles are optional and preserve backend order and additional wire fields', () => {

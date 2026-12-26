@@ -8,13 +8,21 @@ import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
-import { creationSchema, creationPlan, creationPreview, type Caption, type CreateRequest, type CreateType,
+import { accumulationRegister, creationRange, creationSchema, creationPlan, creationPreview, type Caption, type CreateRequest, type CreateType,
   type CreationSchema, type CreationPlan, type CreationOption, type CreationKind, type NumberQualifiers, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
 
+type CreationLocation = ReturnType<typeof objectCreationLocation>;
+
+export function discoversAccumulationResource(capabilities: { registerFieldDiscovery?: boolean }, location: CreationLocation): boolean {
+  return capabilities.registerFieldDiscovery === true && location?.kind === "collection"
+    && location.metadataKind === "resource" && accumulationRegister(location.owner);
+}
+
 /** Capability-based routing also supports servers predating defined-type flags. */
-export function typedCreationKind(capabilities: { metadataCreation?: boolean; definedResourceCreation?: boolean; definedDimensionCreation?: boolean; definedRegisterAttributeCreation?: boolean },
-  location: ReturnType<typeof objectCreationLocation>): "attribute" | "resource" | "dimension" | undefined {
+export function typedCreationKind(capabilities: { metadataCreation?: boolean; registerFieldDiscovery?: boolean; definedResourceCreation?: boolean; definedDimensionCreation?: boolean; definedRegisterAttributeCreation?: boolean },
+  location: CreationLocation): "attribute" | "resource" | "dimension" | undefined {
   if (!capabilities.metadataCreation || !location) return;
+  if (discoversAccumulationResource(capabilities, location)) return "resource";
   if (capabilities.definedResourceCreation && location.kind === "collection" && location.metadataKind === "resource"
     && /^information-register:[^/]+$/.test(location.owner)) return "resource";
   if (capabilities.definedDimensionCreation && location.kind === "collection" && location.metadataKind === "dimension"
@@ -27,16 +35,25 @@ export function typedCreationKind(capabilities: { metadataCreation?: boolean; de
 }
 
 /** Trust the offered schema: direct types use the same wizard; legacy named-only profiles retain the fallback. */
-export function creationRoute(schema: CreationSchema, kind: CreationKind): "typed" | "choose" | "regular" {
+export function creationRoute(schema: CreationSchema, kind: CreationKind): "typed" | "choose" | "regular" | "unsupported" {
+  if (kind === "resource" && accumulationRegister(schema.owner)) {
+    return schema.writable && schema.kinds.includes(kind) && schema.kindOptions.some(option => option.value === kind)
+      && (schema.capabilities.primitiveTypes.length || schema.references.length) ? "typed" : "unsupported";
+  }
   if (!schema.writable || !schema.kinds.includes(kind)) return "regular";
   if (!/^information-register:[^/]+$/.test(schema.owner) || schema.capabilities.primitiveTypes.length > 0
     || schema.references.some(choice => choice.kind !== "DefinedType")) return "typed";
   return schema.references.some(choice => choice.kind === "DefinedType") ? "choose" : "regular";
 }
 
-/** Register attributes and dimensions opt into their own schema. Resources use the default. */
+/** Keep the default resource request for older information register servers. */
 export function creationSchemaParams(owner: string, kind?: CreationKind) {
+  if (kind === "resource" && accumulationRegister(owner)) return { owner, kind };
   return /^information-register:[^/]+$/.test(owner) && (kind === "attribute" || kind === "dimension") ? { owner, kind } : { owner };
+}
+
+function unsupportedCreation(owner: string): MessageKey {
+  return accumulationRegister(owner) ? "creationResourceUnavailable" : "creationUnsupported";
 }
 
 function singleType(owner: string, kind: CreationKind | undefined): boolean {
@@ -46,7 +63,7 @@ function singleType(owner: string, kind: CreationKind | undefined): boolean {
 /** Match the wizard's offered choices without substituting new defaults for the draft. */
 function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey | undefined {
   const { capabilities: caps, references } = schema, { limits } = caps, { kind, types } = request;
-  if (!schema.kinds.includes(kind) || !schema.kindOptions.some(option => option.value === kind)) return "creationUnsupported";
+  if (!schema.kinds.includes(kind) || !schema.kindOptions.some(option => option.value === kind)) return unsupportedCreation(schema.owner);
   if (!schema.writable) return "propertyLocked";
   if (request.name.length > limits.nameUtf16Max) return "creationNameLength";
   if (request.synonyms.some(s => !schema.languages.some(language => language.code === s.language))) return "creationDraftLanguage";
@@ -64,13 +81,16 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
     if (!caps.primitiveTypes.some(item => item.default.kind === type.kind && (!item.singleOnly || types.length === 1)))
       return "creationDraftType";
     if (type.kind === "date" && !caps.dateFractions.some(item => item.value === type.fractions)) return "creationDraftDate";
-    if (type.kind === "string" && (!caps.allowedLength.some(item => item.value === type.fixed)
-      || type.length < (type.fixed ? limits.stringFixedLengthMin : limits.stringLengthMin)
-      || type.length > (type.fixed ? limits.stringFixedLengthMax : limits.stringLengthMax))) return "creationDraftType";
-    if (type.kind === "number" && (type.digits < limits.numberDigitsMin || type.digits > limits.numberDigitsMax
-      || !caps.allowedSign.some(item => item.value === type.nonNegative)
-      || caps.numberQualifiers && !caps.numberQualifiers.some(q => q.digits === type.digits
-        && q.fractionDigits === type.fractionDigits && q.nonNegative === type.nonNegative))) return "creationDraftType";
+    if (type.kind === "string") {
+      const { min, max } = creationRange(limits, type.fixed ? "stringFixedLength" : "stringLength");
+      if (!caps.allowedLength.some(item => item.value === type.fixed) || type.length < min || type.length > max) return "creationDraftType";
+    }
+    if (type.kind === "number") {
+      const { min, max } = creationRange(limits, "numberDigits");
+      if (type.digits < min || type.digits > max || !caps.allowedSign.some(item => item.value === type.nonNegative)
+        || caps.numberQualifiers && !caps.numberQualifiers.some(q => q.digits === type.digits
+          && q.fractionDigits === type.fractionDigits && q.nonNegative === type.nonNegative)) return "creationDraftType";
+    }
   }
 }
 
@@ -82,7 +102,7 @@ function draftNotice(error: unknown, committing: boolean, owner: string): Messag
   if (error.domain === "unknown_object" && error.details?.objectId === owner) return "creationDraftOwner";
   if (error.code !== "requestFailed") return;
   if (error.domain === "property_conflict" || error.domain === "stale_generation") return "creationDraftConflict";
-  if (error.domain === "creation_unsupported_owner") return "creationUnsupported";
+  if (error.domain === "creation_unsupported_owner") return unsupportedCreation(owner);
   if (error.domain === "creation_invalid" && error.details?.field === "types")
     return error.details.reason === "unknown_reference" ? "creationDraftReference" : "creationDraftType";
 }
@@ -148,7 +168,12 @@ export class MetadataCreation implements vscode.Disposable {
     try {
       let schema = offered ?? await load(initialKind);
       prompt.check();
-      if (schema.owner !== owner || (initialKind && !schema.kinds.includes(initialKind))) throw new ExplorerError("protocolInvalid");
+      if (schema.owner !== owner) throw new ExplorerError("protocolInvalid");
+      if (initialKind && creationRoute(schema, initialKind) === "unsupported") {
+        void this.api.window.showErrorMessage(message(language, unsupportedCreation(owner)));
+        return;
+      }
+      if (initialKind && !schema.kinds.includes(initialKind)) throw new ExplorerError("protocolInvalid");
       if (!schema.writable) throw new ExplorerError("requestFailed", "property_read_only");
       const draft = await this.gather(initialKind ? { ...schema, kinds: [initialKind] } : schema, prompt);
       let review = this.describe(entry, schema, draft, language);
@@ -199,7 +224,7 @@ export class MetadataCreation implements vscode.Disposable {
     } catch (error) {
       if (error instanceof ExplorerError && ["cancelled", "obsolete"].includes(error.code)) return;
       if (!this.disposed && !scope.token.isCancellationRequested && tree === current())
-        void this.api.window.showErrorMessage(message(language, this.failure(error, committing)));
+        void this.api.window.showErrorMessage(message(language, this.failure(error, committing, owner)));
       return;
     } finally {
       if (this.active === scope) this.active = undefined;
@@ -305,8 +330,8 @@ export class MetadataCreation implements vscode.Disposable {
         const onlyMode = caps.allowedLength.length === 1 ? caps.allowedLength[0] : undefined;
         type.fixed = onlyMode?.value ?? await this.option(caps.allowedLength, label("fixed"), prompt, type.fixed);
         const title = onlyMode ? `${label("length")} (${onlyMode.caption[prompt.language]})` : label("length");
-        type.length = await this.number(title, type.fixed ? Math.max(type.length, caps.limits.stringFixedLengthMin) : type.length,
-          type.fixed ? caps.limits.stringFixedLengthMin : caps.limits.stringLengthMin, type.fixed ? caps.limits.stringFixedLengthMax : caps.limits.stringLengthMax, prompt);
+        const { min, max } = creationRange(caps.limits, type.fixed ? "stringFixedLength" : "stringLength");
+        type.length = await this.number(title, type.fixed ? Math.max(type.length, min) : type.length, min, max, prompt);
       } else if (type.kind === "number" && caps.numberQualifiers) {
         // Exact choices are indivisible. The server puts its default first.
         const choices = caps.numberQualifiers.map(value => ({ label: numberCaption(caps, value, prompt.language), value }));
@@ -318,7 +343,8 @@ export class MetadataCreation implements vscode.Disposable {
         result.push({ kind: "number", digits, fractionDigits, nonNegative });
         continue;
       } else if (type.kind === "number") {
-        type.digits = await this.number(label("digits"), type.digits, caps.limits.numberDigitsMin, caps.limits.numberDigitsMax, prompt);
+        const { min, max } = creationRange(caps.limits, "numberDigits");
+        type.digits = await this.number(label("digits"), type.digits, min, max, prompt);
         type.fractionDigits = await this.number(label("fractionDigits"), Math.min(type.fractionDigits, type.digits), 0, type.digits, prompt);
         type.nonNegative = await this.option(caps.allowedSign, label("nonNegative"), prompt, type.nonNegative);
       } else if (type.kind === "date") type.fractions = await this.option(caps.dateFractions, label("fractions"), prompt, type.fractions);
@@ -395,11 +421,11 @@ export class MetadataCreation implements vscode.Disposable {
     for (const uri of owned) this.documents.delete(uri);
   }
 
-  private failure(error: unknown, committing: boolean): MessageKey {
+  private failure(error: unknown, committing: boolean, owner: string): MessageKey {
     if (!(error instanceof ExplorerError)) return committing ? "creationWriteUnknown" : "requestFailed";
     switch (error.domain) {
       case "creation_collision": return "creationCollision";
-      case "creation_unsupported_owner": return "creationUnsupported";
+      case "creation_unsupported_owner": return unsupportedCreation(owner);
       case "creation_invalid_name": return "creationInvalidName";
       case "creation_invalid": case "property_invalid": return "propertyInvalid";
       case "creation_committed_refresh_required": return "creationCommitted";

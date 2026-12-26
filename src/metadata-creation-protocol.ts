@@ -26,7 +26,7 @@ export interface CreationSchema {
   owner: string; snapshot: string; writable: boolean; kinds: CreationKind[];
   kindOptions: CreationOption<CreationKind>[];
   capabilities: {
-    limits: { nameUtf16Max: number; stringLengthMin: number; stringLengthMax: number; stringFixedLengthMin: number; stringFixedLengthMax: number; numberDigitsMin: number; numberDigitsMax: number };
+    limits: { nameUtf16Max: number; stringLengthMin?: number; stringLengthMax?: number; stringFixedLengthMin?: number; stringFixedLengthMax?: number; numberDigitsMin?: number; numberDigitsMax?: number };
     primitiveTypes: { key: unknown; default: CreateType; caption: Caption; singleOnly?: boolean }[];
     sameFamilyReferenceCombinations?: SameFamilyReferenceCombination[];
     fieldCaptions: Record<string, Caption>;
@@ -77,9 +77,20 @@ export function createType(value: unknown): value is CreateType {
   }
 }
 
-function options(value: unknown, valid: (input: unknown) => boolean): boolean {
-  return Array.isArray(value) && value.length > 0 && value.length < 128
+function options(value: unknown, valid: (input: unknown) => boolean, required = true): boolean {
+  return Array.isArray(value) && (!required || value.length > 0) && value.length < 128
     && value.every(option => isRecord(option) && valid(option.value) && caption(option.caption));
+}
+
+export function accumulationRegister(owner: string): boolean {
+  return /^accumulation-register:[^/]+$/.test(owner);
+}
+
+/** Only offered primitives have ranges in a compact schema. Never invent missing limits. */
+export function creationRange(limits: Record<string, unknown>, key: "stringLength" | "stringFixedLength" | "numberDigits") {
+  const min = limits[key + "Min"], max = limits[key + "Max"];
+  if (!integer(min) || !integer(max) || !max || min > max) invalid();
+  return { min, max };
 }
 
 export function creationSchema(value: unknown, owner: string): CreationSchema {
@@ -87,14 +98,27 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
     || typeof value.writable !== "boolean" || !Array.isArray(value.kinds) || !value.kinds.every(kind)
     || !options(value.kindOptions, kind) || !isRecord(value.capabilities)) invalid();
   const caps = value.capabilities;
-  if (!isRecord(caps.limits) || ![caps.limits.nameUtf16Max, caps.limits.stringLengthMax, caps.limits.stringFixedLengthMax, caps.limits.numberDigitsMax]
-    .every(count => integer(count) && count > 0)
-    || ![caps.limits.stringLengthMin, caps.limits.stringFixedLengthMin, caps.limits.numberDigitsMin].every(integer)
-    || !Array.isArray(caps.primitiveTypes) || caps.primitiveTypes.length > 64
-    || !caps.primitiveTypes.every(choice => isRecord(choice) && createType(choice.default) && caption(choice.caption) && (choice.singleOnly === undefined || boolean(choice.singleOnly)))
-    || !isRecord(caps.fieldCaptions) || !["name", "synonym", "comment", "type", "length", "fixed", "digits", "fractionDigits", "nonNegative", "fractions"]
-      .every(field => caption(caps.fieldCaptions && (caps.fieldCaptions as Record<string, unknown>)[field]))
-    || !options(caps.dateFractions, dateFractions) || !options(caps.allowedLength, boolean) || !options(caps.allowedSign, boolean)
+  const { limits, primitiveTypes, fieldCaptions } = caps;
+  if (!isRecord(limits) || !integer(limits.nameUtf16Max) || !limits.nameUtf16Max || !isRecord(fieldCaptions)
+    || !Array.isArray(primitiveTypes) || primitiveTypes.length > 64
+    || !primitiveTypes.every(choice => isRecord(choice) && createType(choice.default) && caption(choice.caption) && (choice.singleOnly === undefined || boolean(choice.singleOnly)))) invalid();
+  // The compact register schema omits settings for types it does not offer.
+  const compact = accumulationRegister(owner);
+  const needs = (type: CreateType["kind"]) => !compact || primitiveTypes.some(choice => choice.default.kind === type);
+  const fields = (...names: string[]) => names.every(name => caption(fieldCaptions[name]));
+  if (needs("string")) {
+    creationRange(limits, "stringLength");
+    creationRange(limits, "stringFixedLength");
+    if (!fields("length", "fixed")) invalid();
+  }
+  if (needs("number")) {
+    creationRange(limits, "numberDigits");
+    if (!fields("digits", "fractionDigits", "nonNegative") || compact && caps.numberQualifiers === undefined) invalid();
+  }
+  if (!fields("name", "synonym", "comment", "type")
+    || needs("date") && !fields("fractions")
+    || !options(caps.dateFractions, dateFractions, needs("date")) || !options(caps.allowedLength, boolean, needs("string"))
+    || !options(caps.allowedSign, boolean, needs("number"))
     || !Array.isArray(value.references) || !value.references.every(reference => isRecord(reference) && text(reference.object)
       && text(reference.kind) && text(reference.name) && caption(reference.caption))
     || !Array.isArray(value.languages) || !value.languages.every(language => isRecord(language) && text(language.object) && text(language.code) && text(language.name))) invalid();
@@ -105,15 +129,16 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
       && group.maxMembers <= 64 && caption(group.caption))
     || new Set(groups.map(group => group.kind)).size !== groups.length)) invalid();
   const schema = value as unknown as CreationSchema;
-  const { numberQualifiers: profiles, primitiveTypes, allowedSign, limits } = schema.capabilities;
+  const { numberQualifiers: profiles, allowedSign } = schema.capabilities;
   if (profiles !== undefined) {
-    const numbers = primitiveTypes.filter(item => item.default.kind === "number");
+    const numbers = schema.capabilities.primitiveTypes.filter(item => item.default.kind === "number");
     const initial = numbers[0]?.default;
     if (!Array.isArray(profiles) || !profiles.length || numbers.length !== 1 || initial?.kind !== "number") invalid();
+    const { min, max } = creationRange(limits, "numberDigits");
     const key = (q: NumberQualifiers) => `${q.digits}/${q.fractionDigits}/${q.nonNegative}`;
     const seen = new Set<string>();
     for (const profile of profiles) {
-      if (!numberQualifiers(profile) || profile.digits < limits.numberDigitsMin || profile.digits > limits.numberDigitsMax
+      if (!numberQualifiers(profile) || profile.digits < min || profile.digits > max
         || profile.fractionDigits > profile.digits || !allowedSign.some(sign => sign.value === profile.nonNegative)
         || seen.has(key(profile))) invalid();
       seen.add(key(profile));

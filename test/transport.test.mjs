@@ -115,6 +115,7 @@ test("backend selection controls arguments, identity and API negotiation", async
   assert.equal(project.value.state.kind, "ready");
   assert.deepEqual(project.starts, [["serve", "--stdio"]]);
   assert.equal(project.value.state.analyzerConfiguration, true);
+  assert.equal(project.value.state.registerFieldDiscovery, false);
   const legacy = connection(t, "legacy");
   await legacy.value.connect({ ...target, backend: "legacy" });
   assert.equal(legacy.value.state.kind, "ready");
@@ -186,13 +187,14 @@ test("API 1.17 fallback stays on the same process", async t => {
 });
 
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;
     assert.equal(state.kind, "ready", JSON.stringify(state));
     assert.deepEqual(versions, minor === API_VERSION.minor ? [minor] : [API_VERSION.minor, minor]);
     assert.equal(state.supportPolicy, true);
+    assert.equal(state.registerFieldDiscovery, minor >= 135);
     assert.equal(state.sourceLabels, true);
     assert.equal(state.standardAttributes, true);
     assert.equal(state.roleRightsEditor, true);
@@ -213,6 +215,7 @@ test("advertised capabilities respect their negotiated version and backend gates
   const state = value.state;
   assert.equal(state.kind, "ready", JSON.stringify(state));
   assert.equal(state.supportPolicy, true);
+  assert.equal(state.registerFieldDiscovery, false);
   assert.equal(state.sourceLabels, false);
   assert.equal(state.roleRightsEditor, false);
   assert.equal(state.extensionRoleRights, false);
@@ -235,6 +238,7 @@ test("handshake never coerces version, capability flags or import limits", async
   await value.connect(target);
   assert.equal(value.state.kind, "ready", JSON.stringify(value.state));
   assert.equal(value.state.styleColorOverrides, false);
+  assert.equal(value.state.registerFieldDiscovery, false);
   assert.equal(value.state.documentFormWizard, false);
   assert.equal(value.state.wsImport, undefined);
 });

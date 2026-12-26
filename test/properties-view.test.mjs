@@ -69,6 +69,26 @@ function response(names = ["Name", "Comment"]) {
 /** Allow a fire-and-forget visibility refresh to publish its resolved state. */
 async function settle() { await new Promise(resolve => setImmediate(resolve)); }
 
+test("compact resource comments are scoped to accumulation registers with field discovery", async t => {
+  for (const [owner, registerFieldDiscovery, compact] of [
+    ["accumulation-register:Stock", true, true],
+    ["accumulation-register:Stock", false, false],
+    ["information-register:Prices", true, false],
+    ["accounting-register:Ledger", true, false],
+  ]) {
+    const f = fixture(t);
+    f.tree.connection.state = { kind: "ready", registerFieldDiscovery };
+    f.object.node.metadataKind = "resource";
+    f.object.node.parent = { kind: "collection", owner, collection: { kind: "metadata", metadataKind: "resource" } };
+    const opening = f.tabs.show(f.tree, f.object);
+    f.requests[0].resolve(response());
+    await opening;
+    const [tab] = f.tabs.tabs.values();
+    assert.equal(tab.panel.webview.html.includes("compact-properties"), compact);
+    assert.equal(tab.editingHint(), compact ? "propertyCompactEditingHint" : "propertyEditingHint");
+  }
+});
+
 test("focus and unrelated repaints do not reload; hidden invalidations are coalesced", async t => {
   const f = fixture(t);
   const opening = f.tabs.show(f.tree, f.object);
