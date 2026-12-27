@@ -460,6 +460,63 @@ function accumulationAttributeSchema(...names) {
     requestSchemas: { add: record({ schemaVersion: { const: 1 }, request }) } };
 }
 
+// Explicit metadata/creationSchema, not the allKinds response (whose add is for Dimension).
+function accumulationDateSchema(fractions = 'date') {
+  const wire = accumulationAttributeSchema();
+  const { capabilities: caps, requestSchemas: { add } } = wire;
+  caps.primitiveTypes = [{ key: { namespace: 'http://www.w3.org/2001/XMLSchema', name: 'dateTime' },
+    default: { kind: 'date', fractions }, caption: primitiveCaptions.date }];
+  caps.fieldCaptions.fractions = caption('Состав даты', 'Date fractions');
+  caps.dateFractions = [datePart(fractions)];
+  const request = add.properties.request;
+  add.additionalProperties = request.additionalProperties = false;
+  request.properties.name.minLength = 1;
+  request.properties.comment = { type: 'string' };
+  request.properties.synonyms = { type: 'array', items: { type: 'object', additionalProperties: false,
+    required: ['language', 'content'], properties: { language: { type: 'string' }, content: { type: 'string' } } } };
+  request.properties.types.items = { type: 'object', additionalProperties: false, required: ['kind', 'fractions'],
+    properties: { kind: { const: 'date' }, fractions: { const: fractions } } };
+  return wire;
+}
+
+test('accumulation Date requires one matching primitive, qualifier and closed add item', () => {
+  const route = wire => creationRoute(creationSchema(wire, wire.owner), 'attribute');
+  assert.equal(route(accumulationDateSchema()), 'typed');
+  for (const part of ['time', 'dateTime']) assert.equal(route(accumulationDateSchema(part)), 'unsupported');
+  for (const [name, change] of Object.entries({
+    'no primitive': caps => { caps.primitiveTypes = []; },
+    'second primitive': caps => caps.primitiveTypes.push(...schema().capabilities.primitiveTypes),
+    'wrong key': caps => { caps.primitiveTypes[0].key.name = 'date'; },
+    'wrong namespace': caps => { caps.primitiveTypes[0].key.namespace = 'xs'; },
+    'extra default property': caps => { caps.primitiveTypes[0].default.indexing = 'Index'; },
+    'multiple fractions': caps => caps.dateFractions.push(datePart('dateTime')),
+    'duplicate fraction': caps => caps.dateFractions.push(datePart('date')),
+    'mixed references': (caps, item, wire) => { wire.references = accumulationAttributeSchema('Phase').references; },
+    'optional fractions': (caps, item) => { item.required = ['kind']; },
+    'open item': (caps, item) => { item.additionalProperties = true; },
+    'mixed item': (caps, item) => { item.properties.object = { enum: ['enum:Phase'] }; },
+    'wrong item': (caps, item) => { item.properties.kind.const = 'reference'; },
+    'wrong precision': (caps, item) => { item.properties.fractions.const = 'time'; },
+    'multiple types': (caps, item, wire) => { wire.requestSchemas.add.properties.request.properties.types.maxItems = 2; },
+    'stale snapshot': (caps, item, wire) => { wire.snapshot = hash('changed'); },
+    'wrong owner': (caps, item, wire) => { wire.owner = 'accumulation-register:Other'; },
+  })) {
+    const wire = accumulationDateSchema();
+    change(wire.capabilities, wire.requestSchemas.add.properties.request.properties.types.items, wire);
+    assert.equal(route(wire), 'unsupported', name);
+  }
+  for (const change of [
+    caps => { delete caps.fieldCaptions.fractions['en-US']; },
+    caps => { delete caps.primitiveTypes[0].default.fractions; },
+    caps => { caps.dateFractions = [datePart('time')]; },
+    caps => { caps.dateFractions = []; },
+  ]) {
+    const wire = accumulationDateSchema();
+    change(wire.capabilities);
+    assert.throws(() => route(wire), { code: 'protocolInvalid' });
+  }
+});
+
 test('the attribute picker requires an unambiguous single-reference add contract bound to this offer', () => {
   const route = wire => creationRoute(creationSchema(wire, wire.owner), 'attribute');
   const wire = accumulationAttributeSchema('Status', 'Phase');
@@ -514,6 +571,125 @@ for (const locale of ['ru-RU', 'en-US']) test(`explicit accumulation attribute A
   assert.deepEqual(value.writes, [{ prepared: { ...value.plans[0].prepared, ...snapshots } }]);
 });
 
+for (const locale of ['ru-RU', 'en-US']) test(`accumulation Date has one localized choice and applies the first plan: ${locale}`, async t => {
+  const wire = accumulationDateSchema(), ru = locale === 'ru-RU';
+  const date = { kind: 'date', fractions: 'date' };
+  const snapshots = { projectSnapshot: hash('project'), referenceSnapshots: {
+    'configuration:F_DimensionControl': hash('root'), 'document:F_RecorderOne': hash('one'),
+    'document:F_RecorderTwo': hash('two'), 'catalog:F_Buckets': hash('catalog'),
+  } };
+  const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale, inputs: ['ProbeDate', '', ''],
+    preview(plan) { Object.assign(plan.prepared, snapshots); } });
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.schemas, [{ owner: wire.owner, kind: 'attribute' }]);
+  assert.deepEqual(value.calls, ['metadata/creationSchema', 'input', 'pick', 'input', 'input', 'metadata/previewCreate', 'metadata/create']);
+  assert.deepEqual(value.inputPrompts.map(p => p.title), ru ? ['Имя', 'Синоним', 'Комментарий'] : ['Name', 'Synonym', 'Comment']);
+  assert.equal(value.pickPrompts[0].title, ru ? 'Тип' : 'Type');
+  assert.equal(value.pickPrompts[0].canPickMany, false);
+  assert.deepEqual(value.picks, [[{ label: ru ? 'Дата' : 'Date', description: ru ? 'Состав даты: Дата' : 'Date fractions: Date', value: date }]]);
+  assert.deepEqual(value.requests, [{ owner: wire.owner, snapshot: wire.snapshot, kind: 'attribute', name: 'ProbeDate',
+    types: [date], synonyms: [], comment: '' }]);
+  assert.equal(reviewType(value), ru ? 'Тип: Дата (Состав даты: Дата)' : 'Type: Date (Date fractions: Date)');
+  const [panel] = value.panels;
+  assert.equal(panel.title, ru ? 'Реквизит: ProbeDate' : 'Attribute: ProbeDate');
+  assert.equal(panel.accept, ru ? 'Создать' : 'Create');
+  assert.equal(panel.cancel, ru ? 'Отмена' : 'Cancel');
+  assert.equal(panel.source, ru ? 'Сравнить XML' : 'Compare XML');
+  assert.doesNotMatch(panel.detail, /<|xml|dateTime|Indexing|Индексирован/i);
+  assert.deepEqual(value.diffs, []);
+  assert.deepEqual(value.writes, [{ prepared: { ...value.plans[0].prepared, ...snapshots } }]);
+  assert.equal(hash(await readFile(value.file)), value.plans[0].prepared.expectedOutputSnapshot);
+});
+
+for (const locale of ['ru-RU', 'en-US']) test(`accumulation Date stops on older, implicit or incompatible offers: ${locale}`, async t => {
+  const wire = accumulationDateSchema();
+  for (const options of [
+    { schemaFailure: new ExplorerError('requestFailed', 'creation_unsupported_owner') },
+    { registerSchema: accumulationResourceSchema() },
+    { registerSchema: { ...wire, writable: false } },
+    { registerSchema: { ...wire, requestSchemas: undefined } },
+    { registerSchema: { ...wire, requestSchemas: { addAttribute: wire.requestSchemas.add } } },
+    { registerSchema: accumulationDateSchema('dateTime') },
+    { registerSchema: accumulationDateSchema('time') },
+    { initialKind: undefined },
+  ]) {
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale, ...options });
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.calls, ['metadata/creationSchema', 'error']);
+    assert.deepEqual(value.messages, [locale === 'ru-RU' ? 'В этот регистр нельзя добавить реквизит.' : 'Cannot add an attribute to this register.']);
+    assert.deepEqual(value.panels, []);
+    assert.deepEqual(await readFile(value.file), original);
+  }
+});
+
+test('accumulation Date cancellation, including after explicit XML comparison, leaves the source untouched', async t => {
+  for (const options of [{ cancel: 'input' }, { cancel: 'review' }, { xml: true, closed: true }]) {
+    const value = await draftWizard(t, { registerSchema: accumulationDateSchema(), initialKind: 'attribute', ...options });
+    assert.equal(await value.run(), undefined);
+    assert.equal(value.requests.length, options.cancel === 'input' ? 0 : 1);
+    assert.equal(value.diffs.length, options.xml ? 1 : 0);
+    assert.deepEqual(value.tabs, []);
+    assert.equal(value.creation.documents.size, 0);
+    assert.deepEqual(value.writes, []);
+    assert.deepEqual(value.messages, []);
+    assert.deepEqual(await readFile(value.file), original);
+  }
+});
+
+test('rechecking the same Date offer keeps the draft and confirms a fresh plan separately', async t => {
+  const wire = accumulationDateSchema();
+  const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale: 'en-US',
+    inputs: ['ProbeDate', 'Дата', 'Comment'],
+    async panel(_panel, n) {
+      if (n === 1) await writeFile(value.file, external);
+      return n <= 3 ? 'accept' : 'cancel';
+    },
+    refresh(next) {
+      next.requestSchemas = structuredClone(next.requestSchemas);
+      next.requestSchemas.add.properties.request.properties.snapshot.const = next.snapshot;
+    },
+  });
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.panels.map(p => p.accept), ['Create', 'Recheck draft', 'Create']);
+  assert.deepEqual(value.schemas, Array(2).fill({ owner: wire.owner, kind: 'attribute' }));
+  assert.equal(value.picks.length, 1);
+  assert.equal(value.inputPrompts.length, 3);
+  const first = { owner: wire.owner, snapshot: wire.snapshot, kind: 'attribute', name: 'ProbeDate',
+    types: [{ kind: 'date', fractions: 'date' }], synonyms: [{ language: 'ru', content: 'Дата' }], comment: 'Comment' };
+  assert.deepEqual(value.requests, [first, { ...first, snapshot: hash(external) }]);
+  assert.deepEqual(value.writes, [{ prepared: value.plans[1].prepared }]);
+  assert.equal(hash(await readFile(value.file)), value.plans[1].prepared.expectedOutputSnapshot);
+});
+
+test('an accumulation draft never switches between Date, EnumRef or a different precision on recheck', async t => {
+  const date = accumulationDateSchema(), enumeration = accumulationAttributeSchema('Phase');
+  for (const [first, next] of [[date, enumeration], [enumeration, date], [date, accumulationDateSchema('dateTime')],
+    [date, { ...date, requestSchemas: undefined }]]) {
+    const value = await draftWizard(t, { registerSchema: first, initialKind: 'attribute', locale: 'en-US',
+      referenceObject: first.references[0]?.object,
+      preview() { throw new ExplorerError('requestFailed', 'stale_generation'); },
+      refresh(schema) { Object.assign(schema, next); },
+      panel(_panel, n) { return n === 1 ? 'accept' : 'cancel'; },
+    });
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.schemas, Array(2).fill({ owner: first.owner, kind: 'attribute' }));
+    assert.deepEqual(value.panels.map(p => p.accept), ['Recheck draft', null]);
+    assert.equal(value.picks.length, 1);
+    assert.equal(value.requests.length, 1);
+    assert.deepEqual(value.writes, []);
+  }
+});
+
+test('a replaced Date qualifier in a prepared request cannot reach review or apply', async t => {
+  const value = await draftWizard(t, { registerSchema: accumulationDateSchema(), initialKind: 'attribute',
+    preview(plan) { plan.prepared.request.types[0].fractions = 'dateTime'; } });
+  assert.equal(await value.run(), undefined);
+  assert.equal(value.requests.length, 1);
+  assert.deepEqual(value.panels, []);
+  assert.deepEqual(value.writes, []);
+  assert.deepEqual(await readFile(value.file), original);
+});
+
 test('refused, locked, legacy and implicit attribute offers stop before any prompt or fallback', async t => {
   const wire = accumulationAttributeSchema('Phase');
   for (const options of [
@@ -547,10 +723,11 @@ test('a stale accumulation draft cannot reuse a withdrawn contract or substitute
   }
 });
 
-test('core rejection of an offered attribute type leaves only cancellation', async t => {
-  const wire = accumulationAttributeSchema('Phase');
-  const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', referenceObject: wire.references[0].object,
-    preview() { throw new ExplorerError('requestFailed', 'creation_invalid', { field: 'types', reason: 'accumulation_attribute_reference' }); } });
+for (const [wire, reason] of [
+  [accumulationAttributeSchema('Phase'), 'accumulation_attribute_reference'], [accumulationDateSchema(), 'unsupported_type'],
+]) test(`core rejection of an offered attribute type leaves only cancellation: ${reason}`, async t => {
+  const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', referenceObject: wire.references[0]?.object,
+    preview() { throw new ExplorerError('requestFailed', 'creation_invalid', { field: 'types', reason }); } });
   assert.equal(await value.run(), undefined);
   assert.deepEqual(value.panels.map(panel => panel.accept), [null]);
   assert.match(value.reviews[0], /не поддерживает/);
@@ -559,8 +736,13 @@ test('core rejection of an offered attribute type leaves only cancellation', asy
 });
 
 test('invalid accumulation attribute picks cannot reach preview', async t => {
-  const wire = accumulationAttributeSchema('Phase'), ref = { kind: 'reference', object: wire.references[0].object };
-  for (const types of [[], [ref, ref], [{ kind: 'boolean' }], [{ ...ref, object: 'enum:Other' }]]) {
+  const enumeration = accumulationAttributeSchema('Phase'), ref = { kind: 'reference', object: enumeration.references[0].object };
+  const date = { kind: 'date', fractions: 'date' };
+  for (const wire of [enumeration, accumulationDateSchema()]) for (const types of [
+    [], [ref, ref], [{ kind: 'boolean' }], [{ ...ref, object: 'enum:Other' }], [wire === enumeration ? date : ref],
+    [date, date], [date, ref], [{ kind: 'date' }], [{ kind: 'date', fractions: 'time' }], [{ kind: 'date', fractions: 'dateTime' }],
+    [{ ...date, indexing: 'Index' }],
+  ]) {
     const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute' });
     value.api.window.showQuickPick = async () => types.map(value => ({ value }));
     assert.equal(await value.run(), undefined);

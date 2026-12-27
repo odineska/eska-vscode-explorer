@@ -23,6 +23,25 @@ test("one type-list control hides only overlapping individual type controls and 
   expect(editableFields(property,{...view(fields),unlocked:false})).toEqual([]);
 });
 
+test("a displayed Date attribute grants no Type or DateFractions editor without a writable path", () => {
+  const qualifiers = step("DateQualifiers", core), fractions = step("DateFractions", core);
+  const date: PropertyField = { ...property, value: { kind: "record", fields: [
+    { key: step("Type", core).key, qualifiers: [], value: { kind: "text", text: "xs:dateTime" } },
+    { key: qualifiers.key, qualifiers: [], value: { kind: "record", fields: [
+      { key: fractions.key, qualifiers: [], value: { kind: "text", text: "Date" } },
+    ] } },
+  ] } };
+  const comment = step("Comment");
+  const fields = [field([step("FillChecking")], "enum"), field([comment], "text"), field([step("Indexing")], "enum")];
+  const editing = view(fields);
+  expect(editableFields(date, editing)).toEqual([]);
+  expect(editableFields({ ...property, key: comment.key }, editing).map(item => item.index)).toEqual([1]);
+  // The same presentation in a different schema can have an explicit qualifier editor.
+  const other = view([...fields, field([root, qualifiers, fractions], "enum")]);
+  expect(editableFields(date, other).map(item => item.index)).toEqual([3]);
+  expect(editableFields(date, editing)).toEqual([]);
+});
+
 test("large schemas reuse an index without changing namespace or occurrence write addresses", () => {
   const fields = Array.from({length:1500}, (_, i) => field([step(`Property${i}`)], "text"));
   fields.push(field([step("Type", "other")], "dataType"), field([root], "types"), field([root,step("Type",core)], "dataType"));

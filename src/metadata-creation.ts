@@ -9,7 +9,7 @@ import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
-import { accumulationRegister, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleReferenceOffer,
+import { accumulationRegister, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleDateOffer, singleReferenceOffer,
   type Caption, type CreateRequest, type CreateType, type CreationSchema, type CreationPlan, type CreationOption, type CreationKind,
   type NumberQualifiers, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
 
@@ -40,7 +40,7 @@ export function typedCreationKind(capabilities: { metadataCreation?: boolean; re
 /** Trust the offered schema: direct types use the same wizard; legacy named-only profiles retain the fallback. */
 export function creationRoute(schema: CreationSchema, kind: CreationKind): "typed" | "choose" | "regular" | "unsupported" {
   if (kind === "attribute" && accumulationRegister(schema.owner))
-    return singleReferenceOffer(schema, kind, enumReference) ? "typed" : "unsupported";
+    return singleDateOffer(schema) || singleReferenceOffer(schema, kind, enumReference) ? "typed" : "unsupported";
   if ((kind === "resource" || kind === "dimension") && accumulationRegister(schema.owner)) {
     return schema.writable && schema.kinds.includes(kind) && schema.kindOptions.some(option => option.value === kind)
       && (schema.capabilities.primitiveTypes.length || schema.references.length) ? "typed" : "unsupported";
@@ -71,9 +71,10 @@ function singleType(owner: string, kind: CreationKind | undefined): boolean {
 /** Match the wizard's offered choices without substituting new defaults for the draft. */
 function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey | undefined {
   const { capabilities: caps, references } = schema, { limits } = caps, { kind, types } = request;
-  if (kind === "attribute" && accumulationRegister(schema.owner)
-    && (types.length !== 1 || types[0]?.kind !== "reference" || creationRoute(schema, kind) !== "typed"))
-    return "creationAttributeUnavailable";
+  if (kind === "attribute" && accumulationRegister(schema.owner)) {
+    if (types.length !== 1 || creationRoute(schema, kind) !== "typed") return "creationAttributeUnavailable";
+    if (caps.primitiveTypes.length && !isDeepStrictEqual(types[0], caps.primitiveTypes[0]?.default)) return "creationDraftType";
+  }
   if (!schema.kinds.includes(kind) || !schema.kindOptions.some(option => option.value === kind)) return unsupportedCreation(schema.owner, kind);
   if (!schema.writable) return "propertyLocked";
   if (request.name.length > limits.nameUtf16Max) return "creationNameLength";
@@ -127,6 +128,12 @@ function numberCaption(caps: CreationSchema["capabilities"], value: NumberQualif
   if (!sign) throw new ExplorerError("protocolInvalid");
   const labels = caps.fieldCaptions;
   return `${labels.digits![language]} ${value.digits}, ${labels.fractionDigits![language]} ${value.fractionDigits}, ${labels.nonNegative![language]}: ${sign.caption[language]}`;
+}
+
+function dateCaption(caps: CreationSchema["capabilities"], type: Extract<CreateType, { kind: "date" }>, language: Language): string {
+  const fractions = caps.dateFractions.find(option => option.value === type.fractions);
+  if (!fractions) throw new ExplorerError("protocolInvalid");
+  return `${caps.fieldCaptions.fractions![language]}: ${fractions.caption[language]}`;
 }
 
 /** The native wizard owns temporary views only; Rust owns validation, identities and source writes. */
@@ -261,11 +268,7 @@ export class MetadataCreation implements vscode.Disposable {
         : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
       if (!name) throw new ExplorerError("protocolInvalid");
       if (type.kind === "number") return `${name} (${numberCaption(schema.capabilities, type, language)})`;
-      if (type.kind === "date") {
-        const fractions = schema.capabilities.dateFractions.find(option => option.value === type.fractions);
-        if (!fractions) throw new ExplorerError("protocolInvalid");
-        return `${name} (${labels.fractions![language]}: ${fractions.caption[language]})`;
-      }
+      if (type.kind === "date") return `${name} (${dateCaption(schema.capabilities, type, language)})`;
       if (type.kind !== "string") return name;
       const mode = schema.capabilities.allowedLength.find(option => option.value === type.fixed);
       if (!mode) throw new ExplorerError("protocolInvalid");
@@ -317,7 +320,14 @@ export class MetadataCreation implements vscode.Disposable {
     const caps = schema.capabilities;
     type Item = vscode.QuickPickItem & ({ value: CreateType; singleOnly?: boolean } | { group: SameFamilyReferenceCombination });
     type Row = Item | { kind: vscode.QuickPickItemKind.Separator; label: string };
-    const items: Row[] = caps.primitiveTypes.map(value => ({ label: this.caption(value.caption, prompt.language), value: value.default, ...(value.singleOnly ? { singleOnly: true } : {}) }));
+    const accumulation = accumulationRegister(schema.owner);
+    const attribute = accumulation && schema.kinds[0] === "attribute";
+    const grouped = attribute || accumulation && schema.kinds[0] === "dimension";
+    const items: Row[] = caps.primitiveTypes.map(value => ({
+      label: this.caption(value.caption, prompt.language), value: value.default,
+      ...(value.singleOnly ? { singleOnly: true } : {}),
+      ...(attribute && value.default.kind === "date" ? { description: dateCaption(caps, value.default, prompt.language) } : {}),
+    }));
     for (const group of caps.sameFamilyReferenceCombinations ?? []) {
       const count = schema.references.filter(reference => reference.kind === group.kind).length;
       if (count >= group.minMembers) items.push({
@@ -325,7 +335,6 @@ export class MetadataCreation implements vscode.Disposable {
         description: `(${count})`, group,
       });
     }
-    const grouped = accumulationRegister(schema.owner) && (schema.kinds[0] === "dimension" || schema.kinds[0] === "attribute");
     let previous: string | undefined;
     for (const ref of schema.references) {
       const family = grouped && typeof ref.key?.name === "string"
@@ -345,6 +354,12 @@ export class MetadataCreation implements vscode.Disposable {
       prompt.check();
       picked = (Array.isArray(pick) ? pick : pick ? [pick] : []).filter((row): row is Item => "value" in row || "group" in row);
       if (!picked.length) throw new ExplorerError("cancelled");
+      // Each accepted attribute row is a complete type, including the exact Date qualifier.
+      if (attribute) {
+        const [item] = picked;
+        if (picked.length !== 1 || !item || !("value" in item)) throw new ExplorerError("protocolInvalid");
+        return [{ ...item.value }];
+      }
       if (picked.length === 1 || !picked.some(item => "value" in item && item.singleOnly)) break;
       void this.api.window.showWarningMessage(message(prompt.language, "creationSingleTypeOnly"));
     }

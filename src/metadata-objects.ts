@@ -20,12 +20,14 @@ const directChildOwners = new Set(["tabular-section", "subsystem", "http-service
   "web-service", "operation", "integration-service", "sequence", "recalculation", "predefined-item"]);
 const siblingFields = new Set(["attribute", "dimension", "resource", "external-data-field"]);
 
+function collectionLocation(id: Extract<NodeId, { kind: "collection" }>): CreationLocation | undefined {
+  if (id.collection.kind === "metadata") return { kind: "collection", owner: id.owner, metadataKind: id.collection.metadataKind };
+  if (id.collection.kind === "modules") return { kind: "module", owner: id.owner };
+}
+
 export function objectCreationLocation(entry: TreeEntry): CreationLocation | undefined {
   const { id, parent, metadataKind } = entry.node;
-  if (id.kind === "collection") {
-    if (id.collection.kind === "metadata") return { kind: "collection", owner: id.owner, metadataKind: id.collection.metadataKind };
-    if (id.collection.kind === "modules") return { kind: "module", owner: id.owner };
-  }
+  if (id.kind === "collection") return collectionLocation(id);
   if (id.kind !== "object") return;
   if (!parent) return { kind: ["configuration", "extension"].includes(entry.project.info.type) ? "root" : "module", owner: id.objectId };
   if (metadataKind && directChildOwners.has(metadataKind)) return { kind: "direct", owner: id.objectId };
@@ -61,8 +63,10 @@ export class MetadataObjects implements vscode.Disposable {
     if (this.active) { void this.api.window.showInformationMessage(message(language, "creationBusy")); return; }
     if (!this.api.workspace.isTrusted || entry.node.id.kind === "module" || entry.node.id.kind === "standardAttribute"
       || entry.node.id.kind === "collection" && entry.node.id.collection.kind === "standardAttributes") return;
-    // Older structural schemas can still advertise this field. Only typed Add can authorize it.
-    if (operation !== "delete" && accumulationField(objectCreationLocation(entry)) === "attribute") {
+    // Copy keeps the source collection, even if an older node omits its own metadataKind.
+    const location = operation === "copy" && entry.node.parent?.kind === "collection"
+      ? collectionLocation(entry.node.parent) : objectCreationLocation(entry);
+    if (operation !== "delete" && accumulationField(location) === "attribute") {
       void this.api.window.showErrorMessage(message(language, "objectUnsupported"));
       return;
     }

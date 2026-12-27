@@ -102,22 +102,43 @@ export function enumReference(ref: CreationReference): boolean {
     && ref.key?.name === `EnumRef.${ref.name}` && ref.key.namespace === "http://v8.1c.ru/8.1/data/enterprise/current-config";
 }
 
-/** Match the explicit add contract to the choices a single-reference picker can submit. */
-export function singleReferenceOffer(schema: CreationSchema, kind: CreationKind, supported: (ref: CreationReference) => boolean): boolean {
-  const { capabilities, references } = schema;
+/** Bind a single type to this explicit field, owner and snapshot before inspecting its shape. */
+function singleTypeItem(schema: CreationSchema, kind: CreationKind): unknown {
   if (!schema.writable || schema.kinds.length !== 1 || schema.kinds[0] !== kind
     || schema.kindOptions.length !== 1 || schema.kindOptions[0]?.value !== kind
-    || capabilities.primitiveTypes.length || capabilities.sameFamilyReferenceCombinations?.length || !references.length) return false;
+    || schema.capabilities.sameFamilyReferenceCombinations?.length) return;
 
   const add = requiredProperties(schema.requestSchemas?.add, "schemaVersion", "request");
-  if (!add || !isRecord(add.schemaVersion) || add.schemaVersion.const !== 1) return false;
+  if (!add || !isRecord(add.schemaVersion) || add.schemaVersion.const !== 1) return;
   const request = requiredProperties(add.request, "owner", "snapshot", "kind", "types");
   if (!request || !isRecord(request.owner) || request.owner.const !== schema.owner
     || !isRecord(request.snapshot) || request.snapshot.const !== schema.snapshot
-    || !isRecord(request.kind) || request.kind.const !== kind) return false;
+    || !isRecord(request.kind) || request.kind.const !== kind) return;
   const types = request.types;
-  if (!isRecord(types) || types.type !== "array" || types.minItems !== 1 || types.maxItems !== 1) return false;
-  const item = requiredProperties(types.items, "kind", "object");
+  if (isRecord(types) && types.type === "array" && types.minItems === 1 && types.maxItems === 1) return types.items;
+}
+
+/** xs:dateTime identifies the primitive. Only the explicit qualifier identifies a date without time. */
+export function singleDateOffer(schema: CreationSchema): boolean {
+  const { primitiveTypes, dateFractions } = schema.capabilities;
+  const choice = primitiveTypes[0];
+  if (schema.references.length || primitiveTypes.length !== 1 || !choice
+    || !isRecord(choice.key) || choice.key.namespace !== "http://www.w3.org/2001/XMLSchema" || choice.key.name !== "dateTime"
+    || choice.default.kind !== "date" || choice.default.fractions !== "date" || Object.keys(choice.default).length !== 2
+    || dateFractions.length !== 1 || dateFractions[0]?.value !== choice.default.fractions) return false;
+
+  const item = singleTypeItem(schema, "attribute");
+  if (!isRecord(item) || item.additionalProperties !== false || !Array.isArray(item.required) || item.required.length !== 2) return false;
+  const fields = requiredProperties(item, "kind", "fractions");
+  return !!fields && Object.keys(fields).length === 2 && isRecord(fields.kind) && fields.kind.const === choice.default.kind
+    && isRecord(fields.fractions) && fields.fractions.const === choice.default.fractions;
+}
+
+/** Match the explicit add contract to the choices a single-reference picker can submit. */
+export function singleReferenceOffer(schema: CreationSchema, kind: CreationKind, supported: (ref: CreationReference) => boolean): boolean {
+  const { capabilities, references } = schema;
+  if (capabilities.primitiveTypes.length || !references.length) return false;
+  const item = requiredProperties(singleTypeItem(schema, kind), "kind", "object");
   if (!item || !isRecord(item.kind) || item.kind.const !== "reference" || !isRecord(item.object)
     || !Array.isArray(item.object.enum) || item.object.enum.length !== references.length) return false;
 

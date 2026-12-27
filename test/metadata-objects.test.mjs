@@ -505,16 +505,21 @@ for (const operation of ["create", "copy", "delete"]) test(`standard attributes 
   }
 });
 
-test('structural creation and copy cannot bypass typed accumulation attribute discovery', async t => {
+for (const locale of ['ru-RU', 'en-US']) test(`structural creation and copy cannot bypass typed accumulation attribute discovery: ${locale}`, async t => {
   const root = await fixture(t), owner = 'accumulation-register:Movements';
   const project = { info: { type: 'configuration', root: { objectId: 'root' }, sourcePath: wire(root) } };
   const group = { kind: 'collection', owner, collection: { kind: 'metadata', metadataKind: 'attribute' } };
-  const child = { id: { kind: 'object', objectId: owner + '/attribute:Old' }, metadataKind: 'attribute', parent: group,
-    label: { kind: 'name', text: 'Old' } };
-  for (const [operation, node] of [['create', { id: group }], ['create', child], ['copy', child]]) {
-    const value = harness(root, { operation, entry: { project, node } });
+  const child = { id: { kind: 'object', objectId: owner + '/attribute:PriorDate' }, metadataKind: 'attribute', parent: group,
+    label: { kind: 'name', text: 'PriorDate' } };
+  const direct = { ...child, parent: { kind: 'object', objectId: owner } };
+  for (const [operation, node] of [['create', { id: group }], ['create', child], ['copy', child],
+    ['create', direct], ['copy', direct], ['copy', { ...child, metadataKind: null }]]) {
+    const value = harness(root, { operation, entry: { project, node }, locale });
     deferCleanup(t, () => value.ui.dispose());
     assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.messages, [locale === 'ru-RU'
+      ? 'Эта операция недоступна для выбранного владельца или формата исходников.'
+      : 'This operation is unavailable for the selected owner or source format.']);
     assert.deepEqual(value.calls, []);
     assert.deepEqual(value.inputTitles, []);
     assert.deepEqual(value.picks, []);

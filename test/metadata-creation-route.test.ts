@@ -11,8 +11,14 @@ test("accumulation attributes reserve Add even when typed discovery is unavailab
   assert.equal(typedCreationKind(discovery, attributes), "attribute");
   assert.deepEqual(creationSchemaParams(owner, "attribute"), { owner, kind: "attribute" });
   assert.equal(unsupportedCreation(owner, "attribute"), "creationAttributeUnavailable");
-  assert.equal(typedCreationKind({ ...discovery, metadataCreation: false }, attributes), undefined);
-  assert.equal(typedCreationKind({ metadataCreation: true, definedRegisterAttributeCreation: true }, attributes), undefined);
+  for (const state of [
+    {}, { metadataCreation: true }, { registerFieldDiscovery: true },
+    { ...discovery, metadataCreation: false },
+    { metadataCreation: true, definedRegisterAttributeCreation: true },
+    { metadataCreation: true, definedRegisterAttributeCreation: true, registerFieldDiscovery: false },
+  ]) assert.equal(typedCreationKind(state, attributes), undefined);
+  assert.equal(typedCreationKind(discovery, { kind: "direct", owner }), undefined);
+  assert.deepEqual(creationSchemaParams(owner), { owner });
   for (const other of [owner + "/attribute:Previous", "accumulation-register:", "accounting-register:Other"]) {
     assert.equal(typedCreationKind(discovery, { ...attributes, owner: other }), undefined);
   }
