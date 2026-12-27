@@ -124,7 +124,7 @@ function harness(root, options = {}) {
     dispose() {}
   }
   let working = false;
-  const api = { Uri, TabInputTextDiff, CancellationTokenSource, ViewColumn: { Active: 1 },
+  const api = { Uri, TabInputTextDiff, CancellationTokenSource, ViewColumn: { Active: 1 }, QuickPickItemKind: { Separator: -1 },
     workspace: { isTrusted: true, textDocuments: [], registerTextDocumentContentProvider(_scheme, value) { provider = value; return { dispose() {} }; },
       async openTextDocument() { return { get isDirty() { return dirty; }, getText: () => text }; } },
     commands: { async executeCommand(command, before, after) {
@@ -218,7 +218,11 @@ function harness(root, options = {}) {
       schemas.push(params);
       if (options.schemaFailure) throw options.schemaFailure;
       const bytes = await readFile(join(root, 'owner.xml'));
-      if (options.registerSchema) return { ...options.registerSchema, snapshot: hash(bytes) };
+      if (options.registerSchema) {
+        const value = { ...options.registerSchema, snapshot: hash(bytes) };
+        if (requests.length) await options.refresh?.(value, signal);
+        return value;
+      }
       const value = schema(bytes);
       if (options.dateFractions) value.capabilities.dateFractions = options.dateFractions.map(datePart);
       if (options.allowedLength) value.capabilities.allowedLength = options.allowedLength.map(lengthMode);
@@ -334,11 +338,12 @@ test('accumulation resource discovery is owner-specific and never offers regular
   assert.equal(typedCreationKind({ ...state, metadataCreation: false }, location), undefined);
   for (const other of ['accumulation-register:', owner + '/resource:Other', 'document:Other', 'accounting-register:Other'])
     assert.equal(typedCreationKind(state, { ...location, owner: other }), undefined);
-  assert.equal(typedCreationKind(state, { ...location, metadataKind: 'attribute' }), undefined);
+  assert.equal(typedCreationKind(state, { ...location, metadataKind: 'table-part' }), undefined);
   assert.equal(typedCreationKind(state, { kind: 'direct', owner }), undefined);
   assert.deepEqual(creationSchemaParams(owner, 'resource'), { owner, kind: 'resource' });
   assert.deepEqual(creationSchemaParams('information-register:Prices', 'resource'), { owner: 'information-register:Prices' });
   assert.equal(creationRoute(wire, 'resource'), 'typed');
+  assert.equal(creationRoute(wire, 'attribute'), 'unsupported');
   for (const refusal of [accumulationResourceSchema(false), { ...wire, kinds: ['dimension'] },
     { ...wire, kindOptions: [] }, { ...accumulationResourceSchema(false), writable: true }])
     assert.equal(creationRoute(refusal, 'resource'), 'unsupported');
@@ -415,6 +420,7 @@ test('accumulation dimension requires discovery and rejects a different or empty
   assert.deepEqual(creationSchemaParams(owner, kind), { owner, kind });
   const offer = { ...schema(), owner, kinds: [kind], kindOptions: [option(kind)] };
   assert.equal(creationRoute(offer, kind), 'typed');
+  assert.equal(creationRoute(offer, 'attribute'), 'unsupported');
   for (const change of [{ writable: false }, { kinds: ['resource'] }, { kindOptions: [option('resource')] },
     { capabilities: { primitiveTypes: [] }, references: [] }])
     assert.equal(creationRoute({ ...offer, ...change }, kind), 'unsupported');
@@ -427,7 +433,6 @@ for (const locale of ['ru-RU', 'en-US']) test(`accumulation dimension: grouped r
   Object.assign(wire, { writable: true, kinds: ['dimension'], kindOptions: [option('dimension')],
     references: [reference, { ...reference, object: 'other-ref' }] });
   const value = harness(root, { registerSchema: wire, initialKind: 'dimension', locale, referenceObject: 'other-ref', cancel: 'review' });
-  value.api.QuickPickItemKind = { Separator: -1 };
   deferCleanup(t, () => value.creation.dispose());
   assert.equal(await value.run(), undefined);
   assert.deepEqual(value.schemas, [{ owner: wire.owner, kind: 'dimension' }]);
@@ -437,6 +442,131 @@ for (const locale of ['ru-RU', 'en-US']) test(`accumulation dimension: grouped r
   assert.deepEqual(value.requests[0].types, [{ kind: 'reference', object: 'other-ref' }]);
   assert.equal(value.writes.length, 0);
   assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
+});
+
+function accumulationAttributeSchema(...names) {
+  const owner = 'accumulation-register:Movements', snapshot = hash(original), kind = 'attribute';
+  const references = names.map(name => ({ object: 'enum:' + name, name, kind: 'Enum', caption: caption('Статус ' + name, 'Status ' + name),
+    key: { name: 'EnumRef.' + name, namespace: 'http://v8.1c.ru/8.1/data/enterprise/current-config' } }));
+  const record = properties => ({ type: 'object', required: Object.keys(properties), properties });
+  const items = record({ kind: { const: 'reference' }, object: { enum: references.map(ref => ref.object) } });
+  const request = record({ owner: { const: owner }, snapshot: { const: snapshot }, kind: { const: kind }, name: { type: 'string' },
+    types: { type: 'array', minItems: 1, maxItems: 1, items } });
+  return { schemaVersion: 1, owner, snapshot, writable: true, kinds: [kind],
+    kindOptions: [{ value: kind, caption: caption('Реквизит', 'Attribute') }], languages: schema().languages, references,
+    capabilities: { primitiveTypes: [], dateFractions: [], allowedLength: [], allowedSign: [], limits: { nameUtf16Max: 80 },
+      fieldCaptions: { name: caption('Имя', 'Name'), type: caption('Тип', 'Type'),
+        synonym: caption('Синоним', 'Synonym'), comment: caption('Комментарий', 'Comment') } },
+    requestSchemas: { add: record({ schemaVersion: { const: 1 }, request }) } };
+}
+
+test('the attribute picker requires an unambiguous single-reference add contract bound to this offer', () => {
+  const route = wire => creationRoute(creationSchema(wire, wire.owner), 'attribute');
+  const wire = accumulationAttributeSchema('Status', 'Phase');
+  wire.references.reverse();
+  assert.equal(route(wire), 'typed');
+  for (const [name, change] of Object.entries({
+    'wrong envelope': s => { s.requestSchemas.add.properties.schemaVersion.const = 2; },
+    'read only': s => { s.writable = false; },
+    'mixed kinds': s => s.kinds.push('dimension'),
+    'wrong option': s => { s.kindOptions = [option('resource')]; },
+    'stale snapshot': s => { s.snapshot = hash('stale'); },
+    'other owner': (s, r) => { r.properties.owner.const = 'accumulation-register:Other'; },
+    'wrong selector': (s, r) => { r.properties.kind.const = 'dimension'; },
+    'optional types': (s, r) => { r.required = r.required.filter(key => key !== 'types'); },
+    'empty selection': (s, r, types) => { types.minItems = 0; },
+    'multiple types': (s, r, types) => { types.maxItems = 2; },
+    'primitive request': (s, r, types) => { types.items.properties.kind.const = 'boolean'; },
+    'optional object': (s, r, types) => { types.items.required = ['kind']; },
+    'foreign reference': (s, r, types) => { types.items.properties.object.enum[0] = 'enum:Other'; },
+    'duplicate IDs': (s, r, types) => { s.references[1] = s.references[0]; types.items.properties.object.enum.fill(s.references[0].object); },
+    'wrong family': s => { s.references[0].kind = 'Catalog'; },
+    'wrong object': (s, r, types) => { s.references[0].object = types.items.properties.object.enum[1] = 'enum:Other'; },
+    'missing key': s => { delete s.references[0].key; },
+    'wrong key': s => { s.references[0].key.name = 'EnumRef.Other'; },
+    'wrong namespace': s => { s.references[0].key.namespace = 'other'; },
+    'primitive choice': s => { s.capabilities.primitiveTypes = schema().capabilities.primitiveTypes; },
+    'composite choice': s => { s.capabilities.sameFamilyReferenceCombinations = [{ kind: 'Enum', minMembers: 2, maxMembers: 2, caption: caption('Group') }]; },
+  })) {
+    const sample = structuredClone(wire), request = sample.requestSchemas.add.properties.request;
+    change(sample, request, request.properties.types);
+    assert.equal(route(sample), 'unsupported', name);
+  }
+  assert.equal(route(accumulationAttributeSchema()), 'unsupported');
+});
+
+for (const locale of ['ru-RU', 'en-US']) test(`explicit accumulation attribute Add selects one offered reference: ${locale}`, async t => {
+  const wire = accumulationAttributeSchema('Phase'), ref = wire.references[0], ru = locale === 'ru-RU';
+  const snapshots = { projectSnapshot: hash('project'), referenceSnapshots: { [ref.object]: hash('dependency') } };
+  const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale, referenceObject: ref.object,
+    preview(plan) { Object.assign(plan.prepared, snapshots); } });
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.schemas, [{ owner: wire.owner, kind: 'attribute' }]);
+  assert.deepEqual(value.calls, ['metadata/creationSchema', 'input', 'pick', 'input', 'input', 'metadata/previewCreate', 'metadata/create']);
+  assert.deepEqual(value.inputPrompts.map(p => p.title), ru ? ['Имя', 'Синоним', 'Комментарий'] : ['Name', 'Synonym', 'Comment']);
+  assert.equal(value.pickPrompts[0].canPickMany, false);
+  assert.equal(value.pickPrompts[0].title, ru ? 'Тип' : 'Type');
+  assert.deepEqual(value.picks[0][0], { kind: -1, label: ru ? 'ПеречислениеСсылка' : 'Enum reference' });
+  assert.deepEqual(value.picks[0].slice(1).map(item => item.label), [ref.caption[locale]]);
+  assert.deepEqual(value.requests, [{ ...request, owner: wire.owner, types: [{ kind: 'reference', object: ref.object }] }]);
+  assert.equal(reviewType(value), (ru ? 'Тип: ' : 'Type: ') + ref.caption[locale]);
+  assert.equal(value.panels[0].title, (ru ? 'Реквизит: ' : 'Attribute: ') + request.name);
+  assert.deepEqual(value.writes, [{ prepared: { ...value.plans[0].prepared, ...snapshots } }]);
+});
+
+test('refused, locked, legacy and implicit attribute offers stop before any prompt or fallback', async t => {
+  const wire = accumulationAttributeSchema('Phase');
+  for (const options of [
+    { schemaFailure: new ExplorerError('requestFailed', 'creation_unsupported_owner') },
+    { registerSchema: { ...wire, writable: false, references: [], requestSchemas: undefined } },
+    { registerSchema: accumulationResourceSchema() },
+    { registerSchema: { ...wire, requestSchemas: undefined } },
+    { initialKind: undefined },
+  ]) {
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', ...options });
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.calls, ['metadata/creationSchema', 'error']);
+    assert.deepEqual(value.messages, ['В этот регистр нельзя добавить реквизит.']);
+  }
+});
+
+test('a stale accumulation draft cannot reuse a withdrawn contract or substitute a new reference', async t => {
+  for (const next of [accumulationAttributeSchema('Other'), { requestSchemas: undefined }]) {
+    const wire = accumulationAttributeSchema('Phase');
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', referenceObject: wire.references[0].object, locale: 'en-US',
+      preview() { throw new ExplorerError('requestFailed', 'stale_generation'); },
+      refresh(schema) { Object.assign(schema, next); },
+      panel(_panel, n) { return n === 1 ? 'accept' : 'cancel'; },
+    });
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.schemas, Array(2).fill({ owner: wire.owner, kind: 'attribute' }));
+    assert.deepEqual(value.panels.map(panel => panel.accept), ['Recheck draft', null]);
+    assert.match(value.reviews[1], next.references ? /selected reference is no longer available/ : /Cannot add an attribute/);
+    assert.equal(value.requests.length, 1);
+    assert.equal(value.writes.length, 0);
+  }
+});
+
+test('core rejection of an offered attribute type leaves only cancellation', async t => {
+  const wire = accumulationAttributeSchema('Phase');
+  const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', referenceObject: wire.references[0].object,
+    preview() { throw new ExplorerError('requestFailed', 'creation_invalid', { field: 'types', reason: 'accumulation_attribute_reference' }); } });
+  assert.equal(await value.run(), undefined);
+  assert.deepEqual(value.panels.map(panel => panel.accept), [null]);
+  assert.match(value.reviews[0], /не поддерживает/);
+  assert.equal(value.requests.length, 1);
+  assert.equal(value.writes.length, 0);
+});
+
+test('invalid accumulation attribute picks cannot reach preview', async t => {
+  const wire = accumulationAttributeSchema('Phase'), ref = { kind: 'reference', object: wire.references[0].object };
+  for (const types of [[], [ref, ref], [{ kind: 'boolean' }], [{ ...ref, object: 'enum:Other' }]]) {
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute' });
+    value.api.window.showQuickPick = async () => types.map(value => ({ value }));
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.requests, []);
+    assert.deepEqual(value.writes, []);
+  }
 });
 
 test('exact number profiles are optional and preserve backend order and additional wire fields', () => {

@@ -505,6 +505,22 @@ for (const operation of ["create", "copy", "delete"]) test(`standard attributes 
   }
 });
 
+test('structural creation and copy cannot bypass typed accumulation attribute discovery', async t => {
+  const root = await fixture(t), owner = 'accumulation-register:Movements';
+  const project = { info: { type: 'configuration', root: { objectId: 'root' }, sourcePath: wire(root) } };
+  const group = { kind: 'collection', owner, collection: { kind: 'metadata', metadataKind: 'attribute' } };
+  const child = { id: { kind: 'object', objectId: owner + '/attribute:Old' }, metadataKind: 'attribute', parent: group,
+    label: { kind: 'name', text: 'Old' } };
+  for (const [operation, node] of [['create', { id: group }], ['create', child], ['copy', child]]) {
+    const value = harness(root, { operation, entry: { project, node } });
+    deferCleanup(t, () => value.ui.dispose());
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.calls, []);
+    assert.deepEqual(value.inputTitles, []);
+    assert.deepEqual(value.picks, []);
+  }
+});
+
 test('committed navigation refuses a different ID or changed bytes at the same logical ID',async t=>{
   const root=await fixture(t), path=wire('owner.xml'), id={kind:'object',objectId:'created'};
   const node={node:{id},project:{info:{sourcePath:wire(root)}}};

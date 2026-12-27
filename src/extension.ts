@@ -1536,7 +1536,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     const requestedKind = typedCreationKind(state, location);
     // Let the wizard own discovery and any refusal. This route has no generic writer.
     const field = accumulationField(location);
-    if (location && field && (field === "dimension" || state.registerFieldDiscovery)) {
+    if (location && field && (field !== "resource" || state.registerFieldDiscovery)) {
       if (!requestedKind) { void vscode.window.showErrorMessage(this.text(unsupportedCreation(location.owner, field))); return; }
       const owner = await revealNode(tree, project, { kind: "object", objectId: location.owner });
       if (this.tree === tree && !this.disposed) await this.createMetadata(owner, { kind: requestedKind });

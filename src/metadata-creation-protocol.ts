@@ -22,6 +22,9 @@ export interface PreparedCreate {
 export interface SameFamilyReferenceCombination {
   kind: string; minMembers: number; maxMembers: number; caption: Caption;
 }
+interface CreationReference {
+  object: string; kind: string; name: string; caption: Caption; key?: { name?: string; namespace?: string };
+}
 export interface CreationSchema {
   owner: string; snapshot: string; writable: boolean; kinds: CreationKind[];
   kindOptions: CreationOption<CreationKind>[];
@@ -34,7 +37,8 @@ export interface CreationSchema {
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
     numberQualifiers?: NumberQualifiers[];
   };
-  references: { object: string; kind: string; name: string; caption: Caption; key?: { name?: string } }[];
+  references: CreationReference[];
+  requestSchemas?: { add?: unknown };
   languages: { object: string; code: string; name: string }[];
 }
 export interface CreationPlan {
@@ -84,6 +88,42 @@ function options(value: unknown, valid: (input: unknown) => boolean, required = 
 
 export function accumulationRegister(owner: string): boolean {
   return /^accumulation-register:[^/]+$/.test(owner);
+}
+
+function requiredProperties(schema: unknown, ...keys: string[]) {
+  if (!isRecord(schema) || schema.type !== "object" || !isRecord(schema.properties)) return;
+  const required = schema.required;
+  if (Array.isArray(required) && keys.every(key => required.includes(key))) return schema.properties;
+}
+
+/** Only the EnumRef wire representation is supported here. The picker sends the original ID. */
+export function enumReference(ref: CreationReference): boolean {
+  return ref.kind === "Enum" && ref.object === `enum:${ref.name}`
+    && ref.key?.name === `EnumRef.${ref.name}` && ref.key.namespace === "http://v8.1c.ru/8.1/data/enterprise/current-config";
+}
+
+/** Match the explicit add contract to the choices a single-reference picker can submit. */
+export function singleReferenceOffer(schema: CreationSchema, kind: CreationKind, supported: (ref: CreationReference) => boolean): boolean {
+  const { capabilities, references } = schema;
+  if (!schema.writable || schema.kinds.length !== 1 || schema.kinds[0] !== kind
+    || schema.kindOptions.length !== 1 || schema.kindOptions[0]?.value !== kind
+    || capabilities.primitiveTypes.length || capabilities.sameFamilyReferenceCombinations?.length || !references.length) return false;
+
+  const add = requiredProperties(schema.requestSchemas?.add, "schemaVersion", "request");
+  if (!add || !isRecord(add.schemaVersion) || add.schemaVersion.const !== 1) return false;
+  const request = requiredProperties(add.request, "owner", "snapshot", "kind", "types");
+  if (!request || !isRecord(request.owner) || request.owner.const !== schema.owner
+    || !isRecord(request.snapshot) || request.snapshot.const !== schema.snapshot
+    || !isRecord(request.kind) || request.kind.const !== kind) return false;
+  const types = request.types;
+  if (!isRecord(types) || types.type !== "array" || types.minItems !== 1 || types.maxItems !== 1) return false;
+  const item = requiredProperties(types.items, "kind", "object");
+  if (!item || !isRecord(item.kind) || item.kind.const !== "reference" || !isRecord(item.object)
+    || !Array.isArray(item.object.enum) || item.object.enum.length !== references.length) return false;
+
+  // The enum constrains IDs, while the picker follows the display order of references.
+  const ids = new Set<unknown>(item.object.enum);
+  return references.every(ref => supported(ref) && ids.delete(ref.object));
 }
 
 /** Only offered primitives have ranges in a compact schema. Never invent missing limits. */

@@ -9,14 +9,15 @@ import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
-import { accumulationRegister, creationRange, creationSchema, creationPlan, creationPreview, type Caption, type CreateRequest, type CreateType,
-  type CreationSchema, type CreationPlan, type CreationOption, type CreationKind, type NumberQualifiers, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
+import { accumulationRegister, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleReferenceOffer,
+  type Caption, type CreateRequest, type CreateType, type CreationSchema, type CreationPlan, type CreationOption, type CreationKind,
+  type NumberQualifiers, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
 
 type CreationLocation = ReturnType<typeof objectCreationLocation>;
 
-export function accumulationField(location: CreationLocation): "resource" | "dimension" | undefined {
+export function accumulationField(location: CreationLocation): "resource" | "dimension" | "attribute" | undefined {
   if (location?.kind === "collection" && accumulationRegister(location.owner)
-    && (location.metadataKind === "resource" || location.metadataKind === "dimension")) return location.metadataKind;
+    && (location.metadataKind === "resource" || location.metadataKind === "dimension" || location.metadataKind === "attribute")) return location.metadataKind;
 }
 
 /** Capability-based routing also supports servers predating defined-type flags. */
@@ -38,6 +39,8 @@ export function typedCreationKind(capabilities: { metadataCreation?: boolean; re
 
 /** Trust the offered schema: direct types use the same wizard; legacy named-only profiles retain the fallback. */
 export function creationRoute(schema: CreationSchema, kind: CreationKind): "typed" | "choose" | "regular" | "unsupported" {
+  if (kind === "attribute" && accumulationRegister(schema.owner))
+    return singleReferenceOffer(schema, kind, enumReference) ? "typed" : "unsupported";
   if ((kind === "resource" || kind === "dimension") && accumulationRegister(schema.owner)) {
     return schema.writable && schema.kinds.includes(kind) && schema.kindOptions.some(option => option.value === kind)
       && (schema.capabilities.primitiveTypes.length || schema.references.length) ? "typed" : "unsupported";
@@ -50,22 +53,27 @@ export function creationRoute(schema: CreationSchema, kind: CreationKind): "type
 
 /** Keep the default resource request for older information register servers. */
 export function creationSchemaParams(owner: string, kind?: CreationKind) {
-  if ((kind === "resource" || kind === "dimension") && accumulationRegister(owner)) return { owner, kind };
+  if ((kind === "resource" || kind === "dimension" || kind === "attribute") && accumulationRegister(owner)) return { owner, kind };
   return /^information-register:[^/]+$/.test(owner) && (kind === "attribute" || kind === "dimension") ? { owner, kind } : { owner };
 }
 
 export function unsupportedCreation(owner: string, kind?: CreationKind): MessageKey {
   if (!accumulationRegister(owner)) return "creationUnsupported";
+  if (kind === "attribute") return "creationAttributeUnavailable";
   return kind === "dimension" ? "creationDimensionUnavailable" : "creationResourceUnavailable";
 }
 
 function singleType(owner: string, kind: CreationKind | undefined): boolean {
-  return /^information-register:[^/]+$/.test(owner) || kind === "resource" || kind === "dimension";
+  return /^information-register:[^/]+$/.test(owner) || kind === "resource" || kind === "dimension"
+    || kind === "attribute" && accumulationRegister(owner);
 }
 
 /** Match the wizard's offered choices without substituting new defaults for the draft. */
 function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey | undefined {
   const { capabilities: caps, references } = schema, { limits } = caps, { kind, types } = request;
+  if (kind === "attribute" && accumulationRegister(schema.owner)
+    && (types.length !== 1 || types[0]?.kind !== "reference" || creationRoute(schema, kind) !== "typed"))
+    return "creationAttributeUnavailable";
   if (!schema.kinds.includes(kind) || !schema.kindOptions.some(option => option.value === kind)) return unsupportedCreation(schema.owner, kind);
   if (!schema.writable) return "propertyLocked";
   if (request.name.length > limits.nameUtf16Max) return "creationNameLength";
@@ -172,6 +180,11 @@ export class MetadataCreation implements vscode.Disposable {
       let schema = offered ?? await load(initialKind);
       prompt.check();
       if (schema.owner !== owner) throw new ExplorerError("protocolInvalid");
+      // Only explicit discovery from the field collection can open an accumulation attribute.
+      if (!initialKind && accumulationRegister(owner) && schema.kinds.includes("attribute")) {
+        void this.api.window.showErrorMessage(message(language, "creationAttributeUnavailable"));
+        return;
+      }
       if (initialKind && creationRoute(schema, initialKind) === "unsupported") {
         void this.api.window.showErrorMessage(message(language, unsupportedCreation(owner, initialKind)));
         return;
@@ -179,6 +192,8 @@ export class MetadataCreation implements vscode.Disposable {
       if (initialKind && !schema.kinds.includes(initialKind)) throw new ExplorerError("protocolInvalid");
       if (!schema.writable) throw new ExplorerError("requestFailed", "property_read_only");
       const draft = await this.gather(initialKind ? { ...schema, kinds: [initialKind] } : schema, prompt);
+      if (draft.kind === "attribute" && accumulationRegister(owner) && draftIssue(schema, draft))
+        throw new ExplorerError("protocolInvalid");
       let review = this.describe(entry, schema, draft, language);
       const showDraft = (issue: MessageKey) => {
         const notice = message(language, issue, String(schema.capabilities.limits.nameUtf16Max));
@@ -310,7 +325,7 @@ export class MetadataCreation implements vscode.Disposable {
         description: `(${count})`, group,
       });
     }
-    const grouped = accumulationRegister(schema.owner) && schema.kinds[0] === "dimension";
+    const grouped = accumulationRegister(schema.owner) && (schema.kinds[0] === "dimension" || schema.kinds[0] === "attribute");
     let previous: string | undefined;
     for (const ref of schema.references) {
       const family = grouped && typeof ref.key?.name === "string"
