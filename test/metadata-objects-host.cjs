@@ -74,6 +74,37 @@ exports.run = async function () {
     return transport.call(this, method, params, ...rest);
   };
   const client = await connectWorkbench(until);
+  // A direct command invocation bypasses the row's view/item/context condition.
+  const refreshButtons = async entry => {
+    await vscode.commands.executeCommand('eska.explorer.projects.focus');
+    const label = explorer.getTreeItem(entry).label;
+    const row = `[...document.querySelectorAll('.customview-tree .monaco-list-row.selected')]
+      .find(el => el.querySelector('.label-name')?.textContent.trim() === ${JSON.stringify(label)})`;
+    let buttons;
+    // The refresh may finish restoring its selection while we reveal a source row.
+    await until(async () => {
+      await explorer.revealInView(explorer.tree, entry, { select: true, focus: true });
+      const point = await client.evaluate(`(() => {
+        const el = ${row};
+        if (!el?.getClientRects().length) return;
+        const r = el.getBoundingClientRect(), x = r.left + 8, y = r.top + r.height / 2;
+        if (el.contains(document.elementFromPoint(x, y))) return [x, y];
+        el.scrollIntoView({ block: 'nearest' });
+      })()`);
+      if (!point) return false;
+      await client.movePointer(...point);
+      buttons = await client.evaluate(`(() => {
+        const el = ${row};
+        if (!el?.matches(':hover')) return;
+        return [...el.querySelectorAll('.action-label.codicon-refresh')].map(button => {
+          const r = button.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+          return button.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
+        });
+      })()`);
+      return buttons !== undefined;
+    }, 'selected and hovered row: ' + label);
+    return buttons;
+  };
   const menu = async (entry, operation, shot) => {
     const context = explorer.getTreeItem(entry).contextValue;
     const { pending, labels } = await treeAction(explorer, client, entry, operation, shot);
@@ -135,6 +166,13 @@ exports.run = async function () {
     const originalXml = await fs.readFile(descriptor('РусскаяФорма'), 'utf8');
     inputs.push('ФормаДвойник');
     await menu(original, 'copy', 'form-menu');
+    const captions = language === 'ru-RU' ? require('../package.nls.ru.json') : require('../package.nls.json');
+    const labels = menus.at(-1).labels;
+    for (const action of ['properties', 'openXml', 'openFormXml', 'copyObject', 'deleteObject']) {
+      assert.ok(labels.includes(captions[action]), `${action} missing from common form menu: ${labels}`);
+    }
+    assert.equal(labels.includes(captions.roleRights), Boolean(explorer.connection.state.roleRightsEditor));
+    assert.ok(!labels.includes(captions.previewForm), 'preview belongs to the form source row');
     assert.deepEqual(errors, []);
     await until(() => explorer.view.selection[0]?.node?.label?.text === 'ФормаДвойник', 'copy selected');
     const twin = explorer.view.selection[0];
@@ -206,13 +244,24 @@ exports.run = async function () {
     if (dest) await client.screenshot(path.join(dest, 'module-open.png'));
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     assert.notEqual(vscode.window.activeTextEditor?.document.uri.fsPath, modulePath);
-    await vscode.commands.executeCommand('eska.explorer.refreshNode', original);
+    const buttons = await refreshButtons(original);
+    assert.equal(buttons.length, 1, 'one inline refresh action on the common form');
+    assert.ok(buttons[0], 'refresh action is clickable');
+    let refreshed = false;
+    const listener = explorer.connection.onNotification((method, params) => {
+      if (method === 'metadata/changed' && params.affected?.includes(original.node.id.objectId)) refreshed = true;
+    });
+    try {
+      await client.click(...buttons[0]);
+      await until(() => refreshed, 'clicked refresh invalidates the selected form');
+    } finally { listener.dispose(); }
     const rows = await explorer.getChildren(original);
     const source = rows.find(row => row.target === 'form-module');
     assert.ok(source);
     assert.ok(!rows.some(row => row.node?.id.collection?.kind === 'modules'));
     const item = explorer.getTreeItem(source);
     assert.equal(item.contextValue, 'eskaFormModuleFile');
+    assert.deepEqual(await refreshButtons(source), [], 'no inline refresh on the form module');
     assert.equal(item.command.command, 'eska.explorer.openFormSource');
     await vscode.commands.executeCommand(item.command.command, ...item.command.arguments);
     await until(() => vscode.window.activeTextEditor?.document.uri.fsPath === modulePath, 'module reopens after refresh');
@@ -241,5 +290,5 @@ exports.run = async function () {
   await fs.writeFile(path.join(fixture.root, 'host-result.json'), JSON.stringify({ passed: true, suite: 'metadata-objects',
     locale, vscode: vscode.version, executable, backendPid: child.pid, binarySha256, menus, applies,
     treeLanguages: ['en-US', 'ru-RU'], nativeReviews: reviews.length,
-    checked: ['no runtime branch in Explorer', 'six actions in Run and Debug', 'collection-scoped Add', 'public create/copy/delete commands', 'real review DOM', 'form reveal', 'fresh UUID', 'payload bytes', 'cancel delete', 'dirty copy source', 'form module opens and reopens after refresh', 'duplicate module cannot be created'] }));
+    checked: ['no runtime branch in Explorer', 'six actions in Run and Debug', 'collection-scoped Add', 'public create/copy/delete commands', 'real review DOM', 'form reveal', 'fresh UUID', 'payload bytes', 'cancel delete', 'dirty copy source', 'inline form refresh', 'no refresh on module', 'form module opens and reopens after refresh', 'duplicate module cannot be created'] }));
 };
