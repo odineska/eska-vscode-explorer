@@ -9,7 +9,7 @@ import { verifyCommittedSource } from "./metadata-object-review.js";
 import { MetadataObjects, objectCreationLocation, type CommittedObject } from "./metadata-objects.js";
 import { LegacyModuleCollections, isModuleCollection } from "./metadata-module-collections.js";
 import type { ObjectOperation } from "./metadata-object-protocol.js";
-import { MetadataCreation, typedCreationKind, creationRoute } from "./metadata-creation.js";
+import { MetadataCreation, accumulationField, unsupportedCreation, typedCreationKind, creationRoute, creationSchemaParams } from "./metadata-creation.js";
 import { creationSchema, type CreationSchema } from "./metadata-creation-protocol.js";
 import { configuredReadOnly, configuredReadOnlyResource } from "./editor-policy.js";
 import { revealHit, revealNode } from "./search.js";
@@ -1494,7 +1494,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   }
 
   /** Creation shares the live metadata process and backend-defined owner/type schema. */
-  private async createMetadata(selected?: Element, add?: { schema: CreationSchema; kind: "attribute" | "resource" | "dimension" }): Promise<void> {
+  private async createMetadata(selected?: Element, add?: { schema?: CreationSchema; kind: "attribute" | "resource" | "dimension" }): Promise<void> {
     const tree = this.tree, state = this.connection.state, entry = selected ?? this.view.selection[0];
     if (!tree || state.kind !== "ready" || !state.metadataCreation || !vscode.workspace.isTrusted) return;
     if (!entry || !("node" in entry) || (!add && !entry.node.creationKinds?.length) || !tree.projects.includes(entry.project)) {
@@ -1532,14 +1532,20 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     }
     if (!("node" in entry) || entry.node.id.kind === "module" || !tree.projects.includes(entry.project)) return;
     const project = entry.project;
-    const location = !regular && operation === "create" && project.info.type === "configuration"
-      ? objectCreationLocation(entry) : undefined;
+    const location = !regular && operation === "create" ? objectCreationLocation(entry) : undefined;
     const requestedKind = typedCreationKind(state, location);
-    if (requestedKind && location) {
+    // Let the wizard own discovery and any refusal. This route has no generic writer.
+    const field = accumulationField(location);
+    if (location && field && (field !== "resource" || state.registerFieldDiscovery)) {
+      if (!requestedKind) { void vscode.window.showErrorMessage(this.text(unsupportedCreation(location.owner, field))); return; }
+      const owner = await revealNode(tree, project, { kind: "object", objectId: location.owner });
+      if (this.tree === tree && !this.disposed) await this.createMetadata(owner, { kind: requestedKind });
+      return;
+    }
+    if (requestedKind && location && project.info.type === "configuration") {
       const typedOwner = location.owner;
-      const namedRegisterField = /^information-register:[^/]+$/.test(typedOwner);
       const offered = creationSchema(await withProjectTreeProgress(vscode.window, () =>
-        tree.request(project, "metadata/creationSchema", namedRegisterField && requestedKind !== "resource" ? { owner: typedOwner, kind: requestedKind } : { owner: typedOwner })), typedOwner);
+        tree.request(project, "metadata/creationSchema", creationSchemaParams(typedOwner, requestedKind))), typedOwner);
       if (this.tree !== tree || this.disposed) return;
       const route = creationRoute(offered, requestedKind);
       if (route !== "regular") {

@@ -35,6 +35,7 @@ export type ConnectionState =
       metadataCreation?: boolean;
       definedStringCreation?: boolean;
       definedResourceCreation?: boolean;
+      registerFieldDiscovery?: boolean;
       definedDimensionCreation?: boolean;
       definedRegisterAttributeCreation?: boolean;
       metadataObjects?: boolean;
@@ -386,6 +387,7 @@ export class Connection {
             metadataCreation: project && creationCapability(response),
             definedStringCreation: projectCapabilities?.definedStringCreation === true,
             definedResourceCreation: projectCapabilities?.definedResourceCreation === true,
+            registerFieldDiscovery: minor >= 135 && projectCapabilities?.registerFieldDiscovery === true,
             definedDimensionCreation: minor >= 131 && projectCapabilities?.definedDimensionCreation === true,
             definedRegisterAttributeCreation: minor >= 132 && projectCapabilities?.definedRegisterAttributeCreation === true,
             metadataObjects: project && objectCapability(response),

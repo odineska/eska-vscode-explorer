@@ -64,7 +64,13 @@ exports.run = async function () {
   /** Await native tab visibility as well as property loading when a previous editor is revealed. */
   async function openProperties(entry) {
     const item = explorer.getTreeItem(entry);
-    await vscode.commands.executeCommand(item.command.command, ...item.command.arguments);
+    if (["form", "common-form"].includes(entry.node.metadataKind)) {
+      assert.equal(item.command, undefined, "clicking a form branch expands its sources");
+      assert.notEqual(item.collapsibleState, vscode.TreeItemCollapsibleState.None);
+      await vscode.commands.executeCommand("eska.explorer.properties", entry);
+    } else {
+      await vscode.commands.executeCommand(item.command.command, ...item.command.arguments);
+    }
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
       if ([...explorer.propertiesTabs.tabs.values()].some(tab => tab.entry.node.id.objectId === entry.node.id.objectId
@@ -107,7 +113,14 @@ exports.run = async function () {
     for (let index = 0; index < rows.length; index++) {
       assert.equal(explorer.getParent(rows[index]), form);
       const action = explorer.getTreeItem(rows[index]);
-      await vscode.commands.executeCommand(action.command.command, ...action.command.arguments);
+      assert.equal(action.command.command, "eska.explorer.openFormSource");
+      if (index === 0) {
+        assert.equal(action.contextValue, "eskaFormSourceFile");
+        await vscode.commands.executeCommand("eska.explorer.openFormXml", rows[index]);
+      } else {
+        assert.equal(action.contextValue, "eskaFormModuleFile");
+        await vscode.commands.executeCommand(action.command.command, ...action.command.arguments);
+      }
       assert.equal(vscode.window.activeTextEditor.document.uri.fsPath, [xml, bsl][index]);
     }
   }

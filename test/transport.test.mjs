@@ -55,7 +55,7 @@ test("framing rejects duplicate lengths, overflow, invalid UTF-8, BOM and trunca
 test("handshake, Cyrillic paths and orderly shutdown use real process pipes", async (t) => {
   const peer = child(t);
   const result = await peer.request("initialize", hello);
-  assert.equal(result.apiVersion.major, 1);
+  assert.deepEqual(result.apiVersion, { major: 1, minor: 137 });
   const opened = parseWorkspace(await peer.request("workspace/open", { start: { value: "/проект", encoding: "utf-8" } }));
   assert.equal(opened.projects[0].generation, "9007199254740993");
   await peer.stop();
@@ -115,6 +115,7 @@ test("backend selection controls arguments, identity and API negotiation", async
   assert.equal(project.value.state.kind, "ready");
   assert.deepEqual(project.starts, [["serve", "--stdio"]]);
   assert.equal(project.value.state.analyzerConfiguration, true);
+  assert.equal(project.value.state.registerFieldDiscovery, false);
   const legacy = connection(t, "legacy");
   await legacy.value.connect({ ...target, backend: "legacy" });
   assert.equal(legacy.value.state.kind, "ready");
@@ -185,14 +186,27 @@ test("API 1.17 fallback stays on the same process", async t => {
   assert.equal(children.length, 1);
 });
 
+for (const minor of [137, 136, 135, 134]) {
+  test(`API 1.${minor} negotiates on the same project process`, async t => {
+    const { value, children, starts, versions } = connection(t, `api${minor}`);
+    await value.connect(target);
+    assert.equal(value.state.kind, "ready", JSON.stringify(value.state));
+    assert.deepEqual(versions, minor === 137 ? [137] : [137, minor]);
+    assert.equal(children.length, 1);
+    assert.deepEqual(starts, [["serve", "--stdio"]]);
+    assert.equal(value.state.registerFieldDiscovery, false, "version alone does not advertise discovery");
+  });
+}
+
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;
     assert.equal(state.kind, "ready", JSON.stringify(state));
     assert.deepEqual(versions, minor === API_VERSION.minor ? [minor] : [API_VERSION.minor, minor]);
     assert.equal(state.supportPolicy, true);
+    assert.equal(state.registerFieldDiscovery, minor >= 135);
     assert.equal(state.sourceLabels, true);
     assert.equal(state.standardAttributes, true);
     assert.equal(state.roleRightsEditor, true);
@@ -213,6 +227,7 @@ test("advertised capabilities respect their negotiated version and backend gates
   const state = value.state;
   assert.equal(state.kind, "ready", JSON.stringify(state));
   assert.equal(state.supportPolicy, true);
+  assert.equal(state.registerFieldDiscovery, false);
   assert.equal(state.sourceLabels, false);
   assert.equal(state.roleRightsEditor, false);
   assert.equal(state.extensionRoleRights, false);
@@ -235,8 +250,14 @@ test("handshake never coerces version, capability flags or import limits", async
   await value.connect(target);
   assert.equal(value.state.kind, "ready", JSON.stringify(value.state));
   assert.equal(value.state.styleColorOverrides, false);
+  assert.equal(value.state.registerFieldDiscovery, false);
   assert.equal(value.state.documentFormWizard, false);
   assert.equal(value.state.wsImport, undefined);
+
+  const disabled = connection(t, "capabilities-disabled-flags");
+  await disabled.value.connect(target);
+  assert.equal(disabled.value.state.kind, "ready", JSON.stringify(disabled.value.state));
+  assert.equal(disabled.value.state.registerFieldDiscovery, false);
 });
 
 test("structured manifest error reaches UI category without server text", async (t) => {

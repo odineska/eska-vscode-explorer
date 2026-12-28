@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ApplyReview } from "./apply-review.js";
 import { ExplorerError, isRecord } from "./protocol.js";
 import { message, type MessageKey } from "./messages.js";
+import { accumulationField } from "./metadata-creation.js";
 import type { MetadataTree, TreeEntry, NodeId } from "./tree.js";
 import { objectPlan, objectSchema, type ObjectOperation, type ObjectPlan, type ObjectFile, type ObjectRequest, type ObjectSchema, type InitialField } from "./metadata-object-protocol.js";
 import { objectReview, verifyObjectSources } from "./metadata-object-review.js";
@@ -19,12 +20,14 @@ const directChildOwners = new Set(["tabular-section", "subsystem", "http-service
   "web-service", "operation", "integration-service", "sequence", "recalculation", "predefined-item"]);
 const siblingFields = new Set(["attribute", "dimension", "resource", "external-data-field"]);
 
+function collectionLocation(id: Extract<NodeId, { kind: "collection" }>): CreationLocation | undefined {
+  if (id.collection.kind === "metadata") return { kind: "collection", owner: id.owner, metadataKind: id.collection.metadataKind };
+  if (id.collection.kind === "modules") return { kind: "module", owner: id.owner };
+}
+
 export function objectCreationLocation(entry: TreeEntry): CreationLocation | undefined {
   const { id, parent, metadataKind } = entry.node;
-  if (id.kind === "collection") {
-    if (id.collection.kind === "metadata") return { kind: "collection", owner: id.owner, metadataKind: id.collection.metadataKind };
-    if (id.collection.kind === "modules") return { kind: "module", owner: id.owner };
-  }
+  if (id.kind === "collection") return collectionLocation(id);
   if (id.kind !== "object") return;
   if (!parent) return { kind: ["configuration", "extension"].includes(entry.project.info.type) ? "root" : "module", owner: id.objectId };
   if (metadataKind && directChildOwners.has(metadataKind)) return { kind: "direct", owner: id.objectId };
@@ -60,6 +63,13 @@ export class MetadataObjects implements vscode.Disposable {
     if (this.active) { void this.api.window.showInformationMessage(message(language, "creationBusy")); return; }
     if (!this.api.workspace.isTrusted || entry.node.id.kind === "module" || entry.node.id.kind === "standardAttribute"
       || entry.node.id.kind === "collection" && entry.node.id.collection.kind === "standardAttributes") return;
+    // Copy keeps the source collection, even if an older node omits its own metadataKind.
+    const location = operation === "copy" && entry.node.parent?.kind === "collection"
+      ? collectionLocation(entry.node.parent) : objectCreationLocation(entry);
+    if (operation !== "delete" && accumulationField(location) === "attribute") {
+      void this.api.window.showErrorMessage(message(language, "objectUnsupported"));
+      return;
+    }
     const scope = new this.api.CancellationTokenSource(); this.active = scope;
     const prompt: Prompt = { language, token: scope.token, check: () => {
       if (this.disposed || scope.token.isCancellationRequested || current() !== tree) throw new ExplorerError("cancelled");

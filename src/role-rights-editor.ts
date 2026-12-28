@@ -1,6 +1,7 @@
 import type * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
-import { ExplorerError, isRecord, isWirePath, type WirePath } from "./protocol.js";
+import { lstat } from "node:fs/promises";
+import { ExplorerError, isRecord, isWirePath, projectEnabled, type WirePath } from "./protocol.js";
 import { hasDirtySource, nativePath, resolveSourcePath } from "./source.js";
 import { readRestrictions, type RestrictionsState } from "./role-restrictions-read.js";
 import { MIN_ROLE_PAGE, limitRolePage } from "./role-table-page.js";
@@ -56,7 +57,7 @@ function sourcePaths(value: unknown): WirePath[] {
 type Target = NonNullable<ReturnType<typeof roleRightsTarget>>;
 type Mode = "object" | "role";
 type Pair = { roleId: string; objectId: string };
-type Row = Identity & { pair: Pair; snapshot: string; paths: WirePath[]; writable: boolean; rights: Right[] };
+type Row = Identity & { pair: Pair; snapshot: string; paths: WirePath[]; stamp: string | undefined; writable: boolean; rights: Right[] };
 type Change = { name: string; enabled: boolean };
 type Plan = { row: Row; changes: Change[]; outputSnapshot: string; paths: WirePath[] };
 type Relation = { revision: string; ids: Set<string>; complete: boolean };
@@ -75,6 +76,16 @@ const numberOf = (value: unknown) => typeof value === "number" && Number.isSafeI
 const modeOf = (target: Target): Mode => "roleId" in target ? "role" : "object";
 const idOf = (target: Target) => "roleId" in target ? target.roleId : target.objectId;
 function expected(mode: Mode, id: string): Target { return mode === "role" ? { roleId: id } : { objectId: id }; }
+
+// Native file notifications can arrive after a search. Never reuse an uncertain
+// read, including a file touched while the backend was producing its snapshot.
+async function inputStamp(root: WirePath, paths: WirePath[], started = Infinity): Promise<string | undefined> {
+  try {
+    const files = await Promise.all(paths.map(path => lstat(resolveSourcePath(root, path), { bigint: true })));
+    if (files.some(file => !file.isFile() || file.ctimeMs >= started || file.mtimeMs >= started)) return;
+    return files.map(file => [file.dev, file.ino, file.size, file.mode, file.mtimeNs, file.ctimeNs].join(":")).join("/");
+  } catch { return; }
+}
 
 /** One editor tab per project. Only the extension host can authorize XML writes. */
 export class RoleRightsEditor {
@@ -203,16 +214,17 @@ export class RoleRightsEditor {
     }
   }
 
-  private async load(v: View, keepFocus = false, reusePage = keepFocus): Promise<void> {
+  private async load(v: View, { keepFocus = false, reusePage = false, retry = true } = {}): Promise<void> {
     delete v.restrictions;
-    // Only a viewport change can reuse the preceding page. Drain queued file events
-    // even when the narrower viewport would otherwise need no RPC at all.
+    // Viewport and search changes may reuse current rows. Drain queued file events
+    // even when the new page would otherwise need no RPC at all.
     if (reusePage) {
       await v.tree.synchronizeInputs();
       this.check(v);
     }
     const revision = this.relationRevision(v);
-    const previous = reusePage && !v.configurationMode && !v.draft.size && !v.plan && !v.needsRefresh
+    const active = () => projectEnabled(v.project.info) && !v.project.info.requiresRefresh && !v.project.info.requiresReopen;
+    const previous = reusePage && active() && !v.configurationMode && !v.draft.size && !v.plan && !v.needsRefresh
       && v.rowsRevision === revision ? new Map(v.rows.map(row => [row.id, row])) : undefined;
     delete v.rowsRevision;
     const query = v.search.toLocaleLowerCase(v.language);
@@ -236,19 +248,31 @@ export class RoleRightsEditor {
       const slice = await Promise.all(page.slice(offset, offset + 2).map(async item => {
         const pair = mode === "object" ? { objectId: fixed, roleId: item.id } : { roleId: fixed, objectId: item.id };
         const row = previous?.get(item.id);
-        if (row && row.pair.objectId === pair.objectId && row.pair.roleId === pair.roleId) return row;
+        if (row?.stamp && row.pair.objectId === pair.objectId && row.pair.roleId === pair.roleId) return row;
         try {
+          const started = Date.now();
           const info = await this.request(v, "metadata/roleRights", pair);
           if (!hash(info.snapshot) || typeof info.writable !== "boolean" || configuration && info.scope !== "configuration") throw new ExplorerError("protocolInvalid");
-          return { ...item, pair, snapshot: info.snapshot, paths: sourcePaths(info.paths),
+          const paths = sourcePaths(info.paths);
+          const stamp = await inputStamp(v.project.info.sourcePath, paths, started);
+          return { ...item, pair, snapshot: info.snapshot, paths, stamp,
             writable: info.writable, rights: readRights(info.rights, pair.objectId, pair.roleId, !!configuration) };
         } catch { return item.id; }
       }));
       this.check(v);
       for (const row of slice) if (typeof row === "string") unavailable.push(row); else rows.push(row);
     }
-    if (revision === this.relationRevision(v)) v.rowsRevision = revision;
-    else if (previous) return this.load(v, keepFocus, false);
+    // Check reused inputs last, after any slow reads needed to fill the page.
+    const reused = rows.filter(row => previous?.get(row.id) === row);
+    const changed = await Promise.all(reused.map(async row => row.stamp !== await inputStamp(v.project.info.sourcePath, row.paths)));
+    this.check(v);
+    if (page.length && (!active() || revision !== this.relationRevision(v) || changed.some(Boolean))) {
+      if (retry && active()) return this.load(v, { keepFocus, retry: false });
+      unavailable.push(...rows.map(row => row.id));
+      rows.length = 0;
+      v.needsRefresh = true;
+      if (v.related && !configuration) v.relationStatus = "stale";
+    } else if (revision === this.relationRevision(v)) v.rowsRevision = revision;
     // Commit one complete page. Publishing each batch makes the matrix redraw while scrolling or selecting.
     v.rows = rows; v.unavailable = unavailable; v.revision++;
     if (relation && v.related && !configuration && relation.revision !== this.relationRevision(v)) v.relationStatus = "stale";
@@ -399,7 +423,7 @@ export class RoleRightsEditor {
         const size = numberOf(value.size);
         if (size > 0 && !v.configurationMode && !v.draft.size && !v.needsRefresh && limitRolePage(size) !== v.pageSize) {
           const previous = v.pageSize; v.pageSize = limitRolePage(size);
-          if (v.offset || v.total > Math.min(previous, v.pageSize)) await this.action(v, () => this.load(v, true), false);
+          if (v.offset || v.total > Math.min(previous, v.pageSize)) await this.action(v, () => this.load(v, { keepFocus: true, reusePage: true }), false);
           else await this.publish(v);
         }
         return;
@@ -413,7 +437,7 @@ export class RoleRightsEditor {
       case "search":
         if (!v.configurationMode && typeof value.query === "string" && value.query.length <= 128 && value.query !== v.search && noDraft()) {
           v.search = value.query; v.offset = 0;
-          await this.action(v, () => this.load(v), false); return;
+          await this.action(v, () => this.load(v, { reusePage: true }), false); return;
         }
         break;
       case "refresh":

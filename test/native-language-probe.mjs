@@ -8,11 +8,13 @@ import { createLanguageSource } from "./language-fixture.mjs";
 import { BackendProcess } from "../out/process.js";
 import { API_VERSION } from "../out/protocol.js";
 import { LanguageProcess } from "../out/language/process.js";
+import { inspectAnalyzer } from "../out/tooling/inspect.js";
 
 const projectBinary = process.env.ESKA_TEST_BINARY, analyzerBinary = process.env.ESKA_TEST_ANALYZER_BINARY;
 if (!projectBinary || !isAbsolute(projectBinary) || !analyzerBinary || !isAbsolute(analyzerBinary)) throw new Error("Set absolute ESKA_TEST_BINARY and ESKA_TEST_ANALYZER_BINARY.");
 const root = await mkdtemp(join(process.env.ESKA_TEST_ROOT ?? resolve("../eska-playground"), "t86-lsp-probe-"));
 const fixture = await createTreeProject(join(root, "project"));
+const analyzer = await inspectAnalyzer(analyzerBinary, fixture.root);
 const { file, text } = await createLanguageSource(fixture);
 const logs = [], notifications = [], diagnostics = new Map();
 const log = value => { if (logs.length < 200) logs.push(value); };
@@ -62,7 +64,7 @@ try {
     workspaceFolders: [{ uri: pathToFileURL(context.context.root.value).href, name: "probe" }],
     capabilities: { general: { positionEncodings: ["utf-16"] }, window: { workDoneProgress: true }, workspace: { workspaceFolders: true, workspaceEdit: { documentChanges: true } },
       textDocument: { publishDiagnostics: { versionSupport: true }, hover: { contentFormat: ["markdown", "plaintext"] }, completion: { completionItem: { snippetSupport: true } } } }, clientInfo: { name: "eska-native-probe", version: "1" } });
-  assert.equal(hello.serverInfo.name, "bsl-analyzer"); assert.equal(hello.serverInfo.version, "0.4.0");
+  assert.equal(hello.serverInfo.name, "bsl-analyzer"); assert.equal(hello.serverInfo.version, analyzer.version);
   await writeFile(join(root, "hello.json"), JSON.stringify(hello, null, 2) + "\n");
   await protocol.sendNotification("initialized", {});
   const uri = pathToFileURL(file).href;

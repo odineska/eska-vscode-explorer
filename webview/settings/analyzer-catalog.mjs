@@ -1,6 +1,6 @@
 // Canonical TOML keys from upstream project-model for these releases.
-// Diagnostic parameters come from the rules' settings readers.
-export const analyzerCatalogVersion = '0.4.8';
+// Rule parameters follow ide-diagnostics METADATA (settings readers before 0.4.11).
+export const analyzerCatalogVersion = '0.4.11';
 
 const label = (ru, en) => ({ ru, en });
 const field = (path, type, ru, en, options) => ({
@@ -76,6 +76,11 @@ export const analyzerGroups = [
     })
   ]),
   group('analysis', 'Анализ', 'Analysis', [
+    field('analysis.workers', 'integer', 'Потоки анализа в командной строке', 'CLI analysis threads', {
+      ...natural, since: '0.4.11',
+      hint: label('Для команды analyze. При 0 число потоков выбирается автоматически. На LSP не влияет.',
+        'For the analyze command. Set to 0 for automatic selection. Does not affect LSP.')
+    }),
     field('analysis.diff_base', 'string', 'Git-ссылка для сравнения', 'Git reference for comparison'),
     field('analysis.ignored_authors', 'string[]', 'Исключённые авторы Git', 'Ignored Git authors', {
       default: [],
@@ -156,6 +161,9 @@ export const analyzerGroups = [
 
 // Each rule is a boolean or a table of its parameters. A table enables the rule.
 const diagnosticRows = [
+  ["UnionFieldCountMismatch", "Разное количество полей в объединяемых запросах", "Different field counts in UNION queries", true],
+  ["UnknownPredefinedValueInQuery", "Неизвестное предопределённое значение в запросе", "Unknown predefined value in the query", true],
+
   ["DuplicateInterception", "Повторный перехват метода в расширении", "Duplicate method interception in an extension", true],
   ["DuplicateMethodDeclaration", "Повторное объявление метода", "Duplicate method declaration", true],
   ["MissingNotifyHandler", "Не найден обработчик оповещения", "Missing notification handler", true],
@@ -567,7 +575,7 @@ const diagnosticParameters = {
   ],
 };
 
-export const diagnosticCatalog = diagnosticRows.map(([id, ru, en, defaultEnabled, legacyEnabled]) => ({
+const rulesBeforeCountLimits = diagnosticRows.map(([id, ru, en, defaultEnabled, legacyEnabled]) => ({
   id,
   label: label(ru, en),
   defaultEnabled,
@@ -575,8 +583,16 @@ export const diagnosticCatalog = diagnosticRows.map(([id, ru, en, defaultEnabled
   parameters: diagnosticParameters[id] ?? []
 }));
 
+// Since 0.4.11 every integer rule parameter is a RuleParameter::non_negative.
+// The analyzer ignores larger counts and falls back to the rule default.
+export const diagnosticCatalog = rulesBeforeCountLimits.map(rule => ({
+  ...rule,
+  parameters: rule.parameters.map(parameter => parameter.type === 'integer'
+    ? { ...parameter, max: 2147483647 } : parameter)
+}));
+
 // Upstream 0.2.67 reads a smaller project-model TOML contract. The default data
-// above tracks 0.4.8. Version-specific fields are gated below.
+// above tracks 0.4.11. Version-specific fields are gated below.
 const fieldsUnavailableIn0267 = new Set([
   'source.exclude', 'source.exclude_globs', 'min_platform_version', 'compatibility_mode',
   'source.configuration', 'source.externals', 'platform_help.source', 'platform_help.path',
@@ -611,10 +627,13 @@ const introduced = {
   DuplicateInterception: '0.4.8',
   DuplicateMethodDeclaration: '0.4.8',
   MissingNotifyHandler: '0.4.8',
+  UnionFieldCountMismatch: '0.4.11',
+  UnknownPredefinedValueInQuery: '0.4.11',
 };
 
 export const analyzerCatalogVersions = Object.freeze([
-  '0.2.67', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8'
+  '0.2.67', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8',
+  '0.4.9', '0.4.10', '0.4.11'
 ]);
 
 // Only these presentation levels affect findings; upstream grade/type are not effective overrides.
@@ -634,6 +653,8 @@ export function analyzerCatalogForVersion(version) {
   if (!analyzerCatalogVersions.includes(version)) return undefined;
   if (version === analyzerCatalogVersion) return { analyzerGroups, diagnosticCatalog, severityOverrides: true };
 
+  const rules = analyzerCatalogVersions.indexOf(version) >= analyzerCatalogVersions.indexOf('0.4.11')
+    ? diagnosticCatalog : rulesBeforeCountLimits;
   if (version === '0.2.67') {
     return {
       severityOverrides: false,
@@ -641,7 +662,7 @@ export function analyzerCatalogForVersion(version) {
         ...group,
         fields: group.fields.filter(field => !field.since && !fieldsUnavailableIn0267.has(field.path.join('.')))
       })).filter(group => group.fields.length > 0),
-      diagnosticCatalog: diagnosticCatalog.filter(rule => rule.legacyEnabled !== undefined).map(rule => ({
+      diagnosticCatalog: rules.filter(rule => rule.legacyEnabled !== undefined).map(rule => ({
         ...rule,
         defaultEnabled: rule.legacyEnabled,
         parameters: rule.parameters.filter(parameter => !parameter.since)
@@ -656,7 +677,7 @@ export function analyzerCatalogForVersion(version) {
       fields: group.fields.filter(field => !field.since
         || analyzerCatalogVersions.indexOf(version) >= analyzerCatalogVersions.indexOf(field.since))
     })),
-    diagnosticCatalog: diagnosticCatalog.filter(({ id }) =>
+    diagnosticCatalog: rules.filter(({ id }) =>
       !introduced[id] || analyzerCatalogVersions.indexOf(version) >= analyzerCatalogVersions.indexOf(introduced[id])
     ).map(rule => rule.id === 'FieldsFromJoinsWithoutIsNull' && ['0.4.0', '0.4.1'].includes(version)
       ? { ...rule, defaultEnabled: false }

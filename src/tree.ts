@@ -320,8 +320,11 @@ export class MetadataTree {
     let entry = project.nodes.get(key);
     if (entry) {
       entry.node = node;
-      // Empty branches have no expander: they will never load children again to prune old rows.
-      if (node.state === "empty") {
+      // Forms stay expandable and modern backends include an empty Modules creation row.
+      // Other empty branches have no expander, so prune their old rows without another read.
+      const formCollections = node.id.kind === "object" && ["form", "common-form"].includes(node.metadataKind ?? "")
+        && this.connection.state.kind === "ready" && this.connection.state.emptyModuleCollections === true;
+      if (node.state === "empty" && !formCollections) {
         for (const child of entry.previousChildren) this.prune(child);
         entry.children = [];
         entry.previousChildren = entry.children;

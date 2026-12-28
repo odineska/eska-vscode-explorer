@@ -38,7 +38,7 @@ test('analyzer catalog gates settings that differ between confirmed releases', (
   assert.equal(ruleFor('0.4.1', 'CalculationRegisterVirtualTableWithoutRecorder'), undefined);
   assert.deepEqual(ruleFor('0.4.2', 'CalculationRegisterVirtualTableWithoutRecorder').parameters[0].path,
     ['onlyInModulesWritingRegister']);
-  assert.equal(analyzerCatalogForVersion('0.4.9'), undefined);
+  assert.equal(analyzerCatalogForVersion('0.4.99'), undefined);
 });
 
 
@@ -111,27 +111,58 @@ test('0.4.7 settings match published defaults without changing previous catalogs
   for (const version of analyzerCatalogVersions) {
     const option = analyzerCatalogForVersion(version).analyzerGroups.flatMap(group => group.fields)
       .find(field => field.path.join('.') === 'features.map_key_types');
-    assert.equal(Boolean(option), ['0.4.7', '0.4.8'].includes(version), version);
+    assert.equal(Boolean(option), analyzerCatalogVersions.indexOf(version) >= analyzerCatalogVersions.indexOf('0.4.7'), version);
     if (option) assert.equal(option.default, true);
   }
 });
 
 test('0.4.8 adds exactly three enabled rules with no configurable parameters', () => {
   const ids = ['DuplicateInterception', 'DuplicateMethodDeclaration', 'MissingNotifyHandler'];
-  assert.equal(analyzerCatalogVersion, '0.4.8');
-  const current = analyzerCatalogForVersion(analyzerCatalogVersion);
+  const current = analyzerCatalogForVersion('0.4.8');
   const previous = analyzerCatalogForVersion('0.4.7');
   assert.equal(previous.diagnosticCatalog.length, 228);
   assert.equal(current.diagnosticCatalog.length, 231);
   assert.deepEqual(current.analyzerGroups, previous.analyzerGroups);
   assert.deepEqual(current.diagnosticCatalog.filter(rule => !ids.includes(rule.id)), previous.diagnosticCatalog);
   for (const id of ids) {
-    for (const version of analyzerCatalogVersions.slice(0, -1)) {
+    for (const version of analyzerCatalogVersions.slice(0, analyzerCatalogVersions.indexOf('0.4.8'))) {
       assert.equal(analyzerCatalogForVersion(version).diagnosticCatalog.some(rule => rule.id === id), false, version);
     }
     const rule = current.diagnosticCatalog.find(rule => rule.id === id);
     assert.equal(rule.defaultEnabled, true);
     assert.deepEqual(rule.parameters, []);
     assert.deepEqual(diagnosticSeverityField(id).path, ['diagnostics', 'metadataOverrides', id, 'lspSeverity']);
+  }
+});
+
+test('0.4.11 adds two localized query rules only after the 231-rule releases', () => {
+  assert.equal(analyzerCatalogVersion, '0.4.11');
+  const previous = analyzerCatalogForVersion('0.4.8');
+  for (const version of ['0.4.9', '0.4.10']) assert.deepEqual(analyzerCatalogForVersion(version), previous);
+  const { diagnosticCatalog, analyzerGroups } = analyzerCatalogForVersion(analyzerCatalogVersion);
+  const additions = diagnosticCatalog.filter(rule => !previous.diagnosticCatalog.some(old => old.id === rule.id));
+  assert.equal(diagnosticCatalog.length, 233);
+  assert.deepEqual(additions.map(rule => rule.id), ['UnionFieldCountMismatch', 'UnknownPredefinedValueInQuery']);
+  for (const rule of additions) {
+    assert.equal(rule.defaultEnabled, true);
+    assert.deepEqual(rule.parameters, []);
+    assert.match(rule.label.ru, /[а-я]/u);
+    assert.match(rule.label.en, /[a-z]/);
+    assert.deepEqual(diagnosticSeverityField(rule.id).path, ['diagnostics', 'metadataOverrides', rule.id, 'lspSeverity']);
+  }
+  const workers = analyzerGroups.flatMap(group => group.fields).find(field => field.path.join('.') === 'analysis.workers');
+  assert.equal(workers.type, 'integer');
+  assert.equal(workers.min, 0);
+  assert.equal(workers.since, '0.4.11');
+  assert.ok(!previous.analyzerGroups.flatMap(group => group.fields).some(field => field.path.join('.') === 'analysis.workers'));
+});
+
+test('0.4.11 limits only integer rule parameters to the upstream count range', () => {
+  const current = analyzerCatalogForVersion('0.4.11').diagnosticCatalog;
+  const previous = analyzerCatalogForVersion('0.4.10').diagnosticCatalog;
+  for (const rule of previous) {
+    const next = current.find(item => item.id === rule.id);
+    assert.deepEqual(next, { ...rule, parameters: rule.parameters.map(param =>
+      param.type === 'integer' ? { ...param, min: 0, max: 2147483647 } : param) });
   }
 });

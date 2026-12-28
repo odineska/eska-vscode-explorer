@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { addCommonModules, createTreeProject } from "./fixture.mjs";
+import { addCommonModules, createTreeProject, descriptor } from "./fixture.mjs";
 
 export const LANGUAGE_TEXT = "// Возвращает переданное значение.\nФункция Проверка(Значение) Экспорт\n    Возврат Значение;\nКонецФункции\n\nРезультат = Проверка(\"текст\");\n";
 
@@ -26,6 +26,16 @@ export async function createLanguageSource(fixture) {
   const file = join(fixture.source, "CommonModules", "Обмен", "Ext", "Module.bsl");
   await writeFile(file, LANGUAGE_TEXT);
   return { file, text: LANGUAGE_TEXT };
+}
+
+/** A known, nonempty enum lets the analyzer distinguish a missing value from missing metadata. */
+export async function addQueryEnum(fixture) {
+  const config = join(fixture.source, "Configuration.xml");
+  await writeFile(config, (await readFile(config, "utf8")).replace("<ChildObjects>",
+    "<ChildObjects><Enum>ВидыЗадач</Enum>"));
+  await mkdir(join(fixture.source, "Enums"));
+  await writeFile(join(fixture.source, "Enums", "ВидыЗадач.xml"), descriptor("Enum", "ВидыЗадач",
+    '<EnumValue uuid="44444444-3333-2222-1111-555555555555"><Properties><Name>Ошибка</Name></Properties></EnumValue>'));
 }
 
 /** Reuse the established support fixture: owner modules are editable, shared XML includes a locked attribute. */

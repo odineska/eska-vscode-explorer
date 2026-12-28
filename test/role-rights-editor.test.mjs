@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { resolve, join } from "node:path";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import { ExplorerError } from "../out/protocol.js";
 import { RoleRightsEditor, roleRightsTarget } from "../out/role-rights-editor.js";
@@ -72,7 +73,7 @@ function setup(mode, byRole, many = 1, restrictions, relations) {
         assert.fail(method);
     }
   } };
-  return { calls, states, panel, listener: () => listener, last: () => states.at(-1), counts: () => [opened, revealed],
+  return { calls, states, panel, tree, project, listener: () => listener, last: () => states.at(-1), counts: () => [opened, revealed],
     run: (capability = !!restrictions) => editor.run(tree, entry, () => true, "ru-RU", false, capability, !!relations),
     change: () => { project.info.generation = "1"; editor.changed(tree); },
     close: () => editor.stale(),
@@ -397,8 +398,21 @@ test("incomplete or failed relation results do not silently become All; All and 
   assert.equal(old.last().rows.length,8);
 });
 
-test("bounded viewport changes keep selection, cannot discard a draft, and honor the real final page", async () => {
-  const f = setup("apply",false,40);
+async function withInputs(t, f) {
+  const source = await mkdtemp(join(process.env.ESKA_TEST_ROOT ?? tmpdir(), "role-inputs-"));
+  t.after(() => rm(source, { recursive: true, force: true }));
+  f.project.info.sourcePath = wire(source);
+  f.file = join(source, roleFile);
+  await mkdir(dirname(f.file), { recursive: true });
+  await writeFile(join(source, "Configuration.xml"), "<Configuration/>");
+  await writeFile(f.file, "<Rights/>");
+  // A timestamp in the same clock tick as the RPC cannot certify a stable input.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  return f;
+}
+
+test("bounded viewport changes keep selection, cannot discard a draft, and honor the real final page", async t => {
+  const f = await withInputs(t, setup("apply",false,40));
   await f.run();
   await f.action("pageSize",{size:10_000});
   assert.equal(f.calls.length, 1 + 32, "only new pairs fetched on grow");
@@ -423,8 +437,8 @@ test("bounded viewport changes keep selection, cannot discard a draft, and honor
   assert.equal(f.last().offset,32);
 });
 
-test("a viewport change reuses only rows of the same metadata generation", async () => {
-  const f = setup("apply", false, 32);
+test("a viewport change reuses only rows of the same metadata generation", async t => {
+  const f = await withInputs(t, setup("apply", false, 32));
   await f.run();
   f.change();
   const before = f.calls.length;
@@ -434,4 +448,151 @@ test("a viewport change reuses only rows of the same metadata generation", async
   await f.action("pageSize", { size: 8 });
   assert.equal(f.calls.length - before, 12);
   assert.equal(f.last().rows.length, 8);
+});
+
+test("a role search can reuse only the current page at the same metadata revision", async t => {
+  const f = await withInputs(t, setup("apply", false, 12));
+  await f.run();
+  const before = f.calls.length;
+  await f.action("search", { query: "Бухгалтер" });
+  assert.equal(f.last().rows.length, 1);
+  assert.equal(f.last().rows[0].id, roleId);
+  assert.equal(f.calls.length, before);
+  await f.action("search", { query: "" });
+  assert.equal(f.last().rows.length, 8);
+  assert.equal(f.calls.length - before, 7);
+  f.change();
+  const changed = f.calls.length;
+  await f.action("search", { query: "Бухгалтер" });
+  assert.equal(f.calls.length - changed, 1);
+  assert.deepEqual(f.calls.at(-1), ["metadata/roleRights", { objectId, roleId }]);
+});
+
+test("search drains queued events and rechecks files even before a watcher reports a replacement", async t => {
+  for (const change of ["queued", "replace", "missing"]) {
+    const f = await withInputs(t, setup("apply", false, 2));
+    await f.run();
+    const before = f.calls.length, request = f.tree.request, updated = "c".repeat(64);
+    let drained = false;
+    f.tree.synchronizeInputs = async () => {
+      drained = true;
+      if (change === "queued") f.project.info.eventSequence = "1";
+    };
+    if (change === "replace") {
+      await writeFile(f.file + ".new", "<Rights/>");
+      await rename(f.file + ".new", f.file);
+    } else if (change === "missing") await rm(f.file);
+    f.tree.request = async (project, method, args) => {
+      const result = await request(project, method, args);
+      if (change === "missing") throw new Error("deleted");
+      if (method === "metadata/roleRights") result.rights[0].enabled = true;
+      return { ...result, snapshot: updated };
+    };
+    await f.action("search", { query: "Бухгалтер" });
+    assert.ok(drained);
+    assert.deepEqual(f.calls.slice(before), [["metadata/roleRights", { objectId, roleId }]]);
+    if (change === "missing") {
+      assert.deepEqual(f.last().rows, []);
+      assert.deepEqual(f.last().unavailable, ["Бухгалтер"]);
+    } else {
+      assert.equal(f.last().rows[0].rights[0].enabled, true);
+      await f.action("toggle", { id: roleId, name: "Read" });
+      await f.action("preview");
+      assert.equal(f.calls.at(-1)[1].snapshot, updated);
+      assert.deepEqual(f.last().review, { paths: [roleFile], changes: [{ name: "Read", enabled: false }] });
+    }
+  }
+});
+
+test("search respects the selected pair in both directions and cannot replace a draft or plan", async t => {
+  const f = await withInputs(t, setup("apply", false, 2));
+  const request = f.tree.request, other = "document:Счёт", second = "role:Роль0";
+  f.tree.request = async (project, method, args) => {
+    const result = await request(project, method, args);
+    if (method === "metadata/roleRights") {
+      result.objects.push({ id: other, name: "Счёт" });
+      result.rights[0].enabled = args.objectId === other && args.roleId === second;
+    }
+    return result;
+  };
+  await f.run();
+  await f.action("select", { id: other });
+  const before = f.calls.length;
+  await f.action("search", { query: "Роль 0" });
+  assert.equal(f.calls.length, before);
+  assert.equal(f.last().rows[0].rights[0].enabled, true);
+  await f.action("mode", { mode: "role" });
+  assert.equal(f.last().anchor, second);
+  assert.equal(f.last().focus, other);
+  await f.action("select", { id: roleId });
+  const reads = f.calls.length, old = f.last().revision;
+  await f.action("search", { query: "Счёт" });
+  assert.equal(f.calls.length, reads);
+  assert.equal(f.last().rows[0].rights[0].enabled, false);
+  await f.action("search", { query: "", revision: old });
+  assert.equal(f.last().query, "Счёт");
+  await f.action("toggle", { id: other, name: "Read" });
+  for (const preview of [false, true]) {
+    if (preview) await f.action("preview");
+    const { draft, review, revision } = f.last();
+    assert.equal(Boolean(review), preview);
+    await f.action("search", { query: "" });
+    assert.deepEqual(f.last().draft, draft);
+    assert.deepEqual(f.last().review, review);
+    assert.equal(f.last().revision, revision);
+    assert.equal(f.last().query, "Счёт");
+  }
+  assert.deepEqual(f.calls.slice(reads), [["metadata/roleRightsPreview", {
+    objectId: other, roleId, snapshot: sha, changes: [{ name: "Read", enabled: true }],
+  }]]);
+});
+
+test("a revision change during search never publishes a mixed page or retries indefinitely", async t => {
+  for (const persistent of [false, true]) {
+    const f = await withInputs(t, setup("apply", false, 4));
+    await f.run();
+    await f.action("search", { query: "Бухгалтер" });
+    const request = f.tree.request, start = f.calls.length;
+    let reads = 0;
+    f.tree.request = async (...args) => {
+      const result = await request(...args);
+      const enabled = reads >= 3;
+      if (++reads === 2 || persistent && reads === 6) f.project.info.eventSequence = String(reads);
+      result.rights[0].enabled = enabled;
+      return result;
+    };
+    await f.action("search", { query: "" });
+    assert.equal(f.calls.length - start, 3 + 4);
+    assert.equal(f.last().needsRefresh, persistent);
+    assert.deepEqual(f.last().rows.map(row => row.rights[0].enabled), persistent ? [] : [true, true, true, true]);
+  }
+});
+
+test("a disabled project cannot serve a cached writable row at the same revision", async t => {
+  const f = await withInputs(t, setup("apply", false, 2));
+  await f.run();
+  f.project.info.activity = { enabled: false, requiredBy: [] };
+  await f.action("search", { query: "Бухгалтер" });
+  assert.deepEqual(f.last().rows, []);
+  assert.equal(f.last().needsRefresh, true);
+});
+
+test("a stale linked search drops a removed role and reads its replacement outside the old page", async t => {
+  let match = { id: roleId, name: "Бухгалтер" };
+  const f = await withInputs(t, setup("apply", false, 12, undefined, () => ({
+    complete: true, matches: [match], incomplete: [],
+  })));
+  await f.run();
+  await f.action("search", { query: "Бухгалтер" });
+  assert.equal(f.calls.length, 3); // directory, links, one pair
+  match = { id: "role:Роль9", name: "Роль 9" };
+  f.change();
+  assert.equal(f.last().relationStatus, "stale");
+  await f.action("search", { query: "" });
+  assert.deepEqual(f.calls.slice(3), [
+    ["metadata/roleDirectRelations", { objectId }],
+    ["metadata/roleRights", { objectId, roleId: match.id }],
+  ]);
+  assert.deepEqual(f.last().rows.map(row => row.id), [match.id]);
+  assert.equal(f.last().relationStatus, "");
 });

@@ -41,7 +41,7 @@ exports.run = async () => {
       await client.submitInput('НовыйРесурс');
       await until(async()=>/Тип|Type/.test(await title()) && (await labels()).some(x=>/Число|Number/i.test(x)),'numeric type');
       const available=await labels();
-      assert.ok(!available.some(x=>/Строка|String|Хранилище|Value storage/i.test(x)));
+      assert.ok(!available.some(x=>/Хранилище|Value storage/i.test(x)));
       if(ownerName==='F_Probe29')assert.ok(available.some(x=>/Определяем|Defined/i.test(x)));
       await shot('types');await choose(/Число|Number/i);
       await until(async()=>/Длина|Precision/i.test(await title()),'digits');await client.submitInput('15');

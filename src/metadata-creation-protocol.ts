@@ -4,8 +4,9 @@ import { ExplorerError, isRecord, isWirePath, MAX_RESPONSE, type WirePath } from
 export type CreationKind = "attribute" | "table-part" | "resource" | "dimension";
 export type Caption = Record<"ru-RU" | "en-US", string>;
 export interface CreationOption<T> { value: T; caption: Caption }
+export interface NumberQualifiers { digits: number; fractionDigits: number; nonNegative: boolean }
 export type CreateType = { kind: "string"; length: number; fixed: boolean }
-  | { kind: "number"; digits: number; fractionDigits: number; nonNegative: boolean }
+  | ({ kind: "number" } & NumberQualifiers)
   | { kind: "boolean" } | { kind: "uuid" } | { kind: "valueStorage" } | { kind: "date"; fractions: "date" | "time" | "dateTime" }
   | { kind: "reference"; object: string };
 export interface CreateRequest {
@@ -21,18 +22,24 @@ export interface PreparedCreate {
 export interface SameFamilyReferenceCombination {
   kind: string; minMembers: number; maxMembers: number; caption: Caption;
 }
+interface CreationReference {
+  object: string; kind: string; name: string; caption: Caption; key?: { name?: string; namespace?: string };
+  singleOnly?: boolean;
+}
 export interface CreationSchema {
   owner: string; snapshot: string; writable: boolean; kinds: CreationKind[];
   kindOptions: CreationOption<CreationKind>[];
   capabilities: {
-    limits: { nameUtf16Max: number; stringLengthMin: number; stringLengthMax: number; stringFixedLengthMin: number; stringFixedLengthMax: number; numberDigitsMin: number; numberDigitsMax: number };
+    limits: { nameUtf16Max: number; stringLengthMin?: number; stringLengthMax?: number; stringFixedLengthMin?: number; stringFixedLengthMax?: number; numberDigitsMin?: number; numberDigitsMax?: number };
     primitiveTypes: { key: unknown; default: CreateType; caption: Caption; singleOnly?: boolean }[];
     sameFamilyReferenceCombinations?: SameFamilyReferenceCombination[];
     fieldCaptions: Record<string, Caption>;
     dateFractions: CreationOption<"date" | "time" | "dateTime">[];
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
+    numberQualifiers?: NumberQualifiers[];
   };
-  references: { object: string; kind: string; name: string; caption: Caption }[];
+  references: CreationReference[];
+  requestSchemas?: { add?: unknown };
   languages: { object: string; code: string; name: string }[];
 }
 export interface CreationPlan {
@@ -47,8 +54,10 @@ const integer = (value: unknown): value is number => Number.isSafeInteger(value)
 const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const kind = (value: unknown): value is CreationKind => value === "attribute" || value === "table-part" || value === "resource" || value === "dimension";
 const caption = (value: unknown): value is Caption => isRecord(value) && text(value["ru-RU"]) && text(value["en-US"]);
-const dateFractions = (value: unknown): boolean => ["date", "time", "dateTime"].includes(String(value));
+const dateFractions = (value: unknown): boolean => typeof value === "string" && ["date", "time", "dateTime"].includes(value);
 const boolean = (value: unknown): boolean => typeof value === "boolean";
+const numberQualifiers = (value: unknown): value is NumberQualifiers => isRecord(value)
+  && integer(value.digits) && integer(value.fractionDigits) && boolean(value.nonNegative);
 
 /** Optional capabilities leave existing backend connections fully usable. */
 export function creationCapability(hello: unknown): boolean {
@@ -65,7 +74,7 @@ export function createType(value: unknown): value is CreateType {
   if (!isRecord(value)) return false;
   switch (value.kind) {
     case "string": return integer(value.length) && boolean(value.fixed);
-    case "number": return integer(value.digits) && integer(value.fractionDigits) && boolean(value.nonNegative);
+    case "number": return numberQualifiers(value);
     case "boolean": case "uuid": case "valueStorage": return true;
     case "date": return dateFractions(value.fractions);
     case "reference": return text(value.object);
@@ -73,9 +82,92 @@ export function createType(value: unknown): value is CreateType {
   }
 }
 
-function options(value: unknown, valid: (input: unknown) => boolean): boolean {
-  return Array.isArray(value) && value.length > 0 && value.length < 128
+function options(value: unknown, valid: (input: unknown) => boolean, required = true): boolean {
+  return Array.isArray(value) && (!required || value.length > 0) && value.length < 128
     && value.every(option => isRecord(option) && valid(option.value) && caption(option.caption));
+}
+
+export function accumulationRegister(owner: string): boolean {
+  return /^accumulation-register:[^/]+$/.test(owner);
+}
+
+function requiredProperties(schema: unknown, ...keys: string[]) {
+  if (!isRecord(schema) || schema.type !== "object" || !isRecord(schema.properties)) return;
+  const required = schema.required;
+  if (Array.isArray(required) && keys.every(key => required.includes(key))) return schema.properties;
+}
+
+/** Only the EnumRef wire representation is supported here. The picker sends the original ID. */
+export function enumReference(ref: CreationReference): boolean {
+  return ref.kind === "Enum" && ref.object === `enum:${ref.name}`
+    && ref.key?.name === `EnumRef.${ref.name}` && ref.key.namespace === "http://v8.1c.ru/8.1/data/enterprise/current-config";
+}
+
+/** Bind a single type to this explicit field, owner and snapshot before inspecting its shape. */
+function singleTypeItem(schema: CreationSchema, kind: CreationKind): unknown {
+  if (!schema.writable || schema.kinds.length !== 1 || schema.kinds[0] !== kind
+    || schema.kindOptions.length !== 1 || schema.kindOptions[0]?.value !== kind
+    || schema.capabilities.sameFamilyReferenceCombinations?.length) return;
+
+  const add = requiredProperties(schema.requestSchemas?.add, "schemaVersion", "request");
+  if (!add || !isRecord(add.schemaVersion) || add.schemaVersion.const !== 1) return;
+  const request = requiredProperties(add.request, "owner", "snapshot", "kind", "types");
+  if (!request || !isRecord(request.owner) || request.owner.const !== schema.owner
+    || !isRecord(request.snapshot) || request.snapshot.const !== schema.snapshot
+    || !isRecord(request.kind) || request.kind.const !== kind) return;
+  const types = request.types;
+  if (isRecord(types) && types.type === "array" && types.minItems === 1 && types.maxItems === 1) return types.items;
+}
+
+/** Each row must be a complete, closed alternative for the one type the picker submits. */
+export function attributePrimitiveOffer(schema: CreationSchema): boolean {
+  const { primitiveTypes, dateFractions } = schema.capabilities;
+  if (schema.references.length || !primitiveTypes.length) return false;
+  const item = singleTypeItem(schema, "attribute");
+  if (!isRecord(item)) return false;
+  // A oneOf wrapper cannot also constrain the submitted object independently.
+  if (item.oneOf !== undefined && Object.keys(item).length !== 1) return false;
+  const alternatives: unknown = item.oneOf === undefined ? [item] : item.oneOf;
+  const kinds = new Set(primitiveTypes.map(choice => choice.default.kind));
+  if (!Array.isArray(alternatives) || alternatives.length !== primitiveTypes.length || kinds.size !== primitiveTypes.length
+    || dateFractions.length !== (kinds.has("date") ? 1 : 0)) return false;
+
+  return primitiveTypes.every(({ key, default: type }) => {
+    if (!isRecord(key) || key.namespace !== "http://www.w3.org/2001/XMLSchema") return false;
+    const keys = Object.keys(type);
+    if (type.kind === "boolean") {
+      if (key.name !== "boolean" || keys.length !== 1) return false;
+    } else if (type.kind !== "date" || key.name !== "dateTime" || type.fractions !== "date"
+      || dateFractions[0]?.value !== type.fractions || keys.length !== 2) return false;
+
+    return alternatives.some(variant => {
+      if (!isRecord(variant) || variant.oneOf !== undefined || variant.additionalProperties !== false
+        || !Array.isArray(variant.required) || variant.required.length !== keys.length) return false;
+      const fields = requiredProperties(variant, ...keys);
+      return !!fields && Object.keys(fields).length === keys.length
+        && Object.entries(type).every(([name, value]) => isRecord(fields[name]) && fields[name].const === value);
+    });
+  });
+}
+
+/** Match the explicit add contract to the choices a single-reference picker can submit. */
+export function singleReferenceOffer(schema: CreationSchema, kind: CreationKind, supported: (ref: CreationReference) => boolean): boolean {
+  const { capabilities, references } = schema;
+  if (capabilities.primitiveTypes.length || !references.length) return false;
+  const item = requiredProperties(singleTypeItem(schema, kind), "kind", "object");
+  if (!item || !isRecord(item.kind) || item.kind.const !== "reference" || !isRecord(item.object)
+    || !Array.isArray(item.object.enum) || item.object.enum.length !== references.length) return false;
+
+  // The enum constrains IDs, while the picker follows the display order of references.
+  const ids = new Set<unknown>(item.object.enum);
+  return references.every(ref => supported(ref) && ids.delete(ref.object));
+}
+
+/** Only offered primitives have ranges in a compact schema. Never invent missing limits. */
+export function creationRange(limits: Record<string, unknown>, key: "stringLength" | "stringFixedLength" | "numberDigits") {
+  const min = limits[key + "Min"], max = limits[key + "Max"];
+  if (!integer(min) || !integer(max) || !max || min > max) invalid();
+  return { min, max };
 }
 
 export function creationSchema(value: unknown, owner: string): CreationSchema {
@@ -83,16 +175,30 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
     || typeof value.writable !== "boolean" || !Array.isArray(value.kinds) || !value.kinds.every(kind)
     || !options(value.kindOptions, kind) || !isRecord(value.capabilities)) invalid();
   const caps = value.capabilities;
-  if (!isRecord(caps.limits) || ![caps.limits.nameUtf16Max, caps.limits.stringLengthMax, caps.limits.stringFixedLengthMax, caps.limits.numberDigitsMax]
-    .every(count => integer(count) && count > 0)
-    || ![caps.limits.stringLengthMin, caps.limits.stringFixedLengthMin, caps.limits.numberDigitsMin].every(integer)
-    || !Array.isArray(caps.primitiveTypes) || caps.primitiveTypes.length > 64
-    || !caps.primitiveTypes.every(choice => isRecord(choice) && createType(choice.default) && caption(choice.caption) && (choice.singleOnly === undefined || boolean(choice.singleOnly)))
-    || !isRecord(caps.fieldCaptions) || !["name", "synonym", "comment", "type", "length", "fixed", "digits", "fractionDigits", "nonNegative", "fractions"]
-      .every(field => caption(caps.fieldCaptions && (caps.fieldCaptions as Record<string, unknown>)[field]))
-    || !options(caps.dateFractions, dateFractions) || !options(caps.allowedLength, boolean) || !options(caps.allowedSign, boolean)
+  const { limits, primitiveTypes, fieldCaptions } = caps;
+  if (!isRecord(limits) || !integer(limits.nameUtf16Max) || !limits.nameUtf16Max || !isRecord(fieldCaptions)
+    || !Array.isArray(primitiveTypes) || primitiveTypes.length > 64
+    || !primitiveTypes.every(choice => isRecord(choice) && createType(choice.default) && caption(choice.caption) && (choice.singleOnly === undefined || boolean(choice.singleOnly)))) invalid();
+  // The compact register schema omits settings for types it does not offer.
+  const compact = accumulationRegister(owner);
+  const needs = (type: CreateType["kind"]) => !compact || primitiveTypes.some(choice => choice.default.kind === type);
+  const fields = (...names: string[]) => names.every(name => caption(fieldCaptions[name]));
+  if (needs("string")) {
+    creationRange(limits, "stringLength");
+    creationRange(limits, "stringFixedLength");
+    if (!fields("length", "fixed")) invalid();
+  }
+  if (needs("number")) {
+    creationRange(limits, "numberDigits");
+    if (!fields("digits", "fractionDigits", "nonNegative") || compact && caps.numberQualifiers === undefined) invalid();
+  }
+  if (!fields("name", "synonym", "comment", "type")
+    || needs("date") && !fields("fractions")
+    || !options(caps.dateFractions, dateFractions, needs("date")) || !options(caps.allowedLength, boolean, needs("string"))
+    || !options(caps.allowedSign, boolean, needs("number"))
     || !Array.isArray(value.references) || !value.references.every(reference => isRecord(reference) && text(reference.object)
-      && text(reference.kind) && text(reference.name) && caption(reference.caption))
+      && text(reference.kind) && text(reference.name) && caption(reference.caption)
+      && (reference.singleOnly === undefined || boolean(reference.singleOnly)))
     || !Array.isArray(value.languages) || !value.languages.every(language => isRecord(language) && text(language.object) && text(language.code) && text(language.name))) invalid();
   const groups = caps.sameFamilyReferenceCombinations;
   if (groups !== undefined && (!Array.isArray(groups) || groups.length > 64
@@ -100,7 +206,27 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
       && integer(group.maxMembers) && group.minMembers >= 2 && group.maxMembers >= group.minMembers
       && group.maxMembers <= 64 && caption(group.caption))
     || new Set(groups.map(group => group.kind)).size !== groups.length)) invalid();
-  return value as unknown as CreationSchema;
+  const schema = value as unknown as CreationSchema;
+  const { numberQualifiers: profiles, allowedSign } = schema.capabilities;
+  if (profiles !== undefined) {
+    const numbers = schema.capabilities.primitiveTypes.filter(item => item.default.kind === "number");
+    const initial = numbers[0]?.default;
+    if (!Array.isArray(profiles) || !profiles.length || numbers.length !== 1 || initial?.kind !== "number") invalid();
+    const { min, max } = creationRange(limits, "numberDigits");
+    const key = (q: NumberQualifiers) => `${q.digits}/${q.fractionDigits}/${q.nonNegative}`;
+    const seen = new Set<string>();
+    for (const profile of profiles) {
+      if (!numberQualifiers(profile) || profile.digits < min || profile.digits > max
+        || profile.fractionDigits > profile.digits || !allowedSign.some(sign => sign.value === profile.nonNegative)
+        || seen.has(key(profile))) invalid();
+      seen.add(key(profile));
+    }
+    if (key(profiles[0]!) !== key(initial)) invalid();
+  }
+  for (const { default: type } of schema.capabilities.primitiveTypes) {
+    if (type.kind === "date" && !schema.capabilities.dateFractions.some(option => option.value === type.fractions)) invalid();
+  }
+  return schema;
 }
 
 function request(value: unknown): value is CreateRequest {

@@ -35,8 +35,8 @@ function handle(request) {
   if (mode === "crash") process.exit(7);
   if (mode === "garbage") { process.stdout.write("ordinary command help\r\n\r\n"); return; }
   if (request.method === "initialize") {
-    const caps = /^capabilities-(112|113|114|115|116|117|118|119|legacy|malformed|false-flags)$/.exec(mode)?.[1];
-    const maximum = /^api(?:1[2-7]|30)$/.test(mode) ? Number(mode.slice(3))
+    const caps = /^capabilities-(11[2-9]|13[4-7]|legacy|malformed|false-flags|disabled-flags)$/.exec(mode)?.[1];
+    const maximum = /^api(?:1[2-7]|30|13[4-7])$/.test(mode) ? Number(mode.slice(3))
       : caps && /^\d+$/.test(caps) ? Number(caps) : undefined;
     const legacy = mode === "legacy" || caps === "legacy";
     if (maximum && request.params.apiVersion.minor > maximum) {
@@ -52,14 +52,15 @@ function handle(request) {
     if (caps) {
       // Advertise the same data at every version to verify the client's method gates.
       Object.assign(result.capabilities, {
-        supportPolicy: true, sourceLabels: true, standardAttributes: true,
+        supportPolicy: true, sourceLabels: true, standardAttributes: true, registerFieldDiscovery: true,
         documentFormWizard: true, styleColorOverride: true, styleColorOverrides: true, roleRightsEditor: true, roleRestrictionsRead: true, roleDirectRelations: true,
         wsImport: { maxBytes: 123, chunkBytes: 100 },
         formAuthoring: { schemaVersion: 1, enabled: true, preparedPlans: true, renameAttribute: true, layout: true, layoutParents: { Group: ["Field"] } },
       });
       if (caps === "false-flags") Object.assign(result.capabilities, {
-        styleColorOverrides: "true", documentFormWizard: 1, wsImport: { maxBytes: 123, chunkBytes: 200 },
+        styleColorOverrides: "true", documentFormWizard: 1, registerFieldDiscovery: "true", wsImport: { maxBytes: 123, chunkBytes: 200 },
       });
+      if (caps === "disabled-flags") result.capabilities.registerFieldDiscovery = false;
       if (caps === "malformed") result.apiVersion = { major: 1, minor: "116" };
     }
     if (mode === "slow") setTimeout(() => ok(result), 200);
