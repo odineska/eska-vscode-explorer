@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onSettled } from 'solid-js';
+import { createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import { fontLineMetrics } from './model.mjs';
 import { firstFontFamily, hintedTextWidth, supportsNativeSans } from './font-metrics.mjs';
 
@@ -6,8 +6,11 @@ import { firstFontFamily, hintedTextWidth, supportsNativeSans } from './font-met
 export function createCaptionRaster(props, { target, mode, paint, dependencies, calibrated, advances, resizeWith }) {
   const [status, setStatus] = createSignal('browser');
   const owner = {};
+  // A fresh translation dictionary can resolve to the same caption.
+  // Keep its raster and observers alive across those publications.
+  const caption = createMemo(() => props.text);
   createEffect(
-    () => [props.runtime, props.enabled, props.text, JSON.stringify(props.font), JSON.stringify(props.foreground), props.runtime?.pixelAligned?.(), ...dependencies()],
+    () => [props.runtime, props.enabled, caption(), JSON.stringify(props.font), JSON.stringify(props.foreground), props.runtime?.pixelAligned?.(), ...dependencies()],
     () => {
       const { runtime, enabled, text, font } = props;
       runtime?.issue(owner, false);
