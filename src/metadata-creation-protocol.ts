@@ -119,20 +119,35 @@ function singleTypeItem(schema: CreationSchema, kind: CreationKind): unknown {
   if (isRecord(types) && types.type === "array" && types.minItems === 1 && types.maxItems === 1) return types.items;
 }
 
-/** xs:dateTime identifies the primitive. Only the explicit qualifier identifies a date without time. */
-export function singleDateOffer(schema: CreationSchema): boolean {
+/** Each row must be a complete, closed alternative for the one type the picker submits. */
+export function attributePrimitiveOffer(schema: CreationSchema): boolean {
   const { primitiveTypes, dateFractions } = schema.capabilities;
-  const choice = primitiveTypes[0];
-  if (schema.references.length || primitiveTypes.length !== 1 || !choice
-    || !isRecord(choice.key) || choice.key.namespace !== "http://www.w3.org/2001/XMLSchema" || choice.key.name !== "dateTime"
-    || choice.default.kind !== "date" || choice.default.fractions !== "date" || Object.keys(choice.default).length !== 2
-    || dateFractions.length !== 1 || dateFractions[0]?.value !== choice.default.fractions) return false;
-
+  if (schema.references.length || !primitiveTypes.length) return false;
   const item = singleTypeItem(schema, "attribute");
-  if (!isRecord(item) || item.additionalProperties !== false || !Array.isArray(item.required) || item.required.length !== 2) return false;
-  const fields = requiredProperties(item, "kind", "fractions");
-  return !!fields && Object.keys(fields).length === 2 && isRecord(fields.kind) && fields.kind.const === choice.default.kind
-    && isRecord(fields.fractions) && fields.fractions.const === choice.default.fractions;
+  if (!isRecord(item)) return false;
+  // A oneOf wrapper cannot also constrain the submitted object independently.
+  if (item.oneOf !== undefined && Object.keys(item).length !== 1) return false;
+  const alternatives: unknown = item.oneOf === undefined ? [item] : item.oneOf;
+  const kinds = new Set(primitiveTypes.map(choice => choice.default.kind));
+  if (!Array.isArray(alternatives) || alternatives.length !== primitiveTypes.length || kinds.size !== primitiveTypes.length
+    || dateFractions.length !== (kinds.has("date") ? 1 : 0)) return false;
+
+  return primitiveTypes.every(({ key, default: type }) => {
+    if (!isRecord(key) || key.namespace !== "http://www.w3.org/2001/XMLSchema") return false;
+    const keys = Object.keys(type);
+    if (type.kind === "boolean") {
+      if (key.name !== "boolean" || keys.length !== 1) return false;
+    } else if (type.kind !== "date" || key.name !== "dateTime" || type.fractions !== "date"
+      || dateFractions[0]?.value !== type.fractions || keys.length !== 2) return false;
+
+    return alternatives.some(variant => {
+      if (!isRecord(variant) || variant.oneOf !== undefined || variant.additionalProperties !== false
+        || !Array.isArray(variant.required) || variant.required.length !== keys.length) return false;
+      const fields = requiredProperties(variant, ...keys);
+      return !!fields && Object.keys(fields).length === keys.length
+        && Object.entries(type).every(([name, value]) => isRecord(fields[name]) && fields[name].const === value);
+    });
+  });
 }
 
 /** Match the explicit add contract to the choices a single-reference picker can submit. */

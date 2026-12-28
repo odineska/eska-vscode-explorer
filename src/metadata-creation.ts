@@ -9,7 +9,7 @@ import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
-import { accumulationRegister, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleDateOffer, singleReferenceOffer,
+import { accumulationRegister, attributePrimitiveOffer, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleReferenceOffer,
   type Caption, type CreateRequest, type CreateType, type CreationSchema, type CreationPlan, type CreationOption, type CreationKind,
   type NumberQualifiers, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
 
@@ -40,7 +40,7 @@ export function typedCreationKind(capabilities: { metadataCreation?: boolean; re
 /** Trust the offered schema: direct types use the same wizard; legacy named-only profiles retain the fallback. */
 export function creationRoute(schema: CreationSchema, kind: CreationKind): "typed" | "choose" | "regular" | "unsupported" {
   if (kind === "attribute" && accumulationRegister(schema.owner))
-    return singleDateOffer(schema) || singleReferenceOffer(schema, kind, enumReference) ? "typed" : "unsupported";
+    return attributePrimitiveOffer(schema) || singleReferenceOffer(schema, kind, enumReference) ? "typed" : "unsupported";
   if ((kind === "resource" || kind === "dimension") && accumulationRegister(schema.owner)) {
     return schema.writable && schema.kinds.includes(kind) && schema.kindOptions.some(option => option.value === kind)
       && (schema.capabilities.primitiveTypes.length || schema.references.length) ? "typed" : "unsupported";
@@ -77,7 +77,7 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
   const { capabilities: caps, references } = schema, { limits } = caps, { kind, types } = request;
   if (kind === "attribute" && accumulationRegister(schema.owner)) {
     if (types.length !== 1 || creationRoute(schema, kind) !== "typed") return "creationAttributeUnavailable";
-    if (caps.primitiveTypes.length && !isDeepStrictEqual(types[0], caps.primitiveTypes[0]?.default)) return "creationDraftType";
+    if (caps.primitiveTypes.length && !caps.primitiveTypes.some(choice => isDeepStrictEqual(types[0], choice.default))) return "creationDraftType";
   }
   if (!schema.kinds.includes(kind) || !schema.kindOptions.some(option => option.value === kind)) return unsupportedCreation(schema.owner, kind);
   if (!schema.writable) return "propertyLocked";

@@ -168,6 +168,7 @@ function harness(root, options = {}) {
         }
         if (options.referenceObject)
           return items.find(item => item.value?.object === options.referenceObject);
+        if (options.primitiveKind) return items.find(item => item.value?.kind === options.primitiveKind);
         if (settings.canPickMany) return options.composite ? items : [items[0]];
         if (items.every(item => item.value && typeof item.value === 'object' && 'digits' in item.value && !('kind' in item.value)))
           return options.cancel === 'number' ? undefined : items[options.numberProfileIndex ?? 0];
@@ -482,6 +483,126 @@ function accumulationDateSchema(fractions = 'date') {
   return wire;
 }
 
+// Synthetic explicit add contract. The order of alternatives is independent of the picker.
+function accumulationBooleanSchema() {
+  const wire = accumulationDateSchema();
+  wire.capabilities.primitiveTypes.push({ key: { namespace: 'http://www.w3.org/2001/XMLSchema', name: 'boolean' },
+    default: { kind: 'boolean' }, caption: caption('Булево', 'Boolean') });
+  const { types } = wire.requestSchemas.add.properties.request.properties;
+  types.items = { oneOf: [{ type: 'object', additionalProperties: false, required: ['kind'],
+    properties: { kind: { const: 'boolean' } } }, types.items] };
+  return wire;
+}
+
+test('accumulation Boolean requires matching explicit, closed alternatives for one type', () => {
+  const route = wire => creationRoute(creationSchema(wire, wire.owner), 'attribute');
+  assert.equal(route(accumulationBooleanSchema()), 'typed');
+  const single = accumulationBooleanSchema();
+  single.capabilities.primitiveTypes.shift();
+  single.capabilities.dateFractions = [];
+  delete single.capabilities.fieldCaptions.fractions;
+  const singleTypes = single.requestSchemas.add.properties.request.properties.types;
+  singleTypes.items = singleTypes.items.oneOf[0];
+  assert.equal(route(single), 'typed');
+  for (const [name, change] of Object.entries({
+    'absent add': s => { delete s.requestSchemas.add; },
+    'read only': s => { s.writable = false; },
+    'stale snapshot': s => { s.snapshot = hash('stale'); },
+    'mixed reference': s => { s.references = accumulationAttributeSchema('Phase').references; },
+    'wrong namespace': (_, row) => { row.key.namespace = 'xs'; },
+    'wrong key': (_, row) => { row.key.name = 'string'; },
+    'qualified boolean': (_, row) => { row.default.fractions = 'date'; },
+    'duplicate choice': (s, row) => { s.capabilities.primitiveTypes[0] = row; },
+    'multiple selections': (_, row, types) => { types.maxItems = 2; },
+    'only Date allowed': (_, row, types) => { types.items = types.items.oneOf[1]; },
+    'missing Boolean row': s => { s.capabilities.primitiveTypes.pop(); },
+    'unsupported primitive': (_, row, types, item) => {
+      row.default = { kind: 'uuid' }; row.key.name = item.properties.kind.const = 'uuid';
+    },
+    'invalid alternatives': (_, row, types) => { types.items.oneOf = null; },
+    'conflicting wrapper': (_, row, types) => { types.items.type = 'string'; },
+    'nested alternatives': (_, row, types, item) => { item.oneOf = [{ type: 'string' }]; },
+    'duplicated alternative': (_, row, types) => { types.items.oneOf[1] = types.items.oneOf[0]; },
+    'open boolean': (_, row, types, item) => { item.additionalProperties = true; },
+    'optional kind': (_, row, types, item) => { item.required = []; },
+    'wrong constant': (_, row, types, item) => { item.properties.kind.const = 'uuid'; },
+    'extra qualifier': (_, row, types, item) => { item.properties.fractions = { const: 'date' }; },
+    'wrong Date precision': (_, row, types) => { types.items.oneOf[1].properties.fractions.const = 'time'; },
+  })) {
+    const wire = accumulationBooleanSchema(), { types } = wire.requestSchemas.add.properties.request.properties;
+    change(wire, wire.capabilities.primitiveTypes[1], types, types.items.oneOf[0]);
+    assert.equal(route(wire), 'unsupported', name);
+  }
+});
+
+for (const locale of ['ru-RU', 'en-US']) test(`accumulation Boolean preserves picker order and applies only the selected row: ${locale}`, async t => {
+  const ru = locale === 'ru-RU';
+  const date = { kind: 'date', fractions: 'date' }, flag = { kind: 'boolean' };
+  const rows = [
+    { label: ru ? 'Дата' : 'Date', description: ru ? 'Состав даты: Дата' : 'Date fractions: Date', value: date },
+    { label: ru ? 'Булево' : 'Boolean', value: flag },
+  ];
+  for (const flagFirst of [false, true]) for (const reverseSchema of [false, true]) for (const type of [flag, date]) {
+    const wire = accumulationBooleanSchema();
+    if (flagFirst) wire.capabilities.primitiveTypes.reverse();
+    if (reverseSchema) wire.requestSchemas.add.properties.request.properties.types.items.oneOf.reverse();
+    const name = type === flag ? 'ProbeBoolean' : 'ProbeDate';
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale, primitiveKind: type.kind,
+      inputs: [name, '', ''] });
+    assert.equal(await value.run(), 'opaque-new-object');
+    assert.deepEqual(value.schemas, [{ owner: wire.owner, kind: 'attribute' }]);
+    assert.deepEqual(value.calls, ['metadata/creationSchema', 'input', 'pick', 'input', 'input', 'metadata/previewCreate', 'metadata/create']);
+    assert.equal(value.pickPrompts[0].canPickMany, false);
+    assert.deepEqual(value.picks, [flagFirst ? [...rows].reverse() : rows]);
+    assert.deepEqual(value.requests, [{ ...request, owner: wire.owner, name, types: [type] }]);
+    assert.equal(reviewType(value), type === flag ? (ru ? 'Тип: Булево' : 'Type: Boolean')
+      : (ru ? 'Тип: Дата (Состав даты: Дата)' : 'Type: Date (Date fractions: Date)'));
+    assert.deepEqual(value.writes, [{ prepared: value.plans[0].prepared }]);
+  }
+});
+
+test('accumulation Boolean malformed offers stop before input, preview or write', async t => {
+  for (const change of [
+    s => { s.capabilities.primitiveTypes[1].default = null; },
+    s => { delete s.capabilities.primitiveTypes[1].caption['ru-RU']; },
+    s => { s.requestSchemas.add.properties.request.properties.types.items.oneOf[0] = null; },
+    s => { s.requestSchemas.add.properties.request.properties.types.items.oneOf.pop(); },
+  ]) {
+    const wire = accumulationBooleanSchema();
+    change(wire);
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute' });
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.calls, ['metadata/creationSchema', 'error']);
+    assert.deepEqual(await readFile(value.file), original);
+  }
+});
+
+test('accumulation Boolean cancel, stale source and substituted plan never write', async t => {
+  for (const options of [{ xml: true, cancel: 'review' }, { changed: true },
+    { preview(plan) { plan.prepared.request.types = [{ kind: 'date', fractions: 'date' }]; } }]) {
+    const value = await draftWizard(t, { registerSchema: accumulationBooleanSchema(), initialKind: 'attribute',
+      primitiveKind: 'boolean', ...options });
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.requests.map(r => r.types), [[{ kind: 'boolean' }]]);
+    assert.deepEqual(value.writes, []);
+    assert.equal(value.diffs.length, options.xml ? 1 : 0);
+    assert.equal(value.panels.length, options.preview ? 0 : options.changed ? 2 : 1);
+    assert.deepEqual(await readFile(value.file), options.changed ? Buffer.from('changed') : original);
+  }
+});
+
+test('accumulation Boolean rejects a qualified or composite selection even with both rows available', async t => {
+  const flag = { kind: 'boolean' }, date = { kind: 'date', fractions: 'date' };
+  for (const types of [[{ ...flag, fractions: 'date' }], [flag, date], [date, flag], [flag, flag]]) {
+    const value = await draftWizard(t, { registerSchema: accumulationBooleanSchema(), initialKind: 'attribute' });
+    value.api.window.showQuickPick = async () => types.map(value => ({ value }));
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.requests, []);
+    assert.deepEqual(value.writes, []);
+    assert.deepEqual(await readFile(value.file), original);
+  }
+});
+
 test('accumulation Date requires one matching primitive, qualifier and closed add item', () => {
   const route = wire => creationRoute(creationSchema(wire, wire.owner), 'attribute');
   assert.equal(route(accumulationDateSchema()), 'typed');
@@ -639,15 +760,19 @@ test('accumulation Date cancellation, including after explicit XML comparison, l
   }
 });
 
-test('rechecking the same Date offer keeps the draft and confirms a fresh plan separately', async t => {
-  const wire = accumulationDateSchema();
+for (const title of ['Date', 'Boolean']) test(`rechecking ${title} keeps the draft and confirms a fresh plan separately`, async t => {
+  const wire = title === 'Date' ? accumulationDateSchema() : accumulationBooleanSchema();
+  const type = wire.capabilities.primitiveTypes.at(-1).default;
+  const name = 'Probe' + title, synonym = title === 'Date' ? 'Дата' : 'Флаг';
   const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale: 'en-US',
-    inputs: ['ProbeDate', 'Дата', 'Comment'],
+    primitiveKind: type.kind, inputs: [name, synonym, 'Comment'],
     async panel(_panel, n) {
       if (n === 1) await writeFile(value.file, external);
       return n <= 3 ? 'accept' : 'cancel';
     },
     refresh(next) {
+      next.capabilities = structuredClone(next.capabilities);
+      next.capabilities.primitiveTypes.reverse();
       next.requestSchemas = structuredClone(next.requestSchemas);
       next.requestSchemas.add.properties.request.properties.snapshot.const = next.snapshot;
     },
@@ -657,18 +782,22 @@ test('rechecking the same Date offer keeps the draft and confirms a fresh plan s
   assert.deepEqual(value.schemas, Array(2).fill({ owner: wire.owner, kind: 'attribute' }));
   assert.equal(value.picks.length, 1);
   assert.equal(value.inputPrompts.length, 3);
-  const first = { owner: wire.owner, snapshot: wire.snapshot, kind: 'attribute', name: 'ProbeDate',
-    types: [{ kind: 'date', fractions: 'date' }], synonyms: [{ language: 'ru', content: 'Дата' }], comment: 'Comment' };
+  const first = { owner: wire.owner, snapshot: wire.snapshot, kind: 'attribute', name,
+    types: [type], synonyms: [{ language: 'ru', content: synonym }], comment: 'Comment' };
   assert.deepEqual(value.requests, [first, { ...first, snapshot: hash(external) }]);
   assert.deepEqual(value.writes, [{ prepared: value.plans[1].prepared }]);
   assert.equal(hash(await readFile(value.file)), value.plans[1].prepared.expectedOutputSnapshot);
 });
 
-test('an accumulation draft never switches between Date, EnumRef or a different precision on recheck', async t => {
-  const date = accumulationDateSchema(), enumeration = accumulationAttributeSchema('Phase');
+test('a withdrawn or malformed accumulation offer never switches type or precision on recheck', async t => {
+  const date = accumulationDateSchema(), enumeration = accumulationAttributeSchema('Phase'), flag = accumulationBooleanSchema();
+  const malformed = accumulationBooleanSchema();
+  malformed.requestSchemas.add.properties.request.properties.types.items.oneOf[0].additionalProperties = true;
   for (const [first, next] of [[date, enumeration], [enumeration, date], [date, accumulationDateSchema('dateTime')],
+    [flag, date], [flag, enumeration], [flag, malformed], [flag, { ...flag, requestSchemas: undefined }],
     [date, { ...date, requestSchemas: undefined }]]) {
     const value = await draftWizard(t, { registerSchema: first, initialKind: 'attribute', locale: 'en-US',
+      primitiveKind: first === flag ? 'boolean' : undefined,
       referenceObject: first.references[0]?.object,
       preview() { throw new ExplorerError('requestFailed', 'stale_generation'); },
       refresh(schema) { Object.assign(schema, next); },
@@ -679,7 +808,9 @@ test('an accumulation draft never switches between Date, EnumRef or a different 
     assert.deepEqual(value.panels.map(p => p.accept), ['Recheck draft', null]);
     assert.equal(value.picks.length, 1);
     assert.equal(value.requests.length, 1);
+    if (first === flag) assert.deepEqual(value.requests[0].types, [{ kind: 'boolean' }]);
     assert.deepEqual(value.writes, []);
+    assert.deepEqual(await readFile(value.file), original);
   }
 });
 
