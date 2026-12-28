@@ -5,6 +5,7 @@ import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { creationCapability, creationSchema, creationPlan, creationPreview } from '../out/metadata-creation-protocol.js';
 import { MetadataCreation, typedCreationKind, creationRoute, creationSchemaParams } from '../out/metadata-creation.js';
+import { message } from '../out/messages.js';
 import { MetadataTree, parseNode } from '../out/tree.js';
 import { Connection } from '../out/connection.js';
 import { ExplorerError } from '../out/protocol.js';
@@ -281,6 +282,24 @@ function reviewType(value) {
   return value.reviews[0].split('\n').find(line => /^(Тип|Type):/.test(line));
 }
 
+const reviewNotice = caption('Новый элемент добавится в исходник владельца. База не обновится.',
+  'Adds a declaration to the owner’s source. The infobase is not updated.');
+const conflictNotice = caption(
+  'Исходник изменился. Элемент не создан. Проверьте черновик по актуальным файлам и просмотрите новое сравнение перед подтверждением.',
+  'The source changed. The item was not created. Recheck the draft against the latest files, then review the new comparison before confirming.');
+
+function assertDraftPanel(value, index, locale, notice, recheck = false) {
+  const [owner, effect, ...fields] = value.reviews[0].split('\n');
+  const ru = locale === 'ru-RU';
+  assert.equal(owner, ru ? 'Владелец: Товары' : 'Owner: Товары');
+  assert.equal(effect, reviewNotice[locale]);
+  assert.deepEqual(value.panels[index], {
+    type: 'review', title: value.panels[0].title, detail: [notice, '', owner, ...fields].join('\n'),
+    accept: recheck ? (ru ? 'Проверить черновик' : 'Recheck draft') : null,
+    cancel: ru ? 'Отмена' : 'Cancel', source: undefined, kind: undefined,
+  });
+}
+
 const numberType = ({ digits, fractionDigits, nonNegative }) => ({ kind: 'number', digits, fractionDigits, nonNegative });
 const monthNumbers = [{ digits: 5, fractionDigits: 2, nonNegative: true }];
 const positionNumbers = [{ digits: 15, fractionDigits: 2, nonNegative: false }, { digits: 10, fractionDigits: 4, nonNegative: true }];
@@ -555,8 +574,15 @@ for (const locale of ['ru-RU', 'en-US']) test(`accumulation Boolean preserves pi
     assert.equal(value.pickPrompts[0].canPickMany, false);
     assert.deepEqual(value.picks, [flagFirst ? [...rows].reverse() : rows]);
     assert.deepEqual(value.requests, [{ ...request, owner: wire.owner, name, types: [type] }]);
-    assert.equal(reviewType(value), type === flag ? (ru ? 'Тип: Булево' : 'Type: Boolean')
-      : (ru ? 'Тип: Дата (Состав даты: Дата)' : 'Type: Date (Date fractions: Date)'));
+    const typeLine = type === flag ? (ru ? 'Тип: Булево' : 'Type: Boolean')
+      : (ru ? 'Тип: Дата (Состав даты: Дата)' : 'Type: Date (Date fractions: Date)');
+    assert.deepEqual(value.panels, [{
+      type: 'review', title: (ru ? 'Реквизит: ' : 'Attribute: ') + name,
+      detail: [ru ? 'Владелец: Товары' : 'Owner: Товары', reviewNotice[locale], typeLine].join('\n'),
+      accept: ru ? 'Создать' : 'Create', cancel: ru ? 'Отмена' : 'Cancel',
+      source: ru ? 'Сравнить XML' : 'Compare XML', kind: ru ? 'Создание элемента метаданных' : 'Create a metadata item',
+    }]);
+    assert.deepEqual(value.diffs, []);
     assert.deepEqual(value.writes, [{ prepared: value.plans[0].prepared }]);
   }
 });
@@ -787,6 +813,37 @@ for (const title of ['Date', 'Boolean']) test(`rechecking ${title} keeps the dra
   assert.deepEqual(value.requests, [first, { ...first, snapshot: hash(external) }]);
   assert.deepEqual(value.writes, [{ prepared: value.plans[1].prepared }]);
   assert.equal(hash(await readFile(value.file)), value.plans[1].prepared.expectedOutputSnapshot);
+});
+
+for (const locale of ['ru-RU', 'en-US']) test(`withdrawn Boolean offer preserves the draft and external XML: ${locale}`, async t => {
+  const ru = locale === 'ru-RU', wire = accumulationBooleanSchema();
+  const replaced = Buffer.from(original.toString().replace('</Properties>', '<Attribute><Name>ProbeDate</Name></Attribute></Properties>'));
+  const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale, primitiveKind: 'boolean',
+    inputs: ['ProbeBoolean', 'Alias', 'Note'],
+    async panel(_panel, n) {
+      if (n === 1) await writeFile(value.file, replaced);
+      return n <= 2 ? 'accept' : 'cancel';
+    },
+    refresh(next) {
+      assert.equal(next.snapshot, hash(replaced));
+      next.writable = false;
+      next.capabilities = accumulationAttributeSchema().capabilities;
+      delete next.requestSchemas;
+    },
+  });
+  assert.equal(await value.run(), undefined);
+  assert.deepEqual(value.schemas, Array(2).fill({ owner: wire.owner, kind: 'attribute' }));
+  assert.deepEqual(value.calls, ['metadata/creationSchema', 'input', 'pick', 'input', 'input', 'metadata/previewCreate', 'metadata/creationSchema']);
+  assert.deepEqual(value.requests[0].types, [{ kind: 'boolean' }]);
+  assert.equal(value.panels.length, 3);
+  assert.equal(value.panels[0].title, ru ? 'Реквизит: ProbeBoolean' : 'Attribute: ProbeBoolean');
+  assert.equal(value.reviews[0], ru
+    ? `Владелец: Товары\n${reviewNotice[locale]}\nТип: Булево\nСиноним (ru): Alias\nКомментарий: Note`
+    : `Owner: Товары\n${reviewNotice[locale]}\nType: Boolean\nSynonym (ru): Alias\nComment: Note`);
+  assertDraftPanel(value, 1, locale, conflictNotice[locale], true);
+  assertDraftPanel(value, 2, locale, ru ? 'В этот регистр нельзя добавить реквизит.' : 'Cannot add an attribute to this register.');
+  assert.deepEqual(value.writes, []);
+  assert.deepEqual(await readFile(value.file), replaced);
 });
 
 test('a withdrawn or malformed accumulation offer never switches type or precision on recheck', async t => {
@@ -1093,9 +1150,12 @@ for (const locale of ['ru-RU', 'en-US']) for (const conflict of ['owner', 'refer
     assert.deepEqual(fresh.synonyms, [{ language: 'ru', content: 'Синоним' }]);
     assert.equal(fresh.comment, 'Comment & <>');
     assert.deepEqual(fresh.types, reference ? [{ kind: 'reference', object: 'opaque-reference' }] : [{ kind: 'date', fractions: 'date' }]);
-    assert.ok(value.panels.every(p => p.title.endsWith(': Field') && p.detail.endsWith(value.reviews[0])));
-    assert.match(value.reviews[1], conflict === 'dirty' ? /несохранённые изменения|unsaved changes/ : /Исходник изменился|The source changed/);
-    assert.equal(value.panels[1].source, undefined);
+    assert.ok(value.panels.every(p => p.title.endsWith(': Field')));
+    const dirtyNotice = ru
+      ? 'В редакторе XML есть несохранённые изменения. Элемент не создан. Сохраните или отмените изменения, затем проверьте черновик.'
+      : 'The XML editor has unsaved changes. The item was not created. Save or undo the changes, then recheck the draft.';
+    assertDraftPanel(value, 1, locale, conflict === 'dirty' ? dirtyNotice : conflictNotice[locale], true);
+    assert.equal(value.reviews[2], message(locale, 'creationDraftReady') + '\n\n' + value.reviews[0]);
     assert.equal(value.diffs.length, 2);
     assert.notEqual(value.diffs[0].uri, value.diffs[1].uri);
     assert.equal(value.diffs[1].before, bytes.toString().slice(1));
@@ -1124,21 +1184,27 @@ for (const cancel of ['close', 'cancel', 'fresh']) test(`cancel ${cancel} after 
   assert.deepEqual(await readFile(value.file), external);
 });
 
-for (const [name, options, change, expected] of [
-  ['kind', dateOptions, s => { s.kinds = ['resource']; }, /Создание недоступно/],
-  ['locked', dateOptions, s => { s.writable = false; }, /Редактирование/],
-  ['primitive', dateOptions, s => { s.capabilities.primitiveTypes = []; }, /не поддерживает/],
-  ['fractions', dateOptions, s => { s.capabilities.dateFractions = [datePart('dateTime')]; }, /состав даты/],
-  ['reference', { ...dateOptions, referenceObject: 'opaque-reference' }, s => s.references.shift(), /Выбранная ссылка/],
-  ['group', { register: true, compositeGroup: true }, s => { s.capabilities.sameFamilyReferenceCombinations = []; }, /не поддерживает/],
-  ['singleOnly', { composite: true }, s => { s.capabilities.primitiveTypes[0].singleOnly = true; }, /не поддерживает/],
-  ['language', { inputs: ['Field', 'Alias', ''] }, s => { s.languages = []; }, /Язык синонима/],
+for (const locale of ['ru-RU', 'en-US']) for (const [name, options, change, expected, ...args] of [
+  ['kind', dateOptions, s => { s.kinds = ['resource']; }, 'creationUnsupported'],
+  ['resource', { registerSchema: accumulationResourceSchema(), initialKind: 'resource' },
+    s => { s.kinds = ['dimension']; s.kindOptions = [option('dimension')]; }, 'creationResourceUnavailable'],
+  ['dimension', { registerSchema: { ...accumulationResourceSchema(false), writable: true, kinds: ['dimension'],
+    kindOptions: [option('dimension')], references: schema().references }, initialKind: 'dimension' },
+    s => { s.kinds = ['resource']; s.kindOptions = [option('resource')]; }, 'creationDimensionUnavailable'],
+  ['locked', dateOptions, s => { s.writable = false; }, 'propertyLocked'],
+  ['primitive', dateOptions, s => { s.capabilities.primitiveTypes = []; }, 'creationDraftType'],
+  ['fractions', dateOptions, s => { s.capabilities.dateFractions = [datePart('dateTime')]; }, 'creationDraftDate'],
+  ['reference', { ...dateOptions, referenceObject: 'opaque-reference' }, s => s.references.shift(), 'creationDraftReference'],
+  ['group', { register: true, compositeGroup: true }, s => { s.capabilities.sameFamilyReferenceCombinations = []; }, 'creationDraftType'],
+  ['singleOnly', { composite: true }, s => { s.capabilities.primitiveTypes[0].singleOnly = true; }, 'creationDraftType'],
+  ['name', dateOptions, s => { s.capabilities.limits.nameUtf16Max = 3; }, 'creationNameLength', '3'],
+  ['language', { inputs: ['Field', 'Alias', ''] }, s => { s.languages = []; }, 'creationDraftLanguage'],
   ['length', { primitiveTypes: [{ kind: 'string', length: 10, fixed: false }], inputs: ['Field', '120', '', ''] },
-    s => { s.capabilities.limits.stringLengthMax = 119; }, /не поддерживает/],
+    s => { s.capabilities.limits.stringLengthMax = 119; }, 'creationDraftType'],
   ['number profile', { register: true, primitiveTypes: [numberType(positionNumbers[0])], numberQualifiers: positionNumbers, numberProfileIndex: 1 },
-    s => { s.capabilities.numberQualifiers.pop(); }, /не поддерживает/],
-]) test(`incompatible draft only offers cancel after schema changes: ${name}`, async t => {
-  const value = await draftWizard(t, { ...options, refresh: change, panel(_panel, n, { setDirty }) {
+    s => { s.capabilities.numberQualifiers.pop(); }, 'creationDraftType'],
+]) test(`incompatible draft only offers cancel after schema changes: ${name} ${locale}`, async t => {
+  const value = await draftWizard(t, { ...options, locale, refresh: change, panel(_panel, n, { setDirty }) {
     setDirty(n === 1);
     return n <= 2 ? 'accept' : 'cancel';
   } });
@@ -1146,8 +1212,8 @@ for (const [name, options, change, expected] of [
   assert.equal(value.schemas.length, 2);
   assert.equal(value.requests.length, 1);
   assert.equal(value.writes.length, 0);
-  assert.equal(value.panels[2].accept, null);
-  assert.match(value.reviews[2], expected);
+  assert.equal(value.panels.length, 3);
+  assertDraftPanel(value, 2, locale, message(locale, expected, ...args));
   assert.deepEqual(await readFile(value.file), original);
 });
 
@@ -1193,15 +1259,18 @@ for (const outcome of ['sourceChanged', 'timeout', 'connectionLost', 'bad acknow
   });
 }
 
-for (const removed of ['reference', 'owner']) test(`a declaration removed from the root blocks the reviewed plan: ${removed}`, async t => {
-  const value = await draftWizard(t, { ...dateOptions, referenceObject: 'opaque-reference', commit() {
-    if (removed === 'owner') throw new ExplorerError('sourceMissing', 'unknown_object', { objectId: value.requests[0].owner });
-    throw new ExplorerError('requestFailed', 'creation_invalid', { field: 'types', reason: 'unknown_reference' });
-  } });
+for (const locale of ['ru-RU', 'en-US']) for (const [reason, error, expected] of [
+  ['owner removed', new ExplorerError('sourceMissing', 'unknown_object', { objectId: 'information-register:Codes' }), 'creationDraftOwner'],
+  ['owner unsupported', new ExplorerError('requestFailed', 'creation_unsupported_owner'), 'creationUnsupported'],
+  ['reference removed', new ExplorerError('requestFailed', 'creation_invalid', { field: 'types', reason: 'unknown_reference' }), 'creationDraftReference'],
+  ['type unsupported', new ExplorerError('requestFailed', 'creation_invalid', { field: 'types', reason: 'unsupported_type' }), 'creationDraftType'],
+]) test(`rejected create only offers cancel: ${reason} ${locale}`, async t => {
+  const value = await draftWizard(t, { ...dateOptions, locale, referenceObject: 'opaque-reference', commit() { throw error; } });
   assert.equal(await value.run(), undefined);
-  assert.deepEqual(value.panels.map(panel => panel.accept), ['Создать', null]);
-  assert.match(value.reviews[1], removed === 'owner' ? /Владельца больше нет/ : /Выбранная ссылка больше недоступна/);
-  assert.equal(value.writes.length, 1);
+  assert.deepEqual(value.panels.map(panel => panel.accept), [locale === 'ru-RU' ? 'Создать' : 'Create', null]);
+  assertDraftPanel(value, 1, locale, message(locale, expected));
+  assert.equal(value.requests.length, 1);
+  assert.deepEqual(value.writes, [{ prepared: value.plans[0].prepared }]);
   assert.deepEqual(await readFile(value.file), original);
 });
 

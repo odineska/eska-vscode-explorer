@@ -63,7 +63,11 @@ exports.run = async function () {
         const text = id => draft.evaluate('document.getElementById(' + JSON.stringify(id) + ').textContent');
         await until(async () => (await text('changes')).startsWith('The XML editor has unsaved changes'), 'dirty draft');
         assert.equal(await text('title'), reviewTitle);
-        assert.ok((await text('changes')).endsWith(reviewDetail), 'draft retains original details');
+        const [owner, effect, ...fields] = reviewDetail.split('\n');
+        assert.equal(effect, 'Adds a declaration to the owner’s source. The infobase is not updated.');
+        const [notice, ...details] = (await text('changes')).split('\n');
+        assert.ok(notice.includes('The item was not created.'));
+        assert.deepEqual(details, ['', owner, ...fields]);
         assert.equal(await draft.evaluate('document.getElementById("source").hidden'), true);
         assert.equal(await text('accept'), 'Recheck draft');
         assert.equal(await draft.evaluate('document.getElementById("accept").disabled'), false);

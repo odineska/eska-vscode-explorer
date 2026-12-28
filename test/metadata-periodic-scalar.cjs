@@ -124,7 +124,12 @@ exports.guard = async ({ file, result, original, ru, dirty, reviewTitle, reviewD
       await until(async () => (await text('changes')).startsWith(expected), 'visible ' + result.guard + ' draft');
       assert.equal(await text('title'), reviewTitle);
       result.message = await text('changes');
-      assert.ok(result.message.endsWith(reviewDetail), 'draft retains original details');
+      const [owner, effect, ...fields] = reviewDetail.split('\n');
+      assert.equal(effect, ru ? 'Новый элемент добавится в исходник владельца. База не обновится.'
+        : 'Adds a declaration to the owner’s source. The infobase is not updated.');
+      const [notice, ...details] = result.message.split('\n');
+      assert.ok(notice.includes(ru ? 'Элемент не создан.' : 'The item was not created.'));
+      assert.deepEqual(details, ['', owner, ...fields]);
       assert.equal(await draft.evaluate('document.getElementById("source").hidden'), true);
       assert.equal(await text('accept'), ru ? 'Проверить черновик' : 'Recheck draft');
       assert.equal(await draft.evaluate('document.getElementById("accept").disabled'), false);

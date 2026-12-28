@@ -214,7 +214,7 @@ export class MetadataCreation implements vscode.Disposable {
       const showDraft = (issue: MessageKey) => {
         const notice = message(language, issue, String(schema.capabilities.limits.nameUtf16Max));
         const action = issue === "creationDraftConflict" || issue === "creationDraftDirty" ? message(language, "creationRecheck") : null;
-        return this.review.show(review.title, notice + "\n\n" + review.detail, action, cancel);
+        return this.review.show(review.title, notice + "\n\n" + review.draftDetail, action, cancel);
       };
       for (let recheck = false; ; recheck = true) {
         committing = false;
@@ -285,13 +285,17 @@ export class MetadataCreation implements vscode.Disposable {
       if (!mode) throw new ExplorerError("protocolInvalid");
       return `${name} (${mode.caption[language]}, ${labels.length![language]} ${type.length})`;
     });
-    const detail = [
-      message(language, "creationReviewNotice", ownerLabel),
+    const owner = message(language, "creationOwner", ownerLabel);
+    const fields = [
       types.length && `${labels.type![language]}: ${types.join(", ")}`,
       ...request.synonyms.map(value => `${labels.synonym![language]} (${value.language}): ${value.content}`),
       request.comment && `${labels.comment![language]}: ${request.comment}`,
-    ].filter(Boolean).join("\n");
-    return { title, detail };
+    ].filter(Boolean);
+    return {
+      title,
+      detail: [owner, message(language, "creationReviewNotice"), ...fields].join("\n"),
+      draftDetail: [owner, ...fields].join("\n"),
+    };
   }
 
   private async confirm(title: string, detail: string, preview: { before: string; after: string }, language: Language): Promise<boolean> {
