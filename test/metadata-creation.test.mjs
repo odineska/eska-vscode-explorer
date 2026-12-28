@@ -513,6 +513,59 @@ function accumulationBooleanSchema() {
   return wire;
 }
 
+function accumulationNumberSchema(profile = positionNumbers[0]) {
+  const wire = accumulationBooleanSchema(), caps = wire.capabilities;
+  const { primitiveTypes, numberQualifiers, allowedSign, fieldCaptions } = numberSchema([profile]).capabilities;
+  const [row] = primitiveTypes;
+  row.key = { namespace: 'http://www.w3.org/2001/XMLSchema', name: 'decimal' };
+  caps.primitiveTypes.push(row);
+  Object.assign(caps, { numberQualifiers, allowedSign });
+  caps.limits.numberDigitsMin = caps.limits.numberDigitsMax = profile.digits;
+  for (const key of ['digits', 'fractionDigits', 'nonNegative']) caps.fieldCaptions[key] = fieldCaptions[key];
+  const { types } = wire.requestSchemas.add.properties.request.properties;
+  types.items.oneOf.unshift({ type: 'object', additionalProperties: false, required: Object.keys(row.default),
+    properties: Object.fromEntries(Object.entries(row.default).map(([key, value]) => [key, { const: value }])) });
+  return wire;
+}
+
+for (const locale of ['ru-RU', 'en-US']) test(`accumulation Number uses one complete localized row from the schema: ${locale}`, async t => {
+  for (const profiles of [positionNumbers, monthNumbers]) {
+    const type = numberType(profiles[0]), description = numberProfileCaptions.get(profiles)[0][locale];
+    const wire = accumulationNumberSchema(profiles[0]);
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale, primitiveKind: 'number' });
+    assert.equal(await value.run(), 'opaque-new-object');
+    assert.deepEqual(value.calls, ['metadata/creationSchema', 'input', 'pick', 'input', 'input', 'metadata/previewCreate', 'metadata/create']);
+    assert.equal(value.pickPrompts[0].canPickMany, false);
+    assert.deepEqual(value.picks[0].map(row => row.value.kind), ['date', 'boolean', 'number']);
+    const label = primitiveCaptions.number[locale];
+    assert.deepEqual(value.picks[0][2], { label, description, value: type });
+    assert.equal(value.reviews[0].split('\n')[2], `${wire.capabilities.fieldCaptions.type[locale]}: ${label} (${description})`);
+    assert.deepEqual(value.requests[0].types, [type]);
+    assert.deepEqual(value.writes, [{ prepared: value.plans[0].prepared }]);
+  }
+});
+
+test('inconsistent or ambiguous accumulation Number offers stop before the wizard', async t => {
+  for (const change of [
+    caps => { caps.primitiveTypes[2].key.name = 'integer'; },
+    caps => { caps.primitiveTypes[2].default.extra = true; },
+    caps => { delete caps.numberQualifiers; },
+    caps => { caps.numberQualifiers[0].fractionDigits++; },
+    caps => { caps.numberQualifiers.push({ ...caps.numberQualifiers[0], fractionDigits: 0 }); },
+    caps => { caps.allowedSign.push(signMode(true)); },
+    caps => { delete caps.fieldCaptions.digits['en-US']; },
+    (_, item) => { item.properties.nonNegative.const = true; },
+    (_, item) => { item.properties.digits = { minimum: 1 }; },
+    (_, item) => { item.required = ['kind', 'digits', 'fractionDigits']; },
+  ]) {
+    const wire = accumulationNumberSchema();
+    change(wire.capabilities, wire.requestSchemas.add.properties.request.properties.types.items.oneOf[0]);
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute' });
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.calls, ['metadata/creationSchema', 'error']);
+  }
+});
+
 test('accumulation Boolean requires matching explicit, closed alternatives for one type', () => {
   const route = wire => creationRoute(creationSchema(wire, wire.owner), 'attribute');
   assert.equal(route(accumulationBooleanSchema()), 'typed');
@@ -848,13 +901,14 @@ for (const locale of ['ru-RU', 'en-US']) test(`withdrawn Boolean offer preserves
 
 test('a withdrawn or malformed accumulation offer never switches type or precision on recheck', async t => {
   const date = accumulationDateSchema(), enumeration = accumulationAttributeSchema('Phase'), flag = accumulationBooleanSchema();
+  const number = accumulationNumberSchema();
   const malformed = accumulationBooleanSchema();
   malformed.requestSchemas.add.properties.request.properties.types.items.oneOf[0].additionalProperties = true;
   for (const [first, next] of [[date, enumeration], [enumeration, date], [date, accumulationDateSchema('dateTime')],
     [flag, date], [flag, enumeration], [flag, malformed], [flag, { ...flag, requestSchemas: undefined }],
-    [date, { ...date, requestSchemas: undefined }]]) {
+    [date, { ...date, requestSchemas: undefined }], [number, flag], [number, accumulationNumberSchema(monthNumbers[0])]]) {
     const value = await draftWizard(t, { registerSchema: first, initialKind: 'attribute', locale: 'en-US',
-      primitiveKind: first === flag ? 'boolean' : undefined,
+      primitiveKind: first === flag ? 'boolean' : first === number ? 'number' : undefined,
       referenceObject: first.references[0]?.object,
       preview() { throw new ExplorerError('requestFailed', 'stale_generation'); },
       refresh(schema) { Object.assign(schema, next); },
@@ -866,6 +920,7 @@ test('a withdrawn or malformed accumulation offer never switches type or precisi
     assert.equal(value.picks.length, 1);
     assert.equal(value.requests.length, 1);
     if (first === flag) assert.deepEqual(value.requests[0].types, [{ kind: 'boolean' }]);
+    if (first === number) assert.deepEqual(value.requests[0].types, [numberType(positionNumbers[0])]);
     assert.deepEqual(value.writes, []);
     assert.deepEqual(await readFile(value.file), original);
   }

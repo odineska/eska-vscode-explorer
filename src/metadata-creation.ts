@@ -342,6 +342,7 @@ export class MetadataCreation implements vscode.Disposable {
       label: this.caption(value.caption, prompt.language), value: value.default,
       ...(value.singleOnly ? { singleOnly: true } : {}),
       ...(attribute && value.default.kind === "date" ? { description: dateCaption(caps, value.default, prompt.language) } : {}),
+      ...(attribute && value.default.kind === "number" ? { description: numberCaption(caps, value.default, prompt.language) } : {}),
     }));
     for (const group of caps.sameFamilyReferenceCombinations ?? []) {
       const count = groupReferences(schema, group).length;
@@ -370,7 +371,7 @@ export class MetadataCreation implements vscode.Disposable {
       prompt.check();
       picked = (Array.isArray(pick) ? pick : pick ? [pick] : []).filter((row): row is Item => "value" in row || "group" in row);
       if (!picked.length) throw new ExplorerError("cancelled");
-      // Each accepted attribute row is a complete type, including the exact Date qualifier.
+      // Each accepted attribute row includes all its fixed qualifiers.
       if (attribute) {
         const [item] = picked;
         if (picked.length !== 1 || !item || !("value" in item)) throw new ExplorerError("protocolInvalid");

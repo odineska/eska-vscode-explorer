@@ -121,7 +121,7 @@ function singleTypeItem(schema: CreationSchema, kind: CreationKind): unknown {
 
 /** Each row must be a complete, closed alternative for the one type the picker submits. */
 export function attributePrimitiveOffer(schema: CreationSchema): boolean {
-  const { primitiveTypes, dateFractions } = schema.capabilities;
+  const { primitiveTypes, dateFractions, numberQualifiers, allowedSign } = schema.capabilities;
   if (schema.references.length || !primitiveTypes.length) return false;
   const item = singleTypeItem(schema, "attribute");
   if (!isRecord(item)) return false;
@@ -137,6 +137,9 @@ export function attributePrimitiveOffer(schema: CreationSchema): boolean {
     const keys = Object.keys(type);
     if (type.kind === "boolean") {
       if (key.name !== "boolean" || keys.length !== 1) return false;
+    } else if (type.kind === "number") {
+      // creationSchema already matched the first profile to the default. The row must be the only profile.
+      if (key.name !== "decimal" || keys.length !== 4 || numberQualifiers?.length !== 1 || allowedSign.length !== 1) return false;
     } else if (type.kind !== "date" || key.name !== "dateTime" || type.fractions !== "date"
       || dateFractions[0]?.value !== type.fractions || keys.length !== 2) return false;
 
