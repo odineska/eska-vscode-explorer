@@ -55,17 +55,29 @@ test("owned server cancellation reaps a peer which ignores normal termination", 
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
-test("owned server explicitly selects stdio instead of the upstream shared backend", { skip: process.platform === "win32" }, async t => {
+test("owned stdio server does not inherit worktree bindings for the shared backend", { skip: process.platform === "win32" }, async t => {
   const root = await fixture(t), file = join(root, "server"), logs = [];
-  await writeFile(file, `#!${process.execPath}\nprocess.stdout.write(JSON.stringify(process.argv.slice(2)));\n`);
+  await writeFile(file, `#!${process.execPath}
+process.stdout.write(JSON.stringify({ args: process.argv.slice(2), log: process.env.BSL_LOG,
+  bindings: process.env.BSL_WORKTREE_EXTENSIONS }));\n`);
   await chmod(file, 0o755);
-  const owner = new LanguageProcess(file, root, value => logs.push(value), () => {});
+  const original = process.env.BSL_WORKTREE_EXTENSIONS;
+  const bindings = '["Demo=/another/worktree"]';
+  let owner;
+  try {
+    process.env.BSL_WORKTREE_EXTENSIONS = bindings;
+    owner = new LanguageProcess(file, root, value => logs.push(value), () => {});
+    assert.equal(process.env.BSL_WORKTREE_EXTENSIONS, bindings);
+  } finally {
+    if (original === undefined) delete process.env.BSL_WORKTREE_EXTENSIONS;
+    else process.env.BSL_WORKTREE_EXTENSIONS = original;
+  }
   deferCleanup(t, () => owner.stop());
   const chunks = [];
   owner.child.stdout.on("data", chunk => chunks.push(chunk));
   await owner.closed;
   const expected = ["lsp", "--mode", "stdio"];
-  assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), expected);
+  assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), { args: expected, log: "warn" });
   assert.deepEqual(JSON.parse(logs.find(value => value.includes("language_process_start"))).args, expected);
 });
 

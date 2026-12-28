@@ -16,8 +16,12 @@ export class LanguageProcess {
     assertCurrent(signal);
     // Upstream auto mode may share a backend; this owner must retain its own stdio process.
     const args = ["lsp", "--mode", "stdio"];
-    this.child = spawn(executable, args, { cwd, shell: false, windowsHide: true, stdio: "pipe",
-      env: { ...process.env, BSL_LOG: "warn" } });
+    const env: NodeJS.ProcessEnv = { ...process.env, BSL_LOG: "warn" };
+    // Since 0.4.11 even an empty broker-only binding aborts stdio before initialize.
+    for (const key of Object.keys(env)) {
+      if ((process.platform === "win32" ? key.toUpperCase() : key) === "BSL_WORKTREE_EXTENSIONS") delete env[key];
+    }
+    this.child = spawn(executable, args, { cwd, shell: false, windowsHide: true, stdio: "pipe", env });
     this.abort = () => { void this.stop().catch(() => this.log("language_process_cleanup_failed", "error")); };
     this.closed = new Promise(resolve => {
       this.child.once("close", (code, signal) => {

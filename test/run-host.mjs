@@ -347,6 +347,7 @@ try {
   if (["language-host.cjs", "language-branch-host.cjs", "language-cancellation-host.cjs", "language-restart-host.cjs", "bundle-update-host.cjs", "inlay-alignment-host.cjs"].includes(basename(suite))) {
     const source = await import("./language-fixture.mjs");
     fixture.languageSource = basename(suite) === "inlay-alignment-host.cjs" ? await source.createInlaySource(fixture) : await source.createLanguageSource(fixture);
+    if (basename(suite) === "language-host.cjs") await source.addQueryEnum(fixture);
   }
   // Reload tests need a stable root descriptor before workspaceContains can activate the extension.
   if (process.env.ESKA_HOST_CONFLICT_RELOAD) await (await import("./language-fixture.mjs")).createLanguageSource(fixture);
@@ -614,6 +615,8 @@ ${basename(suite) === "run-debug-presence-normal-host.cjs"
       "--disable-workspace-trust", ...(process.env.ESKA_BSL_EXTENSION || process.env.ESKA_HOST_ENABLE_EXTENSIONS || languageWarmup || installedStartupProbe ? [] : ["--disable-extensions"]),
       ...(process.env.ESKA_BSL_DISABLED || process.env.ESKA_HOST_CONFLICT_RELOAD && run === 1 ? ["--disable-extension=elishevkirill.bsl-analyzer-lsp"] : []), ...(process.platform === "win32" && process.env.ESKA_HOST_DEBUG_PORT ? ["--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion"] : []), "--disable-gpu", "--new-window", workspace],
     { env: { ...process.env, PATH: bin + (process.platform === "win32" ? ";" : ":") + (process.env.PATH ?? ""), ESKA_HOST_RUN: String(run),
+      ...(basename(suite) === "language-host.cjs" && process.env.BSL_WORKTREE_EXTENSIONS === undefined
+        ? { BSL_WORKTREE_EXTENSIONS: JSON.stringify(["Demo=" + fixture.source]) } : {}),
       ...(conflictFixture ? { ESKA_HOST_CONFLICT_VSIX: conflictFixture.vsix } : {}),
       ...(fixture.library ? { ESKA_CONFIG_DIR: fixture.library.configDir } : {}),
       ...(fixture.activity ? { ESKA_CONFIG_DIR: fixture.activity.configDir } : {}),

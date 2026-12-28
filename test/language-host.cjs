@@ -120,6 +120,25 @@ exports.run = async function () {
   const broken = parseErrors().length;
   assert.equal(await editor.edit(edit => edit.replace(new vscode.Range(new vscode.Position(0, 0), document.positionAt(document.getText().length)), text)), true);
   await until(() => parseErrors().length === 0, "repaired buffer clears syntax errors");
+  const { analyzerCatalogForVersion } = await import("../webview/settings/analyzer-catalog.mjs");
+  const catalog = analyzerCatalogForVersion(session.client.initializeResult.serverInfo.version);
+  const queryRules = ["UnionFieldCountMismatch", "UnknownPredefinedValueInQuery"]
+    .filter(id => catalog?.diagnosticCatalog.some(rule => rule.id === id));
+  if (queryRules.length) {
+    const queries = [
+      '    Запрос = Новый Запрос("ВЫБРАТЬ 1 КАК Ч ОБЪЕДИНИТЬ ВСЕ ВЫБРАТЬ 2 КАК Ч, 3 КАК Доп");',
+      '    ДругойЗапрос = Новый Запрос("ВЫБРАТЬ ЗНАЧЕНИЕ(Перечисление.ВидыЗадач.НетТакого) КАК Вид");',
+    ].join("\n") + "\n";
+    const start = new vscode.Position(2, 0);
+    assert.equal(await editor.edit(edit => edit.insert(start, queries)), true);
+    const finding = id => vscode.languages.getDiagnostics(uri).find(diagnostic =>
+      (typeof diagnostic.code === "object" ? diagnostic.code.value : diagnostic.code) === id);
+    await until(() => queryRules.every(finding), "query diagnostics in the unsaved BSL function");
+    for (const id of queryRules) assert.equal(finding(id).severity, vscode.DiagnosticSeverity.Error, id);
+    assert.equal(await editor.edit(edit => edit.delete(new vscode.Range(start, new vscode.Position(4, 0)))), true);
+    await until(() => !queryRules.some(finding), "removed query diagnostics cleared");
+    assert.equal(document.getText(), text);
+  }
   assert.equal(await fs.readFile(file, "utf8"), text, "unsaved language probes do not change disk bytes");
   await explorer.language.stop();
   assert.equal(exited(pid), true);
@@ -141,6 +160,6 @@ exports.run = async function () {
   await fs.writeFile(path.join(fixture.root, "host-result.json"), JSON.stringify({ passed: true, suite: "own-language",
     vscode: vscode.version, node: process.versions.node, capabilities,
     hover: hover.length, definitions: definitions.length, symbols: symbols.length, completions: completion.items.length,
-    semantic_integers: semantic.data.length, broken_syntax_errors: broken, repaired_syntax_errors: parseErrors().length,
+    semantic_integers: semantic.data.length, broken_syntax_errors: broken, repaired_syntax_errors: parseErrors().length, queryRules,
     disk_unchanged: true, live_on_host_shutdown: true, shutdownPids: [pid, nextPid, shutdownPid, metadataPid] }));
 };
