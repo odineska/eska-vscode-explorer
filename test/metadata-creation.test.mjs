@@ -145,6 +145,7 @@ function harness(root, options = {}) {
         if (options.register && options.compositeGroup) {
           if (!settings.canPickMany) return items.find(item => item.group);
           assert.equal(items.length,3);
+          assert.ok(items.every(item => item.value.object !== 'standalone'));
           assert.ok(items.every(item => item.value.kind === 'reference'));
           if (options.cancel === 'group') return undefined;
           if (groupPicks++ === 0) return [items[0]];
@@ -158,6 +159,7 @@ function harness(root, options = {}) {
           assert.equal(fallback.description, 'ДругиеТовары');
         }
         if (options.cancel === 'input' || (settings.canPickMany && options.cancel === 'type')) return;
+        if (settings.canPickMany && options.pickTypes) return options.pickTypes(items, picks.length);
         if (settings.canPickMany && options.singleOnly) {
           const item = items.find(choice => choice.singleOnly);
           assert.ok(item);
@@ -237,6 +239,7 @@ function harness(root, options = {}) {
         value.capabilities.sameFamilyReferenceCombinations=[{kind:'Catalog',minMembers:2,maxMembers:4,caption:caption('Справочник')}];
         value.references=[...value.references,{object:'catalog:A',kind:'Catalog',name:'A',caption:caption('Справочник A')},{object:'catalog:B',kind:'Catalog',name:'B',caption:caption('Справочник B')},{object:'document:C',kind:'Document',name:'C',caption:caption('Документ C')}];
       }
+      if (options.compositeGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
       if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
       if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({
@@ -1341,6 +1344,139 @@ for (const type of [
   assert.deepEqual(value.reviews, []);
   assert.equal(value.calls.includes('metadata/create'), false);
 });
+
+const definedText = 'defined-type:SharedPrimitive', definedPair = 'opaque-pair';
+const directCatalog = 'catalog:Goods', directDocument = 'document:Sale';
+const ref = object => ({ kind: 'reference', object });
+function attributeChoices(owner = directDocument) {
+  return { ...schema(), owner, references: [
+    { object: directCatalog, kind: 'Catalog', name: 'Goods', caption: caption('СправочникСсылка.Goods', 'CatalogRef.Goods') },
+    { object: directDocument, kind: 'Document', name: 'Sale', caption: caption('ДокументСсылка.Sale', 'DocumentRef.Sale'), singleOnly: false },
+    { object: definedText, kind: 'DefinedType', name: 'SharedPrimitive', caption: caption('Определяемый тип: SharedPrimitive', 'Defined Type: SharedPrimitive'), singleOnly: true },
+    { object: definedPair, kind: 'DefinedType', name: 'SharedReference', caption: caption('Определяемый тип: SharedReference', 'Defined Type: SharedReference'), singleOnly: true },
+  ] };
+}
+
+function legacyAttributeChoices() {
+  const legacy = attributeChoices();
+  for (const item of legacy.references) delete item.singleOnly;
+  return legacy;
+}
+
+test('creation reference singleOnly is optional and strictly boolean', () => {
+  const wire = attributeChoices();
+  assert.deepEqual(creationSchema(wire, wire.owner).references.map(item => item.singleOnly), [undefined, false, true, true]);
+  for (const invalid of [null, 'true', 1, {}]) {
+    wire.references[2].singleOnly = invalid;
+    assert.throws(() => creationSchema(wire, wire.owner), { code: 'protocolInvalid' });
+  }
+});
+
+for (const locale of ['ru-RU', 'en-US']) {
+  const warning = locale === 'ru-RU' ? 'Этот тип нельзя сочетать с другими. Выберите его отдельно.'
+    : 'This type cannot be combined with others. Select it alone.';
+  const removed = locale === 'ru-RU' ? /Выбранная ссылка больше недоступна/ : /The selected reference is no longer available/;
+  for (const owner of [directDocument, directCatalog, directDocument + '/tabular-section:Rows', directCatalog + '/tabular-section:Rows']) {
+    test(`defined type combinations retry the same picker before preview: ${owner} ${locale}`, async t => {
+      const wire = attributeChoices(owner);
+      const attempts = ['boolean', directCatalog, definedPair].flatMap(other => [[definedText, other], [other, definedText]]);
+      const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale, inputs: ['Related', 'Alias', 'Note'],
+        pickTypes(items, n) {
+          assert.equal(value.requests.length, 0);
+          assert.equal(value.writes.length, 0);
+          assert.equal(value.inputPrompts.length, 1);
+          const ids = n <= attempts.length ? attempts[n - 1] : [definedPair];
+          return ids.map(id => items.find(item => (item.value.object ?? item.value.kind) === id));
+        },
+        preview(plan) {
+          plan.prepared.definedTypeSnapshot = hash('pair');
+          plan.prepared.referenceSnapshots = { [directCatalog]: hash('goods'), [directDocument]: hash('sale') };
+        },
+      });
+      assert.equal(await value.run(), 'opaque-new-object');
+      assert.deepEqual(value.messages.slice(0, -1), attempts.map(() => warning));
+      assert.equal(value.picks.length, attempts.length + 1);
+      assert.ok(value.pickPrompts.every(prompt => prompt.canPickMany && prompt.ignoreFocusOut && prompt.matchOnDescription
+        && prompt.title === (locale === 'ru-RU' ? 'Тип' : 'Type')));
+      assert.deepEqual(value.requests, [{ owner, snapshot: hash(original), kind: 'attribute', name: 'Related',
+        types: [ref(definedPair)], synonyms: [{ language: 'ru', content: 'Alias' }], comment: 'Note' }]);
+      assert.deepEqual(value.writes, [{ prepared: value.plans[0].prepared }]);
+      assert.ok(reviewType(value).endsWith(wire.references[3].caption[locale]));
+      assert.equal(hash(await readFile(value.file)), value.plans[0].prepared.expectedOutputSnapshot);
+    });
+  }
+
+  for (const [wire, ids] of [
+    [attributeChoices(), [definedText]], [attributeChoices(), [directCatalog, directDocument]], [legacyAttributeChoices(), [definedPair]],
+  ]) test(`valid attribute choices pass through: ${ids} ${locale}`, async t => {
+    const value = await draftWizard(t, { registerSchema: wire, initialKind: 'attribute', locale,
+      pickTypes: items => ids.map(id => items.find(item => item.value.object === id)) });
+    assert.equal(await value.run(), 'opaque-new-object');
+    assert.equal(value.picks.length, 1);
+    assert.equal(value.requests.length, 1);
+    assert.deepEqual(value.requests[0].types, ids.map(ref));
+    assert.deepEqual(value.writes, [{ prepared: value.plans[0].prepared }]);
+  });
+
+  for (const reason of ['escape', 'stale']) test(`cancel a repeated type picker without preview: ${reason} ${locale}`, async t => {
+    const value = await draftWizard(t, { registerSchema: attributeChoices(), initialKind: 'attribute', locale,
+      pickTypes(items, n) {
+        const pair = items.find(item => item.value.object === definedPair);
+        if (n === 1) return [pair, items[0]];
+        if (reason === 'stale') { value.creation.stale(); return [pair]; }
+      } });
+    assert.equal(await value.run(), undefined);
+    assert.deepEqual(value.messages, [warning]);
+    assert.deepEqual(value.calls, ['metadata/creationSchema', 'input', 'pick', 'pick']);
+    assert.equal(value.creation.active, undefined);
+    assert.deepEqual(await readFile(value.file), original);
+  });
+
+  for (const action of ['correct', 'cancel', 'removed']) test(`legacy draft rechecked against fresh reference choices: ${action} ${locale}`, async t => {
+    const value = await draftWizard(t, { registerSchema: legacyAttributeChoices(), initialKind: 'attribute', locale, inputs: ['Related', 'Alias', 'Note'],
+      pickTypes(items, n) {
+        const text = items.find(item => item.value.object === definedText);
+        if (n === 1) return [text, items.find(item => item.value.object === directCatalog)];
+        return action === 'correct' ? [text] : undefined;
+      },
+      preview(_plan, n) { if (n === 1) throw new ExplorerError('requestFailed', 'property_conflict'); },
+      refresh(fresh) {
+        fresh.references = attributeChoices().references;
+        if (action === 'removed') fresh.references.shift();
+      },
+      panel(panel, n) { return n === 1 || panel.source ? 'accept' : 'cancel'; },
+    });
+    assert.equal(await value.run(), action === 'correct' ? 'opaque-new-object' : undefined);
+    assert.equal(value.schemas.length, 2);
+    assert.equal(value.inputPrompts.length, 3);
+    assert.deepEqual(value.requests[0].types, [ref(definedText), ref(directCatalog)]);
+    assert.equal(value.requests.length, action === 'correct' ? 2 : 1);
+    assert.equal(value.writes.length, action === 'correct' ? 1 : 0);
+    if (action === 'removed') {
+      assert.equal(value.picks.length, 1);
+      assert.deepEqual(value.messages, []);
+      assert.match(value.reviews[1], removed);
+      assert.equal(value.panels[1].accept, null);
+    } else {
+      assert.equal(value.picks.length, 2);
+      assert.equal(value.messages[0], warning);
+    }
+    if (action === 'correct') {
+      assert.deepEqual(value.requests[1], { ...value.requests[0], types: [ref(definedText)] });
+      assert.deepEqual(value.writes[0].prepared, value.plans[1].prepared);
+    } else assert.deepEqual(await readFile(value.file), original);
+  });
+
+  test(`a genuinely deleted defined type still reports unknown_reference: ${locale}`, async t => {
+    const value = await draftWizard(t, { registerSchema: attributeChoices(), initialKind: 'attribute', locale, referenceObject: definedText,
+      preview() { throw new ExplorerError('requestFailed', 'creation_invalid', { field: 'types', reason: 'unknown_reference' }); } });
+    assert.equal(await value.run(), undefined);
+    assert.match(value.reviews[0], removed);
+    assert.deepEqual(value.messages, []);
+    assert.equal(value.writes.length, 0);
+    assert.deepEqual(await readFile(value.file), original);
+  });
+}
 
 for (const [kind, label] of [
   ['uuid', 'UUID'], ['valueStorage', 'Хранилище значения'],

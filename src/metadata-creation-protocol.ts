@@ -24,6 +24,7 @@ export interface SameFamilyReferenceCombination {
 }
 interface CreationReference {
   object: string; kind: string; name: string; caption: Caption; key?: { name?: string; namespace?: string };
+  singleOnly?: boolean;
 }
 export interface CreationSchema {
   owner: string; snapshot: string; writable: boolean; kinds: CreationKind[];
@@ -181,7 +182,8 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
     || !options(caps.dateFractions, dateFractions, needs("date")) || !options(caps.allowedLength, boolean, needs("string"))
     || !options(caps.allowedSign, boolean, needs("number"))
     || !Array.isArray(value.references) || !value.references.every(reference => isRecord(reference) && text(reference.object)
-      && text(reference.kind) && text(reference.name) && caption(reference.caption))
+      && text(reference.kind) && text(reference.name) && caption(reference.caption)
+      && (reference.singleOnly === undefined || boolean(reference.singleOnly)))
     || !Array.isArray(value.languages) || !value.languages.every(language => isRecord(language) && text(language.object) && text(language.code) && text(language.name))) invalid();
   const groups = caps.sameFamilyReferenceCombinations;
   if (groups !== undefined && (!Array.isArray(groups) || groups.length > 64

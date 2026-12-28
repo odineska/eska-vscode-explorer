@@ -68,6 +68,10 @@ function singleType(owner: string, kind: CreationKind | undefined): boolean {
     || kind === "attribute" && accumulationRegister(owner);
 }
 
+function groupReferences(schema: CreationSchema, group: SameFamilyReferenceCombination) {
+  return schema.references.filter(reference => reference.kind === group.kind && !reference.singleOnly);
+}
+
 /** Match the wizard's offered choices without substituting new defaults for the draft. */
 function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey | undefined {
   const { capabilities: caps, references } = schema, { limits } = caps, { kind, types } = request;
@@ -85,9 +89,13 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
         && references.some(ref => ref.object === type.object && ref.kind === group.kind)));
     if (!family) return "creationDraftType";
   }
+  // Check every reference before offering a retry so a missing target still takes precedence.
+  let singleOnly = false;
   for (const type of types) {
     if (type.kind === "reference") {
-      if (!references.some(ref => ref.object === type.object)) return "creationDraftReference";
+      const reference = references.find(ref => ref.object === type.object);
+      if (!reference) return "creationDraftReference";
+      singleOnly ||= reference.singleOnly === true;
       continue;
     }
     if (!caps.primitiveTypes.some(item => item.default.kind === type.kind && (!item.singleOnly || types.length === 1)))
@@ -104,6 +112,7 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
           && q.fractionDigits === type.fractionDigits && q.nonNegative === type.nonNegative)) return "creationDraftType";
     }
   }
+  if (singleOnly && types.length > 1) return "creationSingleTypeOnly";
 }
 
 /** A sourceChanged from the tree after dispatch can also mean a lost acknowledgement. */
@@ -215,7 +224,9 @@ export class MetadataCreation implements vscode.Disposable {
             schema = await load(draft.kind);
             prompt.check();
             const issue = draftIssue(schema, draft);
-            if (issue) { await showDraft(issue); return; }
+            if (issue === "creationSingleTypeOnly") {
+              draft.types = await this.types({ ...schema, kinds: [draft.kind] }, prompt, true);
+            } else if (issue) { await showDraft(issue); return; }
             review = this.describe(entry, schema, draft, language);
           }
           const request = { ...draft, snapshot: schema.snapshot };
@@ -316,7 +327,7 @@ export class MetadataCreation implements vscode.Disposable {
     return { owner: schema.owner, snapshot: schema.snapshot, kind: selected, name, synonyms, comment, types };
   }
 
-  private async types(schema: CreationSchema, prompt: Prompt): Promise<CreateType[]> {
+  private async types(schema: CreationSchema, prompt: Prompt, retry = false): Promise<CreateType[]> {
     const caps = schema.capabilities;
     type Item = vscode.QuickPickItem & ({ value: CreateType; singleOnly?: boolean } | { group: SameFamilyReferenceCombination });
     type Row = Item | { kind: vscode.QuickPickItemKind.Separator; label: string };
@@ -329,7 +340,7 @@ export class MetadataCreation implements vscode.Disposable {
       ...(attribute && value.default.kind === "date" ? { description: dateCaption(caps, value.default, prompt.language) } : {}),
     }));
     for (const group of caps.sameFamilyReferenceCombinations ?? []) {
-      const count = schema.references.filter(reference => reference.kind === group.kind).length;
+      const count = groupReferences(schema, group).length;
       if (count >= group.minMembers) items.push({
         label: message(prompt.language, "creationCompositeReference", this.caption(group.caption, prompt.language)),
         description: `(${count})`, group,
@@ -345,7 +356,8 @@ export class MetadataCreation implements vscode.Disposable {
     }
     const single = singleType(schema.owner, schema.kinds[0]);
     let picked: Item[];
-    for (;;) {
+    for (;; retry = true) {
+      if (retry) void this.api.window.showWarningMessage(message(prompt.language, "creationSingleTypeOnly"));
       const pick: Row | Row[] | undefined = await this.api.window.showQuickPick<Row>(items, {
         title: this.caption(caps.fieldCaptions.type!, prompt.language),
         placeHolder: single ? "" : message(prompt.language, "creationTypes"),
@@ -361,7 +373,6 @@ export class MetadataCreation implements vscode.Disposable {
         return [{ ...item.value }];
       }
       if (picked.length === 1 || !picked.some(item => "value" in item && item.singleOnly)) break;
-      void this.api.window.showWarningMessage(message(prompt.language, "creationSingleTypeOnly"));
     }
     const result: CreateType[] = [];
     for (const selected of picked) {
@@ -397,14 +408,15 @@ export class MetadataCreation implements vscode.Disposable {
 
   private referenceItem(value: CreationSchema["references"][number], prompt: Prompt) {
     const label = this.caption(value.caption, prompt.language);
-    return { label, ...(value.kind === "DefinedType" || label.endsWith(value.name) ? {} : { description: value.name }),
+    return { label, ...(value.singleOnly ? { singleOnly: true } : {}),
+      ...(value.kind === "DefinedType" || label.endsWith(value.name) ? {} : { description: value.name }),
       value: { kind: "reference", object: value.object } as CreateType };
   }
 
   private async compositeReferences(schema: CreationSchema, group: SameFamilyReferenceCombination, prompt: Prompt): Promise<CreateType[]> {
     const title = message(prompt.language, "creationCompositeReference", this.caption(group.caption, prompt.language));
     const range = message(prompt.language, "creationCompositeRange", String(group.minMembers), String(group.maxMembers));
-    const items = schema.references.filter(reference => reference.kind === group.kind)
+    const items = groupReferences(schema, group)
       .map(reference => ({ label: reference.name, value: { kind: "reference", object: reference.object } as CreateType, picked: false }));
     for (;;) {
       const picked = await this.api.window.showQuickPick(items, { title, placeHolder: range,
