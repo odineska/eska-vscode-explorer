@@ -13,14 +13,16 @@ import { revealNode } from "../src/search";
 import { MetadataTree } from "../src/tree";
 
 // Opt in per verified Designer pair. Pin the expected server minor to exercise
-// fallback with a Date-only Core, or run both fixtures against the new Core.
-const expectedMinor = process.env.ESKA_TEST_ACCUMULATION_API_MINOR
-  ?? (process.env.ESKA_TEST_ACCUMULATION_BOOLEAN ? "137" : undefined);
+// fallback with older Cores, or run all fixtures against the new Core.
+const expectedMinor = process.env.ESKA_TEST_ACCUMULATION_API_MINOR;
 const pairs = [
-  { title: "Date", fixture: process.env.ESKA_TEST_ACCUMULATION_DATE, type: { kind: "date", fractions: "date" },
+  { title: "Date", since: 135, fixture: process.env.ESKA_TEST_ACCUMULATION_DATE, type: { kind: "date", fractions: "date" },
     uuid: "0ddcc120-7334-4ba0-be66-01ac024ac850", sha256: "4494613e431c0e8220b76337b0fc070f2316afb5feb716c030eeb8d717e01932" },
-  { title: "Boolean", fixture: process.env.ESKA_TEST_ACCUMULATION_BOOLEAN, type: { kind: "boolean" },
+  { title: "Boolean", since: 137, fixture: process.env.ESKA_TEST_ACCUMULATION_BOOLEAN, type: { kind: "boolean" },
     uuid: "9af22e38-becb-4d43-978d-41f20e06e247", sha256: "e605fd0b5f49bc11d3cf5eb1ea6f8821a70ff16fd90777feb41c4e8d88b42d00" },
+  { title: "Number", since: 138, fixture: process.env.ESKA_TEST_ACCUMULATION_NUMBER,
+    type: { kind: "number", digits: 15, fractionDigits: 2, nonNegative: false },
+    uuid: "6fd4e158-862c-4e0d-8752-fd379cc3efbd", sha256: "d4d3831e900166708f266d191b79e8106c312b85af6899930ebfd10a1e31ea45" },
 ] as const;
 const owner = "accumulation-register:F_AccumTurnovers";
 const register = "AccumulationRegisters/F_AccumTurnovers.xml";
@@ -30,7 +32,8 @@ function assertPrimitiveContract(schema: CreationSchema, minor: number) {
   // creationRoute checks the closed alternatives. Also check the exact wire
   // generation: legacy clients require the Date item directly, without oneOf.
   const choices = schema.capabilities.primitiveTypes;
-  assert.deepEqual(choices.map(choice => choice.default.kind).sort(), minor < 137 ? ["date"] : ["boolean", "date"]);
+  const expected = pairs.filter(pair => minor >= pair.since).map(pair => pair.type.kind);
+  assert.deepEqual(choices.map(choice => choice.default.kind).sort(), expected.sort());
   const add = schema.requestSchemas?.add;
   assert.ok(isRecord(add) && isRecord(add.properties));
   const request = add.properties.request;
@@ -38,12 +41,12 @@ function assertPrimitiveContract(schema: CreationSchema, minor: number) {
   const types = request.properties.types;
   assert.ok(isRecord(types) && isRecord(types.items));
   if (minor < 137) assert.equal(types.items.oneOf, undefined);
-  else assert.ok(Array.isArray(types.items.oneOf) && types.items.oneOf.length === 2);
+  else assert.ok(Array.isArray(types.items.oneOf) && types.items.oneOf.length === expected.length);
 }
 
 for (const pair of pairs) {
   const backendTest = pair.fixture ? test : test.skip;
-  const scenario = pair.title === "Boolean" && Number(expectedMinor) < 137
+  const scenario = Number(expectedMinor) < pair.since
     ? "preview rejected without file changes" : "plan, reveal and comment history";
   for (const locale of ["ru-RU", "en-US"] as const)
     backendTest(`real accumulation ${pair.title} ${scenario}: ${locale}`, () => exercise(pair, locale), 60_000);
@@ -79,7 +82,7 @@ async function exercise(pair: typeof pairs[number], locale: "ru-RU" | "en-US") {
     assert.ok(state.kind === "ready", JSON.stringify(state));
     assert.ok(isRecord(hello) && isRecord(hello.apiVersion));
     const minor = expectedMinor === undefined ? hello.apiVersion.minor : Number(expectedMinor);
-    assert.ok(minor === 135 || minor === 136 || minor === 137);
+    assert.ok(minor === 135 || minor === 136 || minor === 137 || minor === 138);
     assert.deepEqual(hello.apiVersion, { major: 1, minor });
     assert.deepEqual(versions, minor < API_VERSION.minor ? [API_VERSION, { major: 1, minor }] : [API_VERSION]);
     const kind = typedCreationKind(state, { kind: "collection", owner, metadataKind: "attribute" });
@@ -98,7 +101,7 @@ async function exercise(pair: typeof pairs[number], locale: "ru-RU" | "en-US") {
       assert.equal(choices.find(choice => choice.default.kind === "boolean")?.caption[locale], locale === "ru-RU" ? "Булево" : "Boolean");
     }
     assert.equal(schema.capabilities.dateFractions[0]?.caption[locale], locale === "ru-RU" ? "Дата" : "Date");
-    if (type.kind === "boolean" && minor < 137) {
+    if (minor < pair.since) {
       assert.deepEqual(types, []);
       // Deliberately bypass the picker: the old Core must reject the new write.
       await assert.rejects(tree.request(project, "metadata/previewCreate", {
@@ -109,6 +112,19 @@ async function exercise(pair: typeof pairs[number], locale: "ru-RU" | "en-US") {
       return;
     }
     assert.deepEqual(types, [type]);
+    if (type.kind === "number") {
+      assert.equal(choices.find(choice => choice.default.kind === "number")?.caption[locale], locale === "ru-RU" ? "Число" : "Number");
+      assert.deepEqual(schema.capabilities.numberQualifiers, [{ digits: type.digits,
+        fractionDigits: type.fractionDigits, nonNegative: type.nonNegative }]);
+      // Bypass the picker to verify that the Core enforces the advertised profile.
+      for (const invalid of [{ ...type, digits: 14 }, { ...type, fractionDigits: 3 }, { ...type, nonNegative: true }]) {
+        await assert.rejects(tree.request(project, "metadata/previewCreate", {
+          request: { owner, snapshot: schema.snapshot, kind, name, types: [invalid], synonyms: [], comment: "" },
+        }), error => error instanceof ExplorerError && error.domain === "creation_invalid"
+          && error.details?.field === "types" && error.details.reason === "number_qualifiers");
+        assert.deepEqual(await readFile(file), before);
+      }
+    }
     const request = { owner, snapshot: schema.snapshot, kind, name, types, synonyms: [], comment: "" };
     const preview = await tree.request(project, "metadata/previewCreate", { request });
     const plan = creationPlan(preview);

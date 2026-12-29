@@ -1,5 +1,6 @@
 import { createMemo, createProjection, createRoot, createSignal, createStore, flush, merge, snapshot } from 'solid-js';
 import { prepare, key, formElementPath, pageSelections, visibleElementKeys } from './model.mjs';
+import { sameLayoutInputs } from './layout-inputs.js';
 import { parsePreviewNavigation } from '../../src/form-preview/navigation.js';
 import { property } from './editor-model.mjs';
 import { defaultInspectorUi, parseInspectorState } from '../../src/form-preview/inspector-state.js';
@@ -8,13 +9,13 @@ import { defaultInspectorUi, parseInspectorState } from '../../src/form-preview/
 export function controller(api, listen = true) {
   const saved = api.getState(), navigation = parsePreviewNavigation(saved?.ui) ?? {pages:{},collapsed:{}};
   const [presentation, set] = createStore({ role: 'main', phase: 'loading', sequence: 0, modelSequence: 0, locale: 'en-US', culture: 'en-US', os: 'linux', strings: {}, revision: null, formSessionId: null, detached: false, handlerNavigation: false, handlerAuthoring: false, referenceData: false,
-    notice: '', restore: null, selectedKeys: [], selected: '', copiedType: false, authoring: false, formAttributeRename: false, formLayout: null, draftStatus: null, propertySearch: false, propertyMatches: null,
+    layoutRevision: 0, notice: '', restore: null, selectedKeys: [], selected: '', copiedType: false, authoring: false, formAttributeRename: false, formLayout: null, draftStatus: null, propertySearch: false, propertyMatches: null,
     ui: { ...defaultInspectorUi(), ...parseInspectorState(saved)?.ui, ...navigation } });
-  const [model, setModel] = createSignal(null);
+  const [currentModel, setModel] = createSignal(null);
   const [schema, setSchema] = createSignal({ editSchema: null, palette: null });
   const { disposeProjection, state, selectedKeys } = createRoot(dispose => {
     // Solid's derived stores keep nested keyed array identities across snapshots.
-    const view = createProjection(() => ({ model: model() }), { model: null }, { key: 'reconcileKey' });
+    const view = createProjection(() => ({ model: currentModel() }), { model: null }, { key: 'reconcileKey' });
     const properties = createProjection(() => schema(), { editSchema: null, palette: null }, { key: 'id' });
     const selectedKeys = createMemo(() => new Set(presentation.selectedKeys.length ? presentation.selectedKeys : [presentation.selected]));
     return { disposeProjection: dispose, state: merge(presentation, view, properties), selectedKeys };
@@ -320,6 +321,7 @@ export function controller(api, listen = true) {
       const newModel = value.model && (!hadModel || revision === null || formSessionId === null
         || revision !== state.revision || formSessionId !== state.formSessionId);
       const model = newModel ? prepare(value.model) : undefined;
+      const layoutChanged = model && !sameLayoutInputs(currentModel()?.root, model.root);
       if (model) setModel(model);
       if (value.editSchema !== undefined || value.palette !== undefined) setSchema(previous => ({
         editSchema: value.editSchema === undefined ? previous.editSchema
@@ -337,6 +339,7 @@ export function controller(api, listen = true) {
           draft.revision = revision;
           draft.formSessionId = formSessionId;
           draft.modelSequence = value.sequence;
+          if (layoutChanged) draft.layoutRevision++;
           if (!draft.selected) draft.selected = draft.ui.selected ?? key(value.model.root);
         }
         if (value.selection) {

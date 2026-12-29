@@ -55,7 +55,7 @@ test("framing rejects duplicate lengths, overflow, invalid UTF-8, BOM and trunca
 test("handshake, Cyrillic paths and orderly shutdown use real process pipes", async (t) => {
   const peer = child(t);
   const result = await peer.request("initialize", hello);
-  assert.deepEqual(result.apiVersion, { major: 1, minor: 137 });
+  assert.deepEqual(result.apiVersion, { major: 1, minor: 138 });
   const opened = parseWorkspace(await peer.request("workspace/open", { start: { value: "/проект", encoding: "utf-8" } }));
   assert.equal(opened.projects[0].generation, "9007199254740993");
   await peer.stop();
@@ -186,12 +186,12 @@ test("API 1.17 fallback stays on the same process", async t => {
   assert.equal(children.length, 1);
 });
 
-for (const minor of [137, 136, 135, 134]) {
+for (const minor of [138, 137, 136, 135, 134]) {
   test(`API 1.${minor} negotiates on the same project process`, async t => {
     const { value, children, starts, versions } = connection(t, `api${minor}`);
     await value.connect(target);
     assert.equal(value.state.kind, "ready", JSON.stringify(value.state));
-    assert.deepEqual(versions, minor === 137 ? [137] : [137, minor]);
+    assert.deepEqual(versions, minor === API_VERSION.minor ? [minor] : [API_VERSION.minor, minor]);
     assert.equal(children.length, 1);
     assert.deepEqual(starts, [["serve", "--stdio"]]);
     assert.equal(value.state.registerFieldDiscovery, false, "version alone does not advertise discovery");
@@ -199,7 +199,7 @@ for (const minor of [137, 136, 135, 134]) {
 }
 
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;

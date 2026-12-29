@@ -23,7 +23,11 @@ function labelAdvances(props, text, options) {
   }
 }
 
-function paintLabel(canvas, props, { element: label, style, metrics, raster, companion: fieldFrame }) {
+function sameColor(a, b) {
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+}
+
+function paintLabel(canvas, painted, props, { element: label, style, metrics, raster, companion: fieldFrame }) {
   const placement = props.placement;
   const tab = placement === 'tab', link = placement === 'buttonLink', title = placement === 'formTitle', input = placement === 'input';
   const search = placement === 'tableSearch', tableHeader = placement === 'tableHeader', table = tableHeader || placement === 'tableFooter';
@@ -88,12 +92,20 @@ function paintLabel(canvas, props, { element: label, style, metrics, raster, com
   canvas.style.clipPath = clipping;
   const foreground = rgb(style.color), background = solidBackdrop(label);
   if (!foreground || !background) throw new Error('font-raster-color');
+  // Placement and clipping can change without changing a single LCD pixel.
+  const previous = painted.get(raster);
+  if (previous && previous.link === link && canvas.width === raster.width && canvas.height === raster.height
+      && sameColor(previous.foreground, foreground) && sameColor(previous.background, background)) return;
+  painted.delete(raster);
   const rgba = lcdCaptionPixels(raster, foreground, background, link);
   if (!paintCanvas(canvas, { width: raster.width, height: raster.height, rgba })) throw new Error('font-raster-canvas');
+  painted.set(raster, { foreground, background, link });
 }
 
 export function NativeLabel(props) {
   let canvas, placeholder;
+  // Each label owns one canvas. Discarded rasters must not keep glyph buffers alive.
+  let painted = new WeakMap();
   const status = createCaptionRaster(props, {
     target: () => props.target?.() ?? placeholder.parentElement,
     mode: 'lcd',
@@ -101,7 +113,7 @@ export function NativeLabel(props) {
     calibrated: () => !calibratedPlacements.includes(props.placement) || !!props.calibrated,
     resizeWith: label => props.placement === 'fieldTitle' ? label.closest('.taxi-form-frame') : undefined,
     advances: (text, options) => labelAdvances(props, text, options),
-    paint: layout => paintLabel(canvas, props, layout),
+    paint: layout => paintLabel(canvas, painted, props, layout),
   });
   return <>
     <span ref={placeholder} data-native-label={status()}
@@ -112,6 +124,7 @@ export function NativeLabel(props) {
         visibility: status() === 'ready' && !props.interactive ? 'hidden' : undefined,
         color: status() === 'ready' && props.interactive ? 'transparent' : undefined,
       }}>{props.children ?? props.text}</span>
-    <canvas ref={canvas} class="taxi-native-label" aria-hidden="true" style={{ display: status() === 'ready' ? undefined : 'none' }}/>
+    <canvas ref={canvas} class="taxi-native-label" aria-hidden="true" onContextRestored={() => { painted = new WeakMap(); }}
+      style={{ display: status() === 'ready' ? undefined : 'none' }}/>
   </>;
 }

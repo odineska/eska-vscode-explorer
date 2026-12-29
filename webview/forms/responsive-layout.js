@@ -385,12 +385,8 @@ export function createFormLayout(controller, viewport, preview, frame, commandPo
     schedule();
   }
   createEffect(() => {
-    // Subscribe to geometry-bearing model values, not the transport sequence or selection.
-    const visit = node => {
-      JSON.stringify([node.key, node.kind, node.presentation, node.properties]);
-      for (const child of [...node.children, ...node.auxiliary]) visit(child);
-    };
-    visit(state.model.root); JSON.stringify(state.ui.collapsed);
+    // The controller compares layout inputs once per accepted model.
+    state.layoutRevision; Object.values(state.ui.collapsed);
     state.model.scriptVariant; state.locale; state.culture; state.os; state.profile;
   }, invalidatePreferred);
   const invalidateMinimum = () => { needsMinimum = true; schedule(); };
