@@ -157,6 +157,14 @@ function harness(root, options = {}) {
       async showQuickPick(items, settings) {
         assert.equal(working, false);
         calls.push('pick'); picks.push(items); pickPrompts.push(settings);
+        if (options.register && options.referenceStringGroup) {
+          if (items.some(item => item.stringPair)) return items.find(item => item.stringPair);
+          assert.equal(settings.canPickMany, undefined);
+          assert.ok(items.every(item => item.value?.kind === 'reference'));
+          assert.ok(items.every(item => item.value.object !== 'document:C' && item.value.object !== 'standalone'));
+          if (options.cancel === 'group') return undefined;
+          return items.find(item => item.value.object === (options.referenceObject ?? 'enum:E'));
+        }
         if (options.register && options.mixedGroup) {
           if (!settings.canPickMany) return items.find(item => item.group?.kinds);
           assert.ok(items.every(item => item.value.object !== 'standalone'));
@@ -266,7 +274,12 @@ function harness(root, options = {}) {
         value.references=[...value.references,{object:'catalog:A',kind:'Catalog',name:'A',caption:caption('Справочник A')},{object:'catalog:B',kind:'Catalog',name:'B',caption:caption('Справочник B')},{object:'document:C',kind:'Document',name:'C',caption:caption('Документ C')}];
       }
       if (options.mixedGroup) value.capabilities.mixedReferenceCombinations=[{kinds:['Catalog','Document'],minMembers:2,maxMembers:5,caption:caption('Справочники и документы')}];
-      if (options.compositeGroup || options.mixedGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
+      if (options.referenceStringGroup) {
+        value.capabilities.referenceStringCombination={kinds:['Catalog','Enum'],minLength:1,maxLength:255,defaultLength:50,caption:caption('Ссылка и строка','Reference and string')};
+        value.references.push({object:'enum:E',kind:'Enum',name:'E',caption:caption('Перечисление E','Enum E')});
+        value.capabilities.primitiveTypes.push({key:{},default:{kind:'string',length:50,fixed:false},caption:primitiveCaptions.string});
+      }
+      if (options.compositeGroup || options.mixedGroup || options.referenceStringGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
       if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
       if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({
@@ -1609,6 +1622,40 @@ test('mixed group retries a same-family selection and previews both families', a
 test('mixed group cancel never previews or writes', async t => {
   const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
   const value=harness(root,{register:true,mixedGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),undefined);
+  assert.equal(value.requests.length,0);
+  assert.equal(value.calls.includes('metadata/create'),false);
+});
+
+test('reference and bounded string capability is optional and validates profile', () => {
+  const value=schema();
+  assert.equal(creationSchema(value,owner).capabilities.referenceStringCombination,undefined);
+  const valid={kinds:['Catalog','Enum'],minLength:1,maxLength:255,defaultLength:50,caption:caption('Reference and string')};
+  value.capabilities.referenceStringCombination=valid;
+  assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'},'missing string caption');
+  value.capabilities.primitiveTypes.push({key:{},default:{kind:'string',length:50,fixed:false},caption:primitiveCaptions.string});
+  assert.deepEqual(creationSchema(value,owner).capabilities.referenceStringCombination,valid);
+  for(const invalid of [{...valid,kinds:[]},{...valid,kinds:['Enum','Enum']},{...valid,minLength:0},
+    {...valid,maxLength:0},{...valid,defaultLength:256},{...valid,defaultLength:0}]) {
+    value.capabilities.referenceStringCombination=invalid;
+    assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
+  }
+});
+for(const [locale,object,length] of [['ru-RU','catalog:A',1],['en-US','enum:E',255]]) test(`reference and string wizard: ${locale}`,async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,referenceStringGroup:true,referenceObject:object,locale,inputs:['НовыйРеквизит',String(length),'','']});
+  deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object',JSON.stringify({calls:value.calls,messages:value.messages,requests:value.requests,reviews:value.reviews}));
+  assert.deepEqual(value.requests[0].types,[{kind:'reference',object},{kind:'string',length,fixed:false}]);
+  assert.equal(value.inputPrompts[1].value,'50');
+  assert.ok(value.inputPrompts[1].validateInput('0'));
+  assert.ok(value.inputPrompts[1].validateInput('256'));
+  assert.equal(value.inputPrompts[1].validateInput('255'),undefined);
+  assert.equal(value.calls.filter(call=>call==='metadata/create').length,1);
+});
+test('reference and string picker cancel never previews or writes', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,referenceStringGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
   assert.equal(await value.run(),undefined);
   assert.equal(value.requests.length,0);
   assert.equal(value.calls.includes('metadata/create'),false);

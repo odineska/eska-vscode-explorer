@@ -26,6 +26,9 @@ export interface MixedReferenceCombination {
   kinds: string[]; minMembers: number; maxMembers: number; caption: Caption;
 }
 export type ReferenceCombination = SameFamilyReferenceCombination | MixedReferenceCombination;
+export interface ReferenceStringCombination {
+  kinds: string[]; minLength: number; maxLength: number; defaultLength: number; caption: Caption;
+}
 interface CreationReference {
   object: string; kind: string; name: string; caption: Caption; key?: { name?: string; namespace?: string };
   singleOnly?: boolean;
@@ -38,6 +41,7 @@ export interface CreationSchema {
     primitiveTypes: { key: unknown; default: CreateType; caption: Caption; singleOnly?: boolean }[];
     sameFamilyReferenceCombinations?: SameFamilyReferenceCombination[];
     mixedReferenceCombinations?: MixedReferenceCombination[];
+    referenceStringCombination?: ReferenceStringCombination;
     fieldCaptions: Record<string, Caption>;
     dateFractions: CreationOption<"date" | "time" | "dateTime">[];
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
@@ -113,7 +117,8 @@ function singleTypeItem(schema: CreationSchema, kind: CreationKind): unknown {
   if (!schema.writable || schema.kinds.length !== 1 || schema.kinds[0] !== kind
     || schema.kindOptions.length !== 1 || schema.kindOptions[0]?.value !== kind
     || schema.capabilities.sameFamilyReferenceCombinations?.length
-    || schema.capabilities.mixedReferenceCombinations?.length) return;
+    || schema.capabilities.mixedReferenceCombinations?.length
+    || schema.capabilities.referenceStringCombination) return;
 
   const add = requiredProperties(schema.requestSchemas?.add, "schemaVersion", "request");
   if (!add || !isRecord(add.schemaVersion) || add.schemaVersion.const !== 1) return;
@@ -225,7 +230,17 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
       && integer(group.maxMembers) && group.minMembers >= group.kinds.length
       && group.maxMembers >= group.minMembers && group.maxMembers <= 64 && caption(group.caption))
     || new Set(mixed.map(group => JSON.stringify([...group.kinds].sort()))).size !== mixed.length)) invalid();
+  const pair = caps.referenceStringCombination;
+  if (pair !== undefined && (!isRecord(pair) || !Array.isArray(pair.kinds) || !pair.kinds.length
+    || pair.kinds.length > 64 || !pair.kinds.every(text) || new Set(pair.kinds).size !== pair.kinds.length
+    || !integer(pair.minLength) || !integer(pair.maxLength) || !integer(pair.defaultLength)
+    || pair.minLength < 1 || pair.maxLength < pair.minLength || pair.defaultLength < pair.minLength
+    || pair.defaultLength > pair.maxLength || !caption(pair.caption))) invalid();
   const schema = value as unknown as CreationSchema;
+  if (schema.capabilities.referenceStringCombination
+    && (!schema.capabilities.primitiveTypes.some(item => item.default.kind === "string")
+      || !schema.capabilities.allowedLength.some(item => item.value === false)
+      || !caption(schema.capabilities.fieldCaptions.length))) invalid();
   const { numberQualifiers: profiles, allowedSign } = schema.capabilities;
   if (profiles !== undefined) {
     const numbers = schema.capabilities.primitiveTypes.filter(item => item.default.kind === "number");

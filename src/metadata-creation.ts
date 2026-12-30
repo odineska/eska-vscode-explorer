@@ -11,7 +11,7 @@ import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
 import { accumulationRegister, attributePrimitiveOffer, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleReferenceOffer,
   type Caption, type CreateRequest, type CreateType, type CreationSchema, type CreationPlan, type CreationOption, type CreationKind,
-  type NumberQualifiers, type ReferenceCombination } from "./metadata-creation-protocol.js";
+  type NumberQualifiers, type ReferenceCombination, type ReferenceStringCombination } from "./metadata-creation-protocol.js";
 
 type CreationLocation = ReturnType<typeof objectCreationLocation>;
 
@@ -88,6 +88,20 @@ function combinations(schema: CreationSchema): ReferenceCombination[] {
   return [...(caps.sameFamilyReferenceCombinations ?? []), ...(caps.mixedReferenceCombinations ?? [])];
 }
 
+function referenceStringTargets(schema: CreationSchema, pair: ReferenceStringCombination) {
+  return schema.references.filter(ref => !ref.singleOnly && pair.kinds.includes(ref.kind));
+}
+
+function validReferenceString(schema: CreationSchema, types: CreateType[]): boolean {
+  const pair = schema.capabilities.referenceStringCombination;
+  if (!pair || types.length !== 2) return false;
+  const reference = types.find(type => type.kind === "reference");
+  const string = types.find(type => type.kind === "string");
+  return !!reference && !!string && !string.fixed && string.length >= pair.minLength
+    && string.length <= pair.maxLength
+    && referenceStringTargets(schema, pair).some(ref => ref.object === reference.object);
+}
+
 /** Match the wizard's offered choices without substituting new defaults for the draft. */
 function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey | undefined {
   const { capabilities: caps, references } = schema, { limits } = caps, { kind, types } = request;
@@ -99,7 +113,8 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
   if (!schema.writable) return "propertyLocked";
   if (request.name.length > limits.nameUtf16Max) return "creationNameLength";
   if (request.synonyms.some(s => !schema.languages.some(language => language.code === s.language))) return "creationDraftLanguage";
-  if (types.length > 1 && singleType(request.owner, kind)) {
+  const referenceString = validReferenceString(schema, types);
+  if (types.length > 1 && singleType(request.owner, kind) && !referenceString) {
     const kinds = types.map(type => type.kind === "reference"
       ? references.find(ref => ref.object === type.object && !ref.singleOnly)?.kind ?? "" : "");
     if (new Set(types.map(type => type.kind === "reference" ? type.object : "")).size !== types.length
@@ -114,6 +129,7 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
       singleOnly ||= reference.singleOnly === true;
       continue;
     }
+    if (referenceString && type.kind === "string") continue;
     if (!caps.primitiveTypes.some(item => item.default.kind === type.kind && (!item.singleOnly || types.length === 1)))
       return "creationDraftType";
     if (type.kind === "date" && !caps.dateFractions.some(item => item.value === type.fractions)) return "creationDraftDate";
@@ -349,7 +365,7 @@ export class MetadataCreation implements vscode.Disposable {
 
   private async types(schema: CreationSchema, prompt: Prompt, retry = false): Promise<CreateType[]> {
     const caps = schema.capabilities;
-    type Item = vscode.QuickPickItem & ({ value: CreateType; singleOnly?: boolean } | { group: ReferenceCombination });
+    type Item = vscode.QuickPickItem & ({ value: CreateType; singleOnly?: boolean } | { group: ReferenceCombination } | { stringPair: ReferenceStringCombination });
     type Row = Item | { kind: vscode.QuickPickItemKind.Separator; label: string };
     const accumulation = accumulationRegister(schema.owner);
     const attribute = accumulation && schema.kinds[0] === "attribute";
@@ -367,6 +383,12 @@ export class MetadataCreation implements vscode.Disposable {
         label: message(prompt.language, "creationCompositeReference", this.caption(group.caption, prompt.language)),
         description: `(${count})`, group,
       });
+    }
+    const pair = caps.referenceStringCombination;
+    if (pair) {
+      const count = referenceStringTargets(schema, pair).length;
+      if (count) items.push({ label: message(prompt.language, "creationCompositeReference", this.caption(pair.caption, prompt.language)),
+        description: `(${count})`, stringPair: pair });
     }
     let previous: string | undefined;
     for (const ref of schema.references) {
@@ -386,7 +408,7 @@ export class MetadataCreation implements vscode.Disposable {
         canPickMany: !single, ignoreFocusOut: true, matchOnDescription: true,
       }, prompt.token);
       prompt.check();
-      picked = (Array.isArray(pick) ? pick : pick ? [pick] : []).filter((row): row is Item => "value" in row || "group" in row);
+      picked = (Array.isArray(pick) ? pick : pick ? [pick] : []).filter((row): row is Item => "value" in row || "group" in row || "stringPair" in row);
       if (!picked.length) throw new ExplorerError("cancelled");
       // Each accepted attribute row includes all its fixed qualifiers.
       if (attribute) {
@@ -399,6 +421,7 @@ export class MetadataCreation implements vscode.Disposable {
     const result: CreateType[] = [];
     for (const selected of picked) {
       if ("group" in selected) return this.compositeReferences(schema, selected.group, prompt);
+      if ("stringPair" in selected) return this.referenceString(schema, selected.stringPair, prompt);
       const type = { ...selected.value };
       const label = (key: string): string => `${selected.label}: ${this.caption(caps.fieldCaptions[key]!, prompt.language)}`;
       if (type.kind === "string") {
@@ -433,6 +456,17 @@ export class MetadataCreation implements vscode.Disposable {
     return { label, ...(value.singleOnly ? { singleOnly: true } : {}),
       ...(value.kind === "DefinedType" || label.endsWith(value.name) ? {} : { description: value.name }),
       value: { kind: "reference", object: value.object } as CreateType };
+  }
+
+  private async referenceString(schema: CreationSchema, pair: ReferenceStringCombination, prompt: Prompt): Promise<CreateType[]> {
+    const title = message(prompt.language, "creationCompositeReference", this.caption(pair.caption, prompt.language));
+    const items = referenceStringTargets(schema, pair).map(ref => this.referenceItem(ref, prompt));
+    const picked = await this.api.window.showQuickPick(items, { title, ignoreFocusOut: true, matchOnDescription: true }, prompt.token);
+    prompt.check();
+    if (!picked) throw new ExplorerError("cancelled");
+    const length = await this.number(`${title}: ${this.caption(schema.capabilities.fieldCaptions.length!, prompt.language)}`,
+      pair.defaultLength, pair.minLength, pair.maxLength, prompt);
+    return [picked.value, { kind: "string", length, fixed: false }];
   }
 
   private async compositeReferences(schema: CreationSchema, group: ReferenceCombination, prompt: Prompt): Promise<CreateType[]> {

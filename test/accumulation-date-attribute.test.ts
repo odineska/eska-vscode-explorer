@@ -82,7 +82,7 @@ async function exercise(pair: typeof pairs[number], locale: "ru-RU" | "en-US") {
     assert.ok(state.kind === "ready", JSON.stringify(state));
     assert.ok(isRecord(hello) && isRecord(hello.apiVersion));
     const minor = expectedMinor === undefined ? hello.apiVersion.minor : Number(expectedMinor);
-    assert.ok(minor === 135 || minor === 136 || minor === 137 || minor === 138 || minor === 139);
+    assert.ok(minor === 135 || minor === 136 || minor === 137 || minor === 138 || minor === 139 || minor === 140);
     assert.deepEqual(hello.apiVersion, { major: 1, minor });
     assert.deepEqual(versions, minor < API_VERSION.minor ? [API_VERSION, { major: 1, minor }] : [API_VERSION]);
     const kind = typedCreationKind(state, { kind: "collection", owner, metadataKind: "attribute" });
