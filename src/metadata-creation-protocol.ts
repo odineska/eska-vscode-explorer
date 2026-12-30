@@ -22,6 +22,10 @@ export interface PreparedCreate {
 export interface SameFamilyReferenceCombination {
   kind: string; minMembers: number; maxMembers: number; caption: Caption;
 }
+export interface MixedReferenceCombination {
+  kinds: string[]; minMembers: number; maxMembers: number; caption: Caption;
+}
+export type ReferenceCombination = SameFamilyReferenceCombination | MixedReferenceCombination;
 interface CreationReference {
   object: string; kind: string; name: string; caption: Caption; key?: { name?: string; namespace?: string };
   singleOnly?: boolean;
@@ -33,6 +37,7 @@ export interface CreationSchema {
     limits: { nameUtf16Max: number; stringLengthMin?: number; stringLengthMax?: number; stringFixedLengthMin?: number; stringFixedLengthMax?: number; numberDigitsMin?: number; numberDigitsMax?: number };
     primitiveTypes: { key: unknown; default: CreateType; caption: Caption; singleOnly?: boolean }[];
     sameFamilyReferenceCombinations?: SameFamilyReferenceCombination[];
+    mixedReferenceCombinations?: MixedReferenceCombination[];
     fieldCaptions: Record<string, Caption>;
     dateFractions: CreationOption<"date" | "time" | "dateTime">[];
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
@@ -107,7 +112,8 @@ export function enumReference(ref: CreationReference): boolean {
 function singleTypeItem(schema: CreationSchema, kind: CreationKind): unknown {
   if (!schema.writable || schema.kinds.length !== 1 || schema.kinds[0] !== kind
     || schema.kindOptions.length !== 1 || schema.kindOptions[0]?.value !== kind
-    || schema.capabilities.sameFamilyReferenceCombinations?.length) return;
+    || schema.capabilities.sameFamilyReferenceCombinations?.length
+    || schema.capabilities.mixedReferenceCombinations?.length) return;
 
   const add = requiredProperties(schema.requestSchemas?.add, "schemaVersion", "request");
   if (!add || !isRecord(add.schemaVersion) || add.schemaVersion.const !== 1) return;
@@ -211,6 +217,14 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
       && integer(group.maxMembers) && group.minMembers >= 2 && group.maxMembers >= group.minMembers
       && group.maxMembers <= 64 && caption(group.caption))
     || new Set(groups.map(group => group.kind)).size !== groups.length)) invalid();
+  const mixed = caps.mixedReferenceCombinations;
+  if (mixed !== undefined && (!Array.isArray(mixed) || mixed.length > 64
+    || !mixed.every(group => isRecord(group) && Array.isArray(group.kinds)
+      && group.kinds.length >= 2 && group.kinds.length <= 64 && group.kinds.every(text)
+      && new Set(group.kinds).size === group.kinds.length && integer(group.minMembers)
+      && integer(group.maxMembers) && group.minMembers >= group.kinds.length
+      && group.maxMembers >= group.minMembers && group.maxMembers <= 64 && caption(group.caption))
+    || new Set(mixed.map(group => JSON.stringify([...group.kinds].sort()))).size !== mixed.length)) invalid();
   const schema = value as unknown as CreationSchema;
   const { numberQualifiers: profiles, allowedSign } = schema.capabilities;
   if (profiles !== undefined) {

@@ -157,6 +157,16 @@ function harness(root, options = {}) {
       async showQuickPick(items, settings) {
         assert.equal(working, false);
         calls.push('pick'); picks.push(items); pickPrompts.push(settings);
+        if (options.register && options.mixedGroup) {
+          if (!settings.canPickMany) return items.find(item => item.group?.kinds);
+          assert.ok(items.every(item => item.value.object !== 'standalone'));
+          assert.ok(items.every(item => item.value.kind === 'reference'));
+          assert.ok(items.some(item => item.label === 'Документ C'));
+          if (options.cancel === 'group') return undefined;
+          if (groupPicks++ === 0) return items.filter(item => item.family === 'Catalog').slice(0,2);
+          assert.equal(items[0].picked,true);
+          return [items.find(item => item.family === 'Catalog'), items.find(item => item.family === 'Document')];
+        }
         if (options.register && options.compositeGroup) {
           if (!settings.canPickMany) return items.find(item => item.group);
           assert.equal(items.length,3);
@@ -255,7 +265,8 @@ function harness(root, options = {}) {
         value.capabilities.sameFamilyReferenceCombinations=[{kind:'Catalog',minMembers:2,maxMembers:4,caption:caption('Справочник')}];
         value.references=[...value.references,{object:'catalog:A',kind:'Catalog',name:'A',caption:caption('Справочник A')},{object:'catalog:B',kind:'Catalog',name:'B',caption:caption('Справочник B')},{object:'document:C',kind:'Document',name:'C',caption:caption('Документ C')}];
       }
-      if (options.compositeGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
+      if (options.mixedGroup) value.capabilities.mixedReferenceCombinations=[{kinds:['Catalog','Document'],minMembers:2,maxMembers:5,caption:caption('Справочники и документы')}];
+      if (options.compositeGroup || options.mixedGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
       if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
       if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({
@@ -1573,6 +1584,34 @@ test('composite reference capability is optional and rejects invalid shapes', ()
     value.capabilities.sameFamilyReferenceCombinations=invalid;
     assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
   }
+});
+
+test('mixed group is optional and rejects insufficient or duplicate families', () => {
+  const value=schema();
+  assert.equal(creationSchema(value,owner).capabilities.mixedReferenceCombinations,undefined);
+  const valid={kinds:['Catalog','Document'],minMembers:2,maxMembers:5,caption:caption('Catalog and Document')};
+  value.capabilities.mixedReferenceCombinations=[valid];
+  assert.deepEqual(creationSchema(value,owner).capabilities.mixedReferenceCombinations,[valid]);
+  for(const invalid of [[{...valid,kinds:['Catalog']}],[{...valid,kinds:['Catalog','Catalog']}],
+    [{...valid,minMembers:1}],[{...valid,maxMembers:65}],[valid,{...valid,kinds:['Document','Catalog']}]]) {
+    value.capabilities.mixedReferenceCombinations=invalid;
+    assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
+  }
+});
+test('mixed group retries a same-family selection and previews both families', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,mixedGroup:true}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object');
+  assert.deepEqual(value.requests[0].types,[{kind:'reference',object:'opaque-reference'},{kind:'reference',object:'document:C'}]);
+  assert.equal(value.calls.filter(call=>call==='metadata/create').length,1);
+  assert.ok(value.messages.some(text=>/2.*5/.test(text)));
+});
+test('mixed group cancel never previews or writes', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,mixedGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),undefined);
+  assert.equal(value.requests.length,0);
+  assert.equal(value.calls.includes('metadata/create'),false);
 });
 
 test('native core scalar types are accepted in advertised choices and preview plans', () => {
