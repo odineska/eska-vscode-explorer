@@ -193,7 +193,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     this.filters = new ProjectFilters(context.workspaceState);
     this.sorting = new ProjectSorting(context.workspaceState);
     this.propertiesTabs = new PropertyTabs(context, () => this.treeLanguage, () => this.tree,
-      (entry, choice) => this.open(entry, "xml", choice));
+      (entry, choice) => this.open(entry, "xml", choice), entry => this.open(entry, "default", undefined, false));
     this.disposables.push(this.propertiesTabs, this.metadataCreation, this.metadataObjects, this.xdtoEditor, this.styleColorEditor, this.wsImportEditor, this.pictureImportEditor, this.textTemplateEditor, this.spreadsheetCellEditor);
     this.connection = new Connection(String(context.extension.packageJSON.version),
       (state) => this.update(state), (text, level) => this.output[level ?? "info"](text));

@@ -10,8 +10,8 @@ import * as vscode from "vscode";
 import { message } from "./messages.js";
 import { ExplorerError, isRecord, type WirePath } from "./protocol.js";
 import { objectSynonym, propertyChoices, type PropertyChoice, type PropertyKey } from "./properties.js";
-import { presentedItems, referenceTargets } from "./property-presentation.js";
-import { revealHit } from "./search.js";
+import { hasModuleReference, presentedItems, referenceTargets } from "./property-presentation.js";
+import { revealHit, revealNode } from "./search.js";
 import { metadataIcons } from "./icons.js";
 import { picturePreview, type PicturePreview } from "./picture.js";
 import { visiblePropertyRows, type VisibleProperty } from "./property-rows.js";
@@ -271,8 +271,10 @@ class PropertyTab implements vscode.Disposable {
       await this.edit(input);
     } else if (input.type === "openReference" && typeof input.target === "string"
       && input.revision === this.state.revision && this.state.status === "ready" && !this.editor.blocked
-      && this.tree === this.currentTree() && referenceTargets(this.choices).has(input.target)) {
-      await this.followReference(input.target);
+      && this.tree === this.currentTree() && (input.moduleRole === undefined
+        ? referenceTargets(this.choices).has(input.target)
+        : hasModuleReference(this.choices, input.target, input.moduleRole))) {
+      await this.followReference(input.target, input.moduleRole === "module" ? "module" : undefined);
     } else if (input.type === "openXml" && input.revision === this.state.revision && Number.isSafeInteger(input.index)) {
       const choice = this.choices[input.index as number];
       if (choice && this.entry.node.id.kind === "object" && this.state.status === "ready" && !this.editor.blocked && this.tree === this.currentTree()) {
@@ -877,12 +879,18 @@ class PropertyTab implements vscode.Disposable {
   }
 
   /** Revalidate ancestry in the same project and discard navigation overtaken by refresh. */
-  private async followReference(target: string): Promise<void> {
+  private async followReference(target: string, moduleRole?: "module"): Promise<void> {
     const revision = this.revision;
     const tree = this.tree;
     try {
-      const entry = await revealHit(tree, this.entry.project, { objectId: target, node: { kind: "object", objectId: target } }, this.controller?.signal);
-      if (!this.disposed && revision === this.revision && tree === this.currentTree()) await this.openReference(tree, entry);
+      const generation = this.entry.project.info.generation, event = this.entry.project.info.eventSequence;
+      const entry = moduleRole === "module"
+        ? await revealNode(tree, this.entry.project, { kind: "module", owner: target, role: moduleRole })
+        : await revealHit(tree, this.entry.project, { objectId: target, node: { kind: "object", objectId: target } }, this.controller?.signal);
+      if (!this.disposed && revision === this.revision && tree === this.currentTree()
+        && (!moduleRole || (generation === this.entry.project.info.generation && event === this.entry.project.info.eventSequence))) {
+        await this.openReference(tree, entry);
+      }
     } catch (error) {
       if (this.disposed || revision !== this.revision || tree !== this.currentTree()) return;
       const failure = error instanceof ExplorerError ? error : new ExplorerError("requestFailed");
@@ -1013,7 +1021,8 @@ export class PropertyTabs implements vscode.Disposable {
 
   constructor(private readonly context: vscode.ExtensionContext, private readonly language: () => Language,
     private readonly currentTree: () => MetadataTree | undefined,
-    private readonly openXml: (entry: TreeEntry, choice: PropertyChoice) => Promise<void>) {}
+    private readonly openXml: (entry: TreeEntry, choice: PropertyChoice) => Promise<void>,
+    private readonly openModule?: (entry: TreeEntry) => Promise<void>) {}
 
   async show(tree: MetadataTree, entry: TreeEntry): Promise<void> {
     if (!["object", "standardAttribute"].includes(entry.node.id.kind)) return;
@@ -1022,7 +1031,7 @@ export class PropertyTabs implements vscode.Disposable {
       await tab.show(tree, entry);
       return;
     }
-    tab = new PropertyTab(this.context, tree, entry, this.language, this.currentTree, this.openXml, (tree, entry) => this.show(tree, entry),
+    tab = new PropertyTab(this.context, tree, entry, this.language, this.currentTree, this.openXml, (tree, entry) => entry.node.id.kind === "module" && this.openModule ? this.openModule(entry) : this.show(tree, entry),
       () => { if (tab) this.tabs.delete(tab); });
     this.tabs.add(tab);
     await tab.load();

@@ -8,9 +8,11 @@ export interface PresentedItem {
   metadataKind?: string;
   status?: "resolved" | "missing" | "unavailable";
   target?: string;
+  moduleRole?: "module";
 }
 export type PropertyPresentation = ({ kind: "empty" } & Pick<PresentedItem, "caption">)
   | ({ kind: "reference" } & PresentedItem)
+  | ({ kind: "module-reference" } & PresentedItem & { moduleRole: "module" })
   | { kind: "types"; items: PresentedItem[] };
 
 /** Require both locales; captions never become HTML or executable command arguments. */
@@ -45,6 +47,12 @@ export function parsePresentation(value: unknown): PropertyPresentation | undefi
   if (!isRecord(value)) throw new ExplorerError("protocolInvalid");
   if (value.kind === "empty") return { kind: "empty", caption: caption(value.caption) };
   if (value.kind === "reference") return { kind: "reference", ...item(value, true) };
+  if (value.kind === "module-reference") {
+    const parsed = item(value, true);
+    if (value.moduleRole !== "module" || parsed.metadataKind !== "web-service"
+      || parsed.status !== "resolved" || !parsed.target) throw new ExplorerError("protocolInvalid");
+    return { kind: "module-reference", ...parsed, moduleRole: "module" };
+  }
   if (value.kind === "types") {
     if (!Array.isArray(value.items) || !value.items.length) throw new ExplorerError("protocolInvalid");
     return { kind: "types", items: value.items.map(value => item(value)) };
@@ -56,12 +64,18 @@ export function parsePresentation(value: unknown): PropertyPresentation | undefi
 export function presentedItems(fields: readonly PropertyField[]): PresentedItem[] {
   return fields.flatMap(field => {
     const view = field.presentation;
-    const own = view?.kind === "types" ? view.items : view?.kind === "reference" ? [view] : [];
+    const own = view?.kind === "types" ? view.items : (view?.kind === "reference" || view?.kind === "module-reference") ? [view] : [];
     return field.value.kind === "record" ? [...own, ...presentedItems(field.value.fields)] : own;
   });
 }
 
 /** Only identities in the displayed, validated response may be opened by the webview. */
 export function referenceTargets(fields: readonly PropertyField[]): Set<string> {
-  return new Set(presentedItems(fields).flatMap(item => item.status === "resolved" && item.target ? [item.target] : []));
+  return new Set(presentedItems(fields).flatMap(item => item.status === "resolved" && item.target && item.moduleRole === undefined ? [item.target] : []));
+}
+
+/** A module action is accepted only for the exact displayed owner and role. */
+export function hasModuleReference(fields: readonly PropertyField[], owner: string, role: unknown): boolean {
+  return role === "module" && presentedItems(fields).some(item => item.status === "resolved"
+    && item.target === owner && item.moduleRole === role);
 }

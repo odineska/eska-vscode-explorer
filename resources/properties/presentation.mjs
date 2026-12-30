@@ -32,7 +32,7 @@ export function presentationView(document, view, language, labels, icons, openRe
     const name = element(linked ? "button" : "span", linked ? "reference-link" : "reference-name", item.caption[language]);
     if (linked) {
       name.type = "button";
-      name.addEventListener("click", () => openReference(item.target));
+      name.addEventListener("click", () => openReference(item.target, item.moduleRole));
     }
     title.append(name);
     if (item.category) title.append(element("span", "reference-category", item.category[language]));

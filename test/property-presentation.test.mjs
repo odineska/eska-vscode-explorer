@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { propertyChoices, propertyFingerprint } from "../out/properties.js";
-import { parsePresentation, referenceTargets } from "../out/property-presentation.js";
+import { hasModuleReference, parsePresentation, referenceTargets } from "../out/property-presentation.js";
 import { searchable } from "../resources/properties/model.mjs";
 import { presentationView } from "../resources/properties/presentation.mjs";
 
@@ -61,4 +61,21 @@ test("semantic rows expose keyboard buttons only for resolved targets and keep m
   assert.ok(nodes.some(node => node.textContent === "Объект не найден"));
   assert.ok(nodes.some(node => node.textContent === "<img onerror=evil>"));
   assert.ok(nodes.every(node => node.innerHTML === undefined));
+});
+
+test("module presentation authorizes a role-bound action, not an ordinary reference", () => {
+  const value = { ...reference, kind: "module-reference", metadataKind: "web-service", target: "web-service:First", moduleRole: "module" };
+  const [choice] = propertyChoices({ properties: [field(value)] }, "ru-RU");
+  assert.deepEqual(choice.presentation, value);
+  assert.deepEqual([...referenceTargets([choice])], []);
+  assert.equal(hasModuleReference([choice], value.target, "module"), true);
+  assert.equal(hasModuleReference([choice], value.target, "manager"), false);
+  assert.equal(hasModuleReference([choice], "web-service:Second", "module"), false);
+  for (const invalid of [{ ...value, moduleRole: undefined }, { ...value, moduleRole: "object" }, { ...value, metadataKind: "common-module" }]) {
+    assert.throws(() => parsePresentation(invalid), { code: "protocolInvalid" });
+  }
+  const opened = [];
+  const root = presentationView(documentFixture(), value, "ru-RU", {}, {}, (...args) => opened.push(args));
+  descendants(root).find(node => node.tag === "button").listeners.click();
+  assert.deepEqual(opened, [[value.target, "module"]]);
 });

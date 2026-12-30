@@ -183,7 +183,7 @@ function valueView(field, path, query, depth = 0) {
   if (field.presentation) {
     const revision = snapshot.revision;
     return presentationView(document, field.presentation, snapshot.language, labels, snapshot.icons,
-      target => vscode.postMessage({ type: "openReference", revision, target }));
+      (target, moduleRole) => vscode.postMessage({ type: "openReference", revision, target, moduleRole }));
   }
   if (value.kind === "text") {
     const translatedValue = translated(value, snapshot.language, value.text);
