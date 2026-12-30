@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { creationCapability, creationSchema, creationPlan, creationPreview } from '../out/metadata-creation-protocol.js';
+import { creationCapability, creationRange, creationSchema, creationPlan, creationPreview } from '../out/metadata-creation-protocol.js';
 import { MetadataCreation, typedCreationKind, creationRoute, creationSchemaParams } from '../out/metadata-creation.js';
 import { message } from '../out/messages.js';
 import { MetadataTree, parseNode } from '../out/tree.js';
@@ -57,6 +57,20 @@ for (const locale of ['ru-RU', 'en-US']) test(`creation schema negotiates option
   for (const mutate of [value => { value.owner = 'other'; }, value => { value.capabilities.allowedLength = []; }, value => { value.capabilities.primitiveTypes[0].default.kind = 'xml'; }, value => { value.capabilities.fieldCaptions.name[locale] = null; }]) {
     const value = schema(); mutate(value); assert.throws(() => creationSchema(value, owner), { code: 'protocolInvalid' });
   }
+});
+
+test('exact unlimited variable string is a valid zero-only range independent of fixed length', () => {
+  const value = schema();
+  value.capabilities.primitiveTypes = [{ key: { namespace: 'xs', name: 'string' }, default: { kind: 'string', length: 0, fixed: false }, caption: primitiveCaptions.string }];
+  Object.assign(value.capabilities.limits, { stringLengthMin: 0, stringLengthMax: 0, stringFixedLengthMin: 64, stringFixedLengthMax: 64 });
+  const parsed = creationSchema(value, owner);
+  assert.deepEqual(creationRange(parsed.capabilities.limits, 'stringLength'), { min: 0, max: 0 });
+  assert.deepEqual(creationRange(parsed.capabilities.limits, 'stringFixedLength'), { min: 64, max: 64 });
+  for (const [key, limits] of [
+    ['stringLength', { stringLengthMin: 1, stringLengthMax: 0 }],
+    ['stringFixedLength', { stringFixedLengthMin: 0, stringFixedLengthMax: 0 }],
+    ['numberDigits', { numberDigitsMin: 0, numberDigitsMax: 0 }],
+  ]) assert.throws(() => creationRange(limits, key), { code: 'protocolInvalid' });
 });
 
 test('preview renders backend byte replacements without disturbing BOM, CRLF or non-BMP characters', () => {

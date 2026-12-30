@@ -169,7 +169,9 @@ export function singleReferenceOffer(schema: CreationSchema, kind: CreationKind,
 /** Only offered primitives have ranges in a compact schema. Never invent missing limits. */
 export function creationRange(limits: Record<string, unknown>, key: "stringLength" | "stringFixedLength" | "numberDigits") {
   const min = limits[key + "Min"], max = limits[key + "Max"];
-  if (!integer(min) || !integer(max) || !max || min > max) invalid();
+  // An exact unlimited variable string is represented as 0..0. Fixed
+  // strings and numeric precision still require a positive upper bound.
+  if (!integer(min) || !integer(max) || (key !== "stringLength" && !max) || min > max) invalid();
   return { min, max };
 }
 
