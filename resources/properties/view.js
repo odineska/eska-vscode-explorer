@@ -1,5 +1,5 @@
 import { propertyContextMenu } from "../../out/properties-context-menu.js";
-import { createTypePicker, editableFields, editorView } from "../../out/properties-editing.js";
+import { createTypePicker, editableFields, editorView, mountCollectionBody } from "../../out/properties-editing.js";
 import { presentationView } from "./presentation.mjs";
 import { createPictureView } from "./picture.mjs";
 import { booleanValue, checklistEntry, childrenWithPaths, identity, isCollection, localizedEntries, searchable, summary, translated } from "./model.mjs";
@@ -95,6 +95,7 @@ function propertyName(tag, className, field) {
 
 /** A matching group name reveals the whole group; a matching child filters its siblings. */
 function childQuery(field, query) {
+  if (!query) return "";
   const own = field.value.kind === "record" ? { ...field, value: { kind: "record", fields: [] } } : field;
   return searchable(own, snapshot.language).includes(query) ? "" : query;
 }
@@ -158,20 +159,33 @@ function collectionEntry(root, field, path, index, query, depth) {
 
 /** Large collections have one disclosure and a meaningful count, including enabled flags. */
 function collectionView(field, path, query, depth) {
-  const children = childrenWithPaths(field.value.fields, path);
-  const visible = children.filter(child => !query || searchable(child.field, snapshot.language).includes(query));
-  const group = element("div", "collection");
-  for (const [index, child] of children.entries()) {
-    if (query && !searchable(child.field, snapshot.language).includes(query)) continue;
-    group.append(collectionEntry(field, child.field, child.path, index, query, depth));
+  const fields = field.value.fields;
+  // Retain original indices and expansion paths; matching children are classified once.
+  const matches = query ? [] : undefined;
+  if (matches) for (const [index, child] of fields.entries()) {
+    if (searchable(child, snapshot.language).includes(query)) matches.push(index);
   }
-  if (children.length <= 6) return group;
-  const flags = visible.map(child => checklistEntry(field, child.field)).filter(Boolean);
-  const info = flags.length ? snapshot.labels.enabled.replace("{0}", String(flags.filter(flag => flag.checked).length)).replace("{1}", String(flags.length)) : "";
-  const title = element("span", "collection-count", snapshot.labels.items.replace("{0}", String(query ? visible.length : children.length)));
+  function forVisible(visit) {
+    if (matches) for (const index of matches) visit(fields[index], index);
+    else for (const [index, child] of fields.entries()) visit(child, index);
+  }
+  function body() {
+    const children = childrenWithPaths(fields, path);
+    const group = element("div", "collection");
+    forVisible((child, index) => group.append(collectionEntry(field, child, children[index].path, index, query, depth)));
+    return group;
+  }
+  if (fields.length <= 6) return body();
+  let flags = 0, enabled = 0;
+  forVisible(child => {
+    const flag = checklistEntry(field, child);
+    if (flag) { flags++; if (flag.checked) enabled++; }
+  });
+  const info = flags ? snapshot.labels.enabled.replace("{0}", String(enabled)).replace("{1}", String(flags)) : "";
+  const title = element("span", "collection-count", snapshot.labels.items.replace("{0}", String(matches?.length ?? fields.length)));
   const details = disclosure(path, title, info);
   details.classList.add("collection-group");
-  details.append(group);
+  mountCollectionBody(details, body);
   return details;
 }
 
