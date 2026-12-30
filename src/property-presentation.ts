@@ -49,7 +49,7 @@ export function parsePresentation(value: unknown): PropertyPresentation | undefi
   if (value.kind === "reference") return { kind: "reference", ...item(value, true) };
   if (value.kind === "module-reference") {
     const parsed = item(value, true);
-    if (value.moduleRole !== "module" || parsed.metadataKind !== "web-service"
+    if (value.moduleRole !== "module" || !["web-service", "http-service"].includes(parsed.metadataKind ?? "")
       || parsed.status !== "resolved" || !parsed.target) throw new ExplorerError("protocolInvalid");
     return { kind: "module-reference", ...parsed, moduleRole: "module" };
   }

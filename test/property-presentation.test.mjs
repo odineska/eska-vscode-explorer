@@ -78,4 +78,9 @@ test("module presentation authorizes a role-bound action, not an ordinary refere
   const root = presentationView(documentFixture(), value, "ru-RU", {}, {}, (...args) => opened.push(args));
   descendants(root).find(node => node.tag === "button").listeners.click();
   assert.deepEqual(opened, [[value.target, "module"]]);
+  const http = { ...value, target: "http-service:Second", metadataKind: "http-service" };
+  const [httpChoice] = propertyChoices({ properties: [field(http)] }, "ru-RU");
+  assert.equal(hasModuleReference([httpChoice], http.target, "module"), true);
+  assert.equal(hasModuleReference([httpChoice], value.target, "module"), false);
+
 });
