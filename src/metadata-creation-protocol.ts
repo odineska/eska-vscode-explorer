@@ -26,6 +26,9 @@ export interface MixedReferenceCombination {
   kinds: string[]; minMembers: number; maxMembers: number; caption: Caption;
 }
 export type ReferenceCombination = SameFamilyReferenceCombination | MixedReferenceCombination;
+export interface ReferenceNumberCombination {
+  kinds: string[]; minDigits: number; maxDigits: number; allowedSigns: boolean[]; default: NumberQualifiers; caption: Caption;
+}
 export interface ReferenceStringCombination {
   kinds: string[]; minLength: number; maxLength: number; defaultLength: number; caption: Caption;
 }
@@ -42,6 +45,7 @@ export interface CreationSchema {
     sameFamilyReferenceCombinations?: SameFamilyReferenceCombination[];
     mixedReferenceCombinations?: MixedReferenceCombination[];
     referenceStringCombination?: ReferenceStringCombination;
+    referenceNumberCombination?: ReferenceNumberCombination;
     fieldCaptions: Record<string, Caption>;
     dateFractions: CreationOption<"date" | "time" | "dateTime">[];
     allowedLength: CreationOption<boolean>[]; allowedSign: CreationOption<boolean>[];
@@ -118,7 +122,8 @@ function singleTypeItem(schema: CreationSchema, kind: CreationKind): unknown {
     || schema.kindOptions.length !== 1 || schema.kindOptions[0]?.value !== kind
     || schema.capabilities.sameFamilyReferenceCombinations?.length
     || schema.capabilities.mixedReferenceCombinations?.length
-    || schema.capabilities.referenceStringCombination) return;
+    || schema.capabilities.referenceStringCombination
+    || schema.capabilities.referenceNumberCombination) return;
 
   const add = requiredProperties(schema.requestSchemas?.add, "schemaVersion", "request");
   if (!add || !isRecord(add.schemaVersion) || add.schemaVersion.const !== 1) return;
@@ -236,11 +241,26 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
     || !integer(pair.minLength) || !integer(pair.maxLength) || !integer(pair.defaultLength)
     || pair.minLength < 1 || pair.maxLength < pair.minLength || pair.defaultLength < pair.minLength
     || pair.defaultLength > pair.maxLength || !caption(pair.caption))) invalid();
+  const numberPair = caps.referenceNumberCombination;
+  if (numberPair !== undefined && (!isRecord(numberPair) || !Array.isArray(numberPair.kinds) || !numberPair.kinds.length
+    || numberPair.kinds.length > 64 || !numberPair.kinds.every(text) || new Set(numberPair.kinds).size !== numberPair.kinds.length
+    || !integer(numberPair.minDigits) || !integer(numberPair.maxDigits) || numberPair.minDigits < 1
+    || numberPair.maxDigits < numberPair.minDigits || !Array.isArray(numberPair.allowedSigns)
+    || !numberPair.allowedSigns.length || !numberPair.allowedSigns.every(boolean)
+    || new Set(numberPair.allowedSigns).size !== numberPair.allowedSigns.length
+    || !numberQualifiers(numberPair.default) || numberPair.default.digits < numberPair.minDigits
+    || numberPair.default.digits > numberPair.maxDigits || numberPair.default.fractionDigits > numberPair.default.digits
+    || !numberPair.allowedSigns.includes(numberPair.default.nonNegative) || !caption(numberPair.caption))) invalid();
   const schema = value as unknown as CreationSchema;
   if (schema.capabilities.referenceStringCombination
     && (!schema.capabilities.primitiveTypes.some(item => item.default.kind === "string")
       || !schema.capabilities.allowedLength.some(item => item.value === false)
       || !caption(schema.capabilities.fieldCaptions.length))) invalid();
+  const numeric = schema.capabilities.referenceNumberCombination;
+  if (numeric && (!schema.capabilities.primitiveTypes.some(item => item.default.kind === "number")
+    || !numeric.allowedSigns.every(sign => schema.capabilities.allowedSign.some(item => item.value === sign))
+    || !caption(schema.capabilities.fieldCaptions.digits) || !caption(schema.capabilities.fieldCaptions.fractionDigits)
+    || !caption(schema.capabilities.fieldCaptions.nonNegative))) invalid();
   const { numberQualifiers: profiles, allowedSign } = schema.capabilities;
   if (profiles !== undefined) {
     const numbers = schema.capabilities.primitiveTypes.filter(item => item.default.kind === "number");

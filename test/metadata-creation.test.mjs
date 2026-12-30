@@ -157,6 +157,14 @@ function harness(root, options = {}) {
       async showQuickPick(items, settings) {
         assert.equal(working, false);
         calls.push('pick'); picks.push(items); pickPrompts.push(settings);
+        if (options.register && options.referenceNumberGroup) {
+          if (items.some(item => item.numberPair)) return items.find(item => item.numberPair);
+          if (items.every(item => typeof item.value === 'boolean')) return options.cancel === 'number' ? undefined : items.find(item => item.value === options.nonNegative);
+          assert.ok(items.every(item => item.value?.kind === 'reference'));
+          assert.ok(items.every(item => item.value.object !== 'document:C' && item.value.object !== 'standalone' && item.value.object !== 'enum:E'));
+          if (options.cancel === 'group') return undefined;
+          return items.find(item => item.value.object === 'catalog:A');
+        }
         if (options.register && options.referenceStringGroup) {
           if (items.some(item => item.stringPair)) return items.find(item => item.stringPair);
           assert.equal(settings.canPickMany, undefined);
@@ -274,12 +282,17 @@ function harness(root, options = {}) {
         value.references=[...value.references,{object:'catalog:A',kind:'Catalog',name:'A',caption:caption('Справочник A')},{object:'catalog:B',kind:'Catalog',name:'B',caption:caption('Справочник B')},{object:'document:C',kind:'Document',name:'C',caption:caption('Документ C')}];
       }
       if (options.mixedGroup) value.capabilities.mixedReferenceCombinations=[{kinds:['Catalog','Document'],minMembers:2,maxMembers:5,caption:caption('Справочники и документы')}];
+      if (options.referenceNumberGroup) {
+        value.capabilities.referenceNumberCombination={kinds:['Catalog'],minDigits:1,maxDigits:38,allowedSigns:[false,true],default:{digits:15,fractionDigits:5,nonNegative:false},caption:caption('Справочник и число','Catalog and number')};
+        value.references.push({object:'enum:E',kind:'Enum',name:'E',caption:caption('Перечисление E','Enum E')});
+        value.capabilities.primitiveTypes.push({key:{},default:{kind:'number',digits:10,fractionDigits:0,nonNegative:true},caption:primitiveCaptions.number});
+      }
       if (options.referenceStringGroup) {
         value.capabilities.referenceStringCombination={kinds:['Catalog','Enum'],minLength:1,maxLength:255,defaultLength:50,caption:caption('Ссылка и строка','Reference and string')};
         value.references.push({object:'enum:E',kind:'Enum',name:'E',caption:caption('Перечисление E','Enum E')});
         value.capabilities.primitiveTypes.push({key:{},default:{kind:'string',length:50,fixed:false},caption:primitiveCaptions.string});
       }
-      if (options.compositeGroup || options.mixedGroup || options.referenceStringGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
+      if (options.compositeGroup || options.mixedGroup || options.referenceStringGroup || options.referenceNumberGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
       if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
       if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({
@@ -1658,6 +1671,42 @@ test('reference and string picker cancel never previews or writes', async t => {
   const value=harness(root,{register:true,referenceStringGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
   assert.equal(await value.run(),undefined);
   assert.equal(value.requests.length,0);
+  assert.equal(value.calls.includes('metadata/create'),false);
+});
+
+test('reference and number schema requires valid range, sign and captions', () => {
+  const value=schema();
+  assert.equal(creationSchema(value,owner).capabilities.referenceNumberCombination,undefined);
+  const valid={kinds:['Catalog'],minDigits:1,maxDigits:38,allowedSigns:[false,true],default:{digits:15,fractionDigits:5,nonNegative:false},caption:caption('Catalog and number')};
+  value.capabilities.referenceNumberCombination=valid;
+  assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'},'missing numeric caption');
+  value.capabilities.primitiveTypes.push({key:{},default:{kind:'number',digits:10,fractionDigits:0,nonNegative:true},caption:primitiveCaptions.number});
+  assert.deepEqual(creationSchema(value,owner).capabilities.referenceNumberCombination,valid);
+  for(const invalid of [{...valid,kinds:[]},{...valid,kinds:['Catalog','Catalog']},{...valid,minDigits:0},
+    {...valid,maxDigits:0},{...valid,allowedSigns:[]},{...valid,allowedSigns:[true]},
+    {...valid,default:{digits:3,fractionDigits:4,nonNegative:false}}]) {
+    value.capabilities.referenceNumberCombination=invalid;
+    assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
+  }
+});
+for(const [locale,digits,fraction,sign] of [['ru-RU',15,5,false],['en-US',38,38,true]]) test(`reference and number wizard: ${locale}`,async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,kind:'resource',referenceNumberGroup:true,nonNegative:sign,locale,inputs:['НовыйРеквизит',String(digits),String(fraction),'','']});
+  deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object',JSON.stringify({calls:value.calls,messages:value.messages,requests:value.requests}));
+  assert.deepEqual(value.requests[0].types,[{kind:'reference',object:'catalog:A'},{kind:'number',digits,fractionDigits:fraction,nonNegative:sign}]);
+  assert.equal(value.inputPrompts[1].value,'15');
+  assert.equal(value.inputPrompts[2].value,String(Math.min(5,digits)));
+  assert.ok(value.inputPrompts[1].validateInput('0'));
+  assert.ok(value.inputPrompts[1].validateInput('39'));
+  assert.ok(value.inputPrompts[2].validateInput(String(digits+1)));
+  assert.equal(value.inputPrompts[2].validateInput(String(digits)),undefined);
+  assert.equal(value.calls.filter(call=>call==='metadata/create').length,1);
+});
+test('reference and number picker cancel never previews or writes', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,kind:'resource',referenceNumberGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),undefined); assert.equal(value.requests.length,0);
   assert.equal(value.calls.includes('metadata/create'),false);
 });
 
