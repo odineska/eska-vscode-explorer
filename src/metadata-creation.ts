@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ExplorerError, isRecord, MAX_RESPONSE, projectEnabled, type WirePath } from "./protocol.js";
 import { withProjectTreeProgress } from "./view-progress.js";
 import { typeChoiceGroup } from "./property-type-group.js";
-import { ApplyReview } from "./apply-review.js";
+import { ApplyReview, type ReviewList } from "./apply-review.js";
 import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
@@ -257,7 +257,7 @@ export class MetadataCreation implements vscode.Disposable {
       const showDraft = (issue: MessageKey) => {
         const notice = message(language, issue, String(schema.capabilities.limits.nameUtf16Max));
         const action = issue === "creationDraftConflict" || issue === "creationDraftDirty" ? message(language, "creationRecheck") : null;
-        return this.review.show(review.title, notice + "\n\n" + review.draftDetail, action, cancel);
+        return this.review.show(review.title, notice + "\n\n" + review.draftDetail, action, cancel, undefined, undefined, review.list);
       };
       for (let recheck = false; ; recheck = true) {
         committing = false;
@@ -279,7 +279,7 @@ export class MetadataCreation implements vscode.Disposable {
           const preview = await this.checkedPreview(project.info.sourcePath, plan);
           prompt.check();
           const detail = recheck ? message(language, "creationDraftReady") + "\n\n" + review.detail : review.detail;
-          if (!await this.confirm(review.title, detail, preview, language)) return;
+          if (!await this.confirm(review.title, detail, preview, language, review.list)) return;
           prompt.check();
           const result = await withProjectTreeProgress(this.api.window, async () => {
             prompt.check();
@@ -316,9 +316,13 @@ export class MetadataCreation implements vscode.Disposable {
     const kind = schema.kindOptions.find(option => option.value === request.kind)?.caption[language];
     const title = kind ? `${kind}: ${request.name}` : request.name;
     const labels = schema.capabilities.fieldCaptions;
+    const referenceLabels = request.types.length > 16 ? new Map<string, string>() : undefined;
+    if (referenceLabels) for (const reference of schema.references) {
+      if (!referenceLabels.has(reference.object)) referenceLabels.set(reference.object, reference.caption[language]);
+    }
     const types = request.types.map(type => {
       const name = type.kind === "reference"
-        ? schema.references.find(item => item.object === type.object)?.caption[language]
+        ? (referenceLabels ? referenceLabels.get(type.object) : schema.references.find(item => item.object === type.object)?.caption[language])
         : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
       if (!name) throw new ExplorerError("protocolInvalid");
       if (type.kind === "number") return `${name} (${numberCaption(schema.capabilities, type, language)})`;
@@ -329,19 +333,21 @@ export class MetadataCreation implements vscode.Disposable {
       return `${name} (${mode.caption[language]}, ${labels.length![language]} ${type.length})`;
     });
     const owner = message(language, "creationOwner", ownerLabel);
+    const list = types.length > 16 ? { label: message(language, "creationSelectedTypes", String(types.length)), items: types } : undefined;
     const fields = [
-      types.length && `${labels.type![language]}: ${types.join(", ")}`,
+      types.length && !list && `${labels.type![language]}: ${types.join(", ")}`,
       ...request.synonyms.map(value => `${labels.synonym![language]} (${value.language}): ${value.content}`),
       request.comment && `${labels.comment![language]}: ${request.comment}`,
     ].filter(Boolean);
     return {
       title,
+      list,
       detail: [owner, message(language, "creationReviewNotice"), ...fields].join("\n"),
       draftDetail: [owner, ...fields].join("\n"),
     };
   }
 
-  private async confirm(title: string, detail: string, preview: { before: string; after: string }, language: Language): Promise<boolean> {
+  private async confirm(title: string, detail: string, preview: { before: string; after: string }, language: Language, list?: ReviewList): Promise<boolean> {
     const key = ++this.serial, opening: Thenable<unknown>[] = [];
     const before = this.api.Uri.from({ scheme: SCHEME, path: `/${key}/before.xml` });
     const after = this.api.Uri.from({ scheme: SCHEME, path: `/${key}/after.xml` });
@@ -350,7 +356,7 @@ export class MetadataCreation implements vscode.Disposable {
       return await this.review.show(title, detail, message(language, "creationApply"), message(language, "projectActionCancel"), undefined, {
         title: message(language, "creationReviewTitle"), label: message(language, "creationCompareXml"),
         open: () => { opening.push(this.api.commands.executeCommand("vscode.diff", before, after, title, { preview: true }).then(undefined, () => undefined)); },
-      });
+      }, list);
     } finally {
       await Promise.all(opening);
       await this.closeReview([before, after]);

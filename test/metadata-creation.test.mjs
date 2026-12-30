@@ -1612,6 +1612,21 @@ test('composite reference capability is optional and rejects invalid shapes', ()
   }
 });
 
+test('large Document dimension capability only accepts the bounded register dimension wire shape', () => {
+  const value=schema();
+  const id='information-register:Large';
+  value.owner=id; value.kinds=['dimension']; value.kindOptions=[option('dimension')];
+  value.capabilities.sameFamilyReferenceCombinations=[{kind:'Document',minMembers:2,maxMembers:143,caption:caption('Document')}];
+  assert.equal(creationSchema(value,id).capabilities.sameFamilyReferenceCombinations[0].maxMembers,143);
+  value.capabilities.sameFamilyReferenceCombinations[0].maxMembers=144;
+  assert.throws(()=>creationSchema(value,id),{code:'protocolInvalid'});
+  value.capabilities.sameFamilyReferenceCombinations[0].maxMembers=143;
+  value.kinds=['resource'];
+  assert.throws(()=>creationSchema(value,id),{code:'protocolInvalid'});
+  value.kinds=['dimension'];value.capabilities.sameFamilyReferenceCombinations[0].kind='Catalog';
+  assert.throws(()=>creationSchema(value,id),{code:'protocolInvalid'});
+});
+
 test('mixed group is optional and rejects insufficient or duplicate families', () => {
   const value=schema();
   assert.equal(creationSchema(value,owner).capabilities.mixedReferenceCombinations,undefined);

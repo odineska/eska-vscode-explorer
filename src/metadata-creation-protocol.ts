@@ -222,10 +222,11 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
       && (reference.singleOnly === undefined || boolean(reference.singleOnly)))
     || !Array.isArray(value.languages) || !value.languages.every(language => isRecord(language) && text(language.object) && text(language.code) && text(language.name))) invalid();
   const groups = caps.sameFamilyReferenceCombinations;
+  const offeredKinds = value.kinds;
   if (groups !== undefined && (!Array.isArray(groups) || groups.length > 64
     || !groups.every(group => isRecord(group) && text(group.kind) && integer(group.minMembers)
       && integer(group.maxMembers) && group.minMembers >= 2 && group.maxMembers >= group.minMembers
-      && group.maxMembers <= 64 && caption(group.caption))
+      && group.maxMembers <= (group.kind === "Document" && owner.startsWith("information-register:") && offeredKinds.includes("dimension") ? 143 : 64) && caption(group.caption))
     || new Set(groups.map(group => group.kind)).size !== groups.length)) invalid();
   const mixed = caps.mixedReferenceCombinations;
   if (mixed !== undefined && (!Array.isArray(mixed) || mixed.length > 64

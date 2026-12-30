@@ -186,7 +186,7 @@ test("API 1.17 fallback stays on the same process", async t => {
   assert.equal(children.length, 1);
 });
 
-for (const minor of [141, 140, 139, 138, 137, 136, 135, 134]) {
+for (const minor of [142, 141, 140, 139, 138, 137, 136, 135, 134]) {
   test(`API 1.${minor} negotiates on the same project process`, async t => {
     const { value, children, starts, versions } = connection(t, `api${minor}`);
     await value.connect(target);
@@ -199,7 +199,7 @@ for (const minor of [141, 140, 139, 138, 137, 136, 135, 134]) {
 }
 
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;

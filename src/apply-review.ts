@@ -2,6 +2,7 @@ import type * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
 
 export interface PngReviewImage { label: string; png: string | null }
+export interface ReviewList { label: string; items: readonly string[] }
 
 /** A review owns only its acknowledgement; the backend revalidates the exact plan before writing. */
 export class ApplyReview {
@@ -10,7 +11,7 @@ export class ApplyReview {
   constructor(private readonly api: typeof vscode) {}
 
   show(title: string, detail: string, accept: string | null, cancel: string, images?: readonly PngReviewImage[],
-    source?: { title: string; label: string; open(): void }): Promise<boolean> {
+    source?: { title: string; label: string; open(): void }, list?: ReviewList): Promise<boolean> {
     const panel = this.api.window.createWebviewPanel("eska.applyReview", title, this.api.ViewColumn.Active,
       { enableScripts: true, localResourceRoots: [], enableFindWidget: true });
     const nonce = randomUUID();
@@ -27,6 +28,11 @@ export class ApplyReview {
         background-color:var(--vscode-editor-background);background-image:conic-gradient(var(--vscode-editor-lineHighlightBackground) 25%,transparent 0 50%,var(--vscode-editor-lineHighlightBackground) 0 75%,transparent 0);background-size:16px 16px}
       #images img{display:block;max-width:100%;max-height:min(24vh,180px);object-fit:contain}
       pre{margin:0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 var(--vscode-editor-font-family);padding:12px;border:1px solid var(--vscode-panel-border)}
+      #content:has(#list:not([hidden])){grid-template-rows:auto minmax(0,1fr);gap:8px}
+      #list{overflow:auto;min-height:0;align-self:start;max-height:100%;border:1px solid var(--vscode-panel-border);padding:8px 12px}
+      #list summary{cursor:pointer;color:var(--vscode-textLink-foreground);padding:2px 0}
+      #list summary:focus-visible{outline:1px solid var(--vscode-focusBorder)}
+      #list ul{margin:6px 0;padding-inline-start:20px;line-height:1.6;overflow-wrap:anywhere}
       pre:focus{outline:1px solid var(--vscode-focusBorder)}footer{display:flex;gap:12px;flex-wrap:wrap}
       button{border:1px solid transparent;padding:7px 14px;cursor:pointer;color:var(--vscode-button-foreground);background:var(--vscode-button-background);font:inherit}
       button:hover{background:var(--vscode-button-hoverBackground)}button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:2px}
@@ -35,14 +41,17 @@ export class ApplyReview {
       main:has(#source:not([hidden])) pre{font:inherit;align-self:start;max-height:100%;border:0;padding:4px 0}
       main:has(#source:not([hidden])) footer{justify-content:flex-end;border-top:1px solid var(--vscode-panel-border);padding-top:8px}
       @media(max-height:260px){main{padding:8px;gap:6px}h1{font-size:14px}button{padding:3px 8px}}
-      </style></head><body><main id="root"><header><p id="kind" hidden></p><h1 id="title"></h1></header><div id="content"><section id="images"></section><pre id="changes" tabindex="0" role="region"></pre></div>
+      </style></head><body><main id="root"><header><p id="kind" hidden></p><h1 id="title"></h1></header><div id="content"><section id="images"></section><pre id="changes" tabindex="0" role="region"></pre><details id="list" hidden><summary id="list-label"></summary><ul id="list-items"></ul></details></div>
       <footer><button id="source" hidden></button><button id="accept" disabled></button><button id="cancel"></button></footer></main>
       <script nonce="${nonce}">
       const api=acquireVsCodeApi();
       const accept=document.getElementById('accept'), cancel=document.getElementById('cancel'), changes=document.getElementById('changes');
+      const list=document.getElementById('list'),listLabel=document.getElementById('list-label'),listItems=document.getElementById('list-items');
       const pictures=document.getElementById('images'), source=document.getElementById('source'), kind=document.getElementById('kind');
       window.addEventListener('message',event=>{const value=event.data;if(value?.type!=='review')return;
         document.getElementById('title').textContent=value.title;changes.textContent=value.detail;changes.setAttribute('aria-label',value.title);
+        list.hidden=!value.list;list.open=false;listLabel.textContent=value.list?.label??'';listItems.replaceChildren();
+        if(Array.isArray(value.list?.items))for(const item of value.list.items){const row=document.createElement('li');row.textContent=item;listItems.append(row);}
         pictures.replaceChildren();
         for(const entry of Array.isArray(value.images)?value.images.slice(0,2):[]){
           const card=document.createElement('figure'),caption=document.createElement('figcaption'),canvas=document.createElement('div');
@@ -72,7 +81,7 @@ export class ApplyReview {
       const closed = panel.onDidDispose(abort);
       const received = panel.webview.onDidReceiveMessage((value: unknown) => {
         if (!value || typeof value !== "object" || !("type" in value)) return;
-        if (value.type === "ready") void panel.webview.postMessage({ type: "review", title, detail, accept, cancel, source: source?.label, kind: source?.title, ...(images ? { images } : {}) });
+        if (value.type === "ready") void panel.webview.postMessage({ type: "review", title, detail, accept, cancel, source: source?.label, kind: source?.title, ...(images ? { images } : {}), ...(list ? { list } : {}) });
         else if (value.type === "source") source?.open();
         else if (value.type === "accept" && accept !== null) finish(true);
         else if (value.type === "cancel") finish(false);

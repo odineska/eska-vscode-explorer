@@ -46,3 +46,19 @@ test('cancel, tab close and runtime disposal never authorize a write', async () 
   reviews.dispose();
   assert.deepEqual(await Promise.all([first, second]), [false, false]);
 });
+
+test('large review lists retain all items separately without injecting them into HTML', async () => {
+  const { reviews, panels } = fixture();
+  const items = Array.from({ length: 143 }, (_, i) => `Document ${i + 1}`);
+  items[142] = '</li><script>attack()</script>';
+  const list = { label: 'Selected types (143)', items };
+  const result = reviews.show('Review', 'Owner', 'Apply', 'Cancel', undefined, undefined, list);
+  const panel = panels[0]; panel.receive({ type: 'ready' });
+  assert.deepEqual(panel.messages[0].list, list);
+  assert.equal(panel.messages[0].detail, 'Owner');
+  assert.ok(!panel.webview.html.includes(items[142]));
+  assert.match(panel.webview.html, /row.textContent=item/);
+  assert.match(panel.webview.html, /<details id="list" hidden>/);
+  panel.receive({ type: 'cancel' });
+  assert.equal(await result, false);
+});
