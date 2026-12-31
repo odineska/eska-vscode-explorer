@@ -105,6 +105,7 @@ export type ConnectionState =
       spreadsheetPaintFormat?: boolean;
       spreadsheetHistory?: boolean;
       spreadsheetRenameLayout?: boolean;
+      spreadsheetCopyRange?: boolean;
       roleRightsEditor?: boolean;
       roleRestrictionsRead?: boolean;
       roleDirectRelations?: boolean;
@@ -376,6 +377,7 @@ export class Connection {
             spreadsheetPaintFormat: minor >=156 && projectCapabilities?.spreadsheetPaintFormat === true,
             spreadsheetHistory: minor >=157 && projectCapabilities?.spreadsheetHistory === true,
             spreadsheetRenameLayout: minor >=158 && projectCapabilities?.spreadsheetRenameLayout === true,
+            spreadsheetCopyRange: minor >=159 && projectCapabilities?.spreadsheetCopyRange === true,
             spreadsheetCellEditing: projectCapabilities?.spreadsheetCellEditing === true,
             spreadsheetTemplateCreate: projectCapabilities?.spreadsheetTemplateCreate === true,
             documentTextTemplateCreate: projectCapabilities?.documentTextTemplateCreate === true,
