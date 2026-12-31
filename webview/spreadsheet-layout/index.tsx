@@ -26,7 +26,7 @@ import { parseHex, rgbToHsv, hsvToRgb, toHex, type Hsv } from "../../src/style-c
 
 declare function acquireVsCodeApi(): {postMessage(message:unknown):void};
 const api=acquireVsCodeApi();
-type State={snapshot:string;invalidColumnScopes?:boolean;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;replaceWritable:boolean;paintWritable:boolean;layout:Layout};
+type State={snapshot:string;invalidColumnScopes?:boolean;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;replaceWritable:boolean;paintWritable:boolean;history?:{undo:boolean;redo:boolean};layout:Layout};
 type Point={row:number;column:number};
 const [state,setState]=createSignal<State>();
 const [name,setName]=createSignal("");
@@ -322,9 +322,20 @@ function previewRegions(request:RegionsRequest){if(!state()?.regionsWritable||bu
 function previewDrawings(request:DrawingBookRequest){if(!state()?.drawingsWritable||busy()||changed())return;setBusy(true);api.postMessage({type:"previewDrawings",snapshot:state()!.snapshot,drawings:request});}
 function pickPicture(){if(state()?.drawingsWritable&&!busy()&&!changed())api.postMessage({type:"chooseDrawingPicture",snapshot:state()!.snapshot});}
 function openReplace(){if(!state()?.writable||!state()?.replaceWritable)return;setSidebar("replace");requestAnimationFrame(()=>document.querySelector<HTMLInputElement>(".replace-query")?.focus());}
-function App(){return <div class="layout-editor" onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="h"&&state()?.replaceWritable){e.preventDefault();openReplace();}}}>
+function replayHistory(direction:"undo"|"redo"){const current=state();if(!current?.writable||!current.history?.[direction]||changed()||busy())return;setBusy(true);api.postMessage({type:"replayHistory",snapshot:current.snapshot,direction});}
+function historyShortcut(e:KeyboardEvent){
+  if(e.defaultPrevented||!(e.ctrlKey||e.metaKey)||e.altKey||changed()||busy()||!state()?.history)return;
+  const target=e.target;if(target instanceof HTMLElement&&(target.matches("input,textarea,select,[contenteditable=true]")||target.isContentEditable))return;
+  const key=e.key.toLowerCase(),direction=key==="z"?(e.shiftKey?"redo":"undo"):key==="y"?"redo":undefined;
+  if(direction&&state()?.history?.[direction]){e.preventDefault();replayHistory(direction);}
+}
+function App(){return <div class="layout-editor" onKeyDown={e=>{historyShortcut(e);if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="h"&&state()?.replaceWritable){e.preventDefault();openReplace();}}}>
   <header class="toolbar">
     <div class="identity"><strong>{name()||t("Табличный макет","Spreadsheet template")}</strong><small>{t("Макет печатной формы","Print form template")}</small></div>
+    <Show when={state()?.history}>
+      <button type="button" title={t("Отменить последнее изменение (Ctrl+Z)","Undo last change (Ctrl+Z)")} aria-label={t("Отменить изменение","Undo change")} class="icon-button" disabled={busy()||changed()||!state()?.history?.undo} onClick={()=>replayHistory("undo")}><svg viewBox="0 0 16 16" width="16" height="16" stroke="currentColor" stroke-width="1.4" fill="none"><path d="M6 3 2 7l4 4M2 7h8a4 4 0 0 1 0 8"/></svg></button>
+      <button type="button" title={t("Повторить изменение (Ctrl+Shift+Z)","Redo change (Ctrl+Shift+Z)")} aria-label={t("Повторить изменение","Redo change")} class="icon-button" disabled={busy()||changed()||!state()?.history?.redo} onClick={()=>replayHistory("redo")}><svg viewBox="0 0 16 16" width="16" height="16" stroke="currentColor" stroke-width="1.4" fill="none"><path d="m10 3 4 4-4 4M14 7H6a4 4 0 0 0 0 8"/></svg></button>
+    </Show>
     <button type="button" title={t("Обновить макет","Refresh template")} aria-label={t("Обновить макет","Refresh template")} class="icon-button" disabled={busy()||changed()} onClick={()=>api.postMessage({type:"refresh"})}>↻</button>
     <Show when={diagnosticsEnabled()}><button type="button" class={"icon-button"+(sidebar()==="diagnostics"?" active":"")} title={t("Проверить макет","Validate template")} aria-label={t("Проверить макет","Validate template")} disabled={busy()||diagBusy()} onClick={()=>validateLayout()}><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"><circle cx="8" cy="8" r="6"/><path d="m4.5 8 2.5 2.5 4.5-5"/></svg></button></Show>
     <button type="button" class="icon-button fit-width" title={t("По ширине макета","Fit template width")} aria-label={t("По ширине макета","Fit template width")} onClick={()=>{const g=geometry();if(g&&g.maxWidth)setZoom(Math.max(50,Math.min(200,Math.floor((scroll().w-LABEL)/g.maxWidth*zoom()))));}}>↔</button>
