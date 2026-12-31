@@ -186,7 +186,7 @@ test("API 1.17 fallback stays on the same process", async t => {
   assert.equal(children.length, 1);
 });
 
-for (const minor of [150, 149, 148, 147, 146, 145, 144, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134]) {
+for (const minor of [151, 150, 149, 148, 147, 146, 145, 144, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134]) {
   test(`API 1.${minor} negotiates on the same project process`, async t => {
     const { value, children, starts, versions } = connection(t, `api${minor}`);
     await value.connect(target);
@@ -199,7 +199,7 @@ for (const minor of [150, 149, 148, 147, 146, 145, 144, 143, 142, 141, 140, 139,
 }
 
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;
@@ -214,6 +214,7 @@ test("advertised capabilities respect their negotiated version and backend gates
     assert.equal(state.spreadsheetInsert, minor >= 148);
     assert.equal(state.spreadsheetStyles, minor >= 149);
     assert.equal(state.spreadsheetGeometry, minor >= 150);
+    assert.equal(state.spreadsheetRegions, minor >= 151);
     assert.equal(state.sourceLabels, true);
     assert.equal(state.standardAttributes, true);
     assert.equal(state.roleRightsEditor, true);
@@ -242,6 +243,7 @@ test("advertised capabilities respect their negotiated version and backend gates
   assert.equal(state.spreadsheetInsert, false);
   assert.equal(state.spreadsheetStyles, false);
   assert.equal(state.spreadsheetGeometry, false);
+  assert.equal(state.spreadsheetRegions, false);
   assert.equal(state.sourceLabels, false);
   assert.equal(state.roleRightsEditor, false);
   assert.equal(state.extensionRoleRights, false);
