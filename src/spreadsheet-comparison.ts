@@ -3,6 +3,8 @@ import { createHash,randomBytes } from "node:crypto";
 import { lstat,open,realpath } from "node:fs/promises";
 import { relativeFile } from "./reveal.js";
 import { runtimeJson } from "./runtime-tools.js";
+import { isRecord } from "./protocol.js";
+import { picturePreview } from "./picture.js";
 import { formBeforeSource,formVersionUris } from "./form-preview/scm-versions.js";
 import { isSpreadsheetComparisonView,decodeComparisonXml } from "./spreadsheet-comparison-model.js";
 import type { ScmFileActionsContext,ScmFileEntry } from "./scm-file-actions.js";
@@ -53,9 +55,33 @@ export async function openSpreadsheetComparison(entry:ScmFileEntry,ctx:ScmFileAc
   const prior=panels.get(identity);if(prior){prior.reveal(undefined,false);return true;}
   const assets=vscode.Uri.joinPath(extension,"out"),panel=vscode.window.createWebviewPanel("eska.spreadsheetComparison",entry.label,vscode.ViewColumn.Active,{enableScripts:true,localResourceRoots:[assets],retainContextWhenHidden:true});
   const names=entry.group==="index"?["HEAD",ru?"Индекс":"Index"]:[ru?"Индекс":"Index",ru?"Рабочая копия":"Working tree"];
-  const receive=panel.webview.onDidReceiveMessage(message=>{if(message?.type==="ready"&&vscode.workspace.isTrusted)void panel.webview.postMessage({type:"spreadsheetComparison",names,view:response});});
-  panels.set(identity,panel);panel.onDidDispose(()=>{receive.dispose();if(panels.get(identity)===panel)panels.delete(identity);});
+  // Keep only revisions that contain a supported static image. Requests never
+  // reread HEAD/index/working files and never resolve external picture refs.
+  const captures=[response.before,response.after].map((layout,i)=>{
+    const available=new Set((layout?.pictures??[]).filter(p=>p.available).map(p=>p.index)),source=pair[i];
+    return available.size&&source!==null&&source!==undefined?{source,snapshot:createHash("sha256").update(source).digest("hex"),available,requested:new Set<number>(),busy:false}:undefined;
+  });
+  const abort=new AbortController();
+  const receive=panel.webview.onDidReceiveMessage(async message=>{
+    if(!vscode.workspace.isTrusted||abort.signal.aborted)return;
+    if(message?.type==="ready"){void panel.webview.postMessage({type:"spreadsheetComparison",names,view:response});return;}
+    if(message?.type!=="comparisonPictures"||(message.side!==0&&message.side!==1)||!Array.isArray(message.indices)||message.indices.length>8)return;
+    const capture=captures[message.side];if(!capture||capture.busy)return;
+    const indices=[...new Set<number>(message.indices.filter((i:unknown):i is number=>typeof i==="number"&&Number.isInteger(i)&&capture.available.has(i)&&!capture.requested.has(i)))];
+    if(!indices.length)return;
+    capture.busy=true;indices.forEach(i=>capture.requested.add(i));
+    let pictures=indices.map(index=>({index,status:"unavailable"} as {index:number;status:string;mimeType?:string;data?:string}));
+    try{
+      const result=await runtimeJson(executable,["__spreadsheet-captured-pictures"],{timeout:30000,signal:abort.signal,maxOutputBytes:6*1024*1024,input:{source:capture.source,snapshot:capture.snapshot,indices}});
+      if(isRecord(result)&&result.snapshot===capture.snapshot&&Array.isArray(result.pictures)&&result.pictures.length===indices.length){
+        const values=result.pictures;
+        pictures=indices.map(index=>{const item=picturePreview(values.find((v:unknown)=>isRecord(v)&&v.index===index));return item?.status==="ready"&&item.mimeType==="image/png"&&item.data.startsWith("iVBORw0KGgo")&&item.data.length<=Math.ceil(512*1024/3)*4?{index,status:"ready",mimeType:item.mimeType,data:item.data}:{index,status:"unavailable"};});
+      }
+    }catch{/* Keep unavailable placeholders for an interrupted or invalid capture. */}finally{capture.busy=false;}
+    if(!abort.signal.aborted&&vscode.workspace.isTrusted)void panel.webview.postMessage({type:"comparisonPictures",side:message.side,pictures});
+  });
+  panels.set(identity,panel);panel.onDidDispose(()=>{abort.abort();receive.dispose();if(panels.get(identity)===panel)panels.delete(identity);});
   const nonce=randomBytes(18).toString("base64"),asset=(name:string)=>panel.webview.asWebviewUri(vscode.Uri.joinPath(assets,name));
-  panel.webview.html=`<!DOCTYPE html><html lang="${ru?"ru-RU":"en-US"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${panel.webview.cspSource} 'unsafe-inline'"><link rel="stylesheet" href="${asset("spreadsheet-layout.css")}"></head><body data-mode="comparison"><main id="root"></main><script nonce="${nonce}" src="${asset("spreadsheet-layout.js")}"></script></body></html>`;
+  panel.webview.html=`<!DOCTYPE html><html lang="${ru?"ru-RU":"en-US"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${panel.webview.cspSource} 'unsafe-inline'; img-src data:"><link rel="stylesheet" href="${asset("spreadsheet-layout.css")}"></head><body data-mode="comparison"><main id="root"></main><script nonce="${nonce}" src="${asset("spreadsheet-layout.js")}"></script></body></html>`;
   return true;
 }

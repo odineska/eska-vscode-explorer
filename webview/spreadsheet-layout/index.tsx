@@ -2,6 +2,7 @@ import { createSignal, createMemo, createEffect, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
 import { colorStyle, rgb } from "./cell-presentation";
 import { ComparisonApp } from "./comparison";
+import { DrawingShape } from "./drawing-presentation";
 import { type Layout, type Merge, type Drawing, type FormatPatch, type FormatField, SheetGeometry, cellText, offsetIndex, nextMatchIndex } from "../../src/spreadsheet-layout-model";
 import { canInsertAt, cellKey, isNewCells, pastedNewCells, styleRange, type NewCell, type NewContent } from "../../src/spreadsheet-insert-model";
 import "./style.css";
@@ -189,22 +190,9 @@ createEffect(()=>({snapshot:state()?.snapshot,visible:visibleDrawings(),allowed:
   if(indices.length){indices.forEach(i=>pendingPictures.add(i));api.postMessage({type:"pictures",snapshot,indices});}
 });
 function drawingElement(d:Drawing){
-  const g=()=>geometry()!,rect=()=>g().drawingRect(d);
   const picture=()=>d.pictureIndex!==null?draftPictures().get(d.pictureIndex)??pictureData().get(d.pictureIndex):undefined;
   const source=()=>{const p=picture();return p?.status==="ready"&&p.mimeType==="image/png"&&p.data?"data:image/png;base64,"+p.data:undefined;};
-  const label=()=>d.parameter?`<${d.parameter}>`:d.texts[locale()]??d.value??d.detailParameter??(d.kind==="Picture"?t("Картинка","Picture"):d.kind);
-  const lineStyle=()=>{
-    const f=g().format(d.format),i=f?.drawingBorder??f?.border,line=i!==null&&i!==undefined?g().layout.lines[i]:undefined;
-    return {"border-top":px(Math.max(1,(line?.width??1)*g().zoom))+" "+(line?.style==="Dotted"?"dotted":line?.style==="Dashed"?"dashed":"solid")+" "+(rgb(f?.borderColor)??"#4c4c4c")};
-  };
-  return <Show when={d.kind!=="Line"} fallback={<div class="drawing-line" data-drawing={d.id} style={{left:px(LABEL+rect().x),top:px(HEADER+rect().y),width:px(Math.hypot(rect().endX-rect().x,rect().endY-rect().y)),transform:`rotate(${Math.atan2(rect().endY-rect().y,rect().endX-rect().x)}rad)`,...lineStyle()}}/>}>
-    <div class={"drawing"+(source()?" image-ready":d.kind==="Text"?" drawing-text":" drawing-placeholder")+(d.parameter?" drawing-parameter":"")} data-drawing={d.id} data-kind={d.kind} title={label()} style={{left:px(LABEL+rect().left),top:px(HEADER+rect().top),width:px(Math.max(2,rect().width)),height:px(Math.max(2,rect().height)),
-      ...(d.kind==="Text"?{ "justify-content":g().format(d.format)?.horizontalAlignment==="Right"?"flex-end":g().format(d.format)?.horizontalAlignment==="Center"?"center":"flex-start",
-        "align-items":g().format(d.format)?.verticalAlignment==="Top"?"flex-start":g().format(d.format)?.verticalAlignment==="Bottom"?"flex-end":"center",
-        "border-bottom":g().format(d.format)?.drawingHaveBottomBorder?"1px solid #444":undefined,"border-top":g().format(d.format)?.drawingHaveTopBorder?"1px solid #444":undefined,"border-left":g().format(d.format)?.drawingHaveLeftBorder?"1px solid #444":undefined,"border-right":g().format(d.format)?.drawingHaveRightBorder?"1px solid #444":undefined}:{})}}>
-      <Show when={source()} fallback={<span>{label()}</span>}><img class="drawing-image" alt={label()} src={source()} style={{"object-fit":d.pictureSize==="Stretch"?"fill":d.pictureSize==="RealSize"?"none":"contain"}}/></Show>
-    </div>
-  </Show>;
+  return <DrawingShape geometry={geometry()!} drawing={d} locale={locale()} translate={t} source={source()}/>;
 }
 const params=createMemo(()=>{
   const result=new Map<string,Point[]>();
@@ -359,4 +347,4 @@ function App(){return <div class="layout-editor">
     </footer>
   </Show>
 </div>}
-const root=document.getElementById("root");if(root)render(()=> document.body.dataset.mode==="comparison"?<ComparisonApp/>:<App/>,root);api.postMessage({type:"ready"});
+const root=document.getElementById("root");if(root)render(()=> document.body.dataset.mode==="comparison"?<ComparisonApp post={message=>api.postMessage(message)}/>:<App/>,root);api.postMessage({type:"ready"});
