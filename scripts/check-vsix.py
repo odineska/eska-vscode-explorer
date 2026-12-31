@@ -12,6 +12,7 @@ MIB = 1024 * 1024
 SIZE_LIMITS = {'archive': 5 * MIB, 'installed': 10 * MIB, 'javascript': 7 * MIB // 2}
 ROLE_BUNDLES = ('out/role-rights.js', 'out/role-rights.css')
 STYLE_BUNDLES = ('out/style-colors.js', 'out/style-colors.css')
+SPREADSHEET_BUNDLES = ('out/spreadsheet-layout.js', 'out/spreadsheet-layout.css')
 SETTINGS_ASSETS = ('out/project-settings.js', 'out/project-settings.css')
 PROPERTY_CONTEXT_BUNDLE = 'out/properties-context-menu.js'
 PROPERTY_EDITING_BUNDLE = 'out/properties-editing.js'
@@ -75,6 +76,9 @@ def form_runtime_assets(root, manifest):
     if contributes_command(manifest, 'eska.explorer.editStyleColorOverride'):
         assert set(STYLE_BUNDLES) <= outputs, 'Missing style browser output metadata'
         outputs.difference_update(STYLE_BUNDLES)
+    if contributes_command(manifest, 'eska.explorer.createBlankSpreadsheetTemplate'):
+        assert set(SPREADSHEET_BUNDLES) <= outputs, 'Missing spreadsheet browser output metadata'
+        outputs.difference_update(SPREADSHEET_BUNDLES)
     entrypoints = {'out/query-designer.js', 'out/form-preview.js'}
     required = entrypoints | {'out/form-preview.css', QUERY_STYLESHEET}
     assert required <= outputs, 'Missing form browser output metadata'
@@ -120,6 +124,8 @@ def check(archive, source=None):
             required += ROLE_BUNDLES
         if contributes_command(manifest, 'eska.explorer.editStyleColorOverride'):
             required += STYLE_BUNDLES
+        if contributes_command(manifest, 'eska.explorer.createBlankSpreadsheetTemplate'):
+            required += SPREADSHEET_BUNDLES
         # vsce publishes a LICENSE without an extension as LICENSE.txt.
         packaged = {name: 'extension/' + ('LICENSE.txt' if name == 'LICENSE' else name) for name in required}
         expected = set(packaged.values()) | {'extension.vsixmanifest', '[Content_Types].xml'}

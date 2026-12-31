@@ -132,6 +132,35 @@ class FormPayloadTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, name):
                     self.module.check(self.archive, self.source)
 
+    def test_spreadsheet_layout_requires_the_exact_bundles_and_metadata(self):
+        manifest = json.loads(self.files['package.json'])
+        manifest['contributes']['commands'].append({'command': 'eska.explorer.createBlankSpreadsheetTemplate'})
+        self.files['package.json'] = json.dumps(manifest)
+        bundles = {'out/spreadsheet-layout.js': 'spreadsheet runtime',
+                   'out/spreadsheet-layout.css': 'spreadsheet styles'}
+        self.files.update(bundles)
+        for name in ['package.json', *bundles]:
+            (self.source / name).write_text(self.files[name], encoding='utf-8')
+        outputs = {**self.outputs, **{name: {} for name in bundles}}
+        self.write_metadata(outputs)
+        self.package()
+        self.module.check(self.archive, self.source)
+        for name in bundles:
+            with self.subTest(asset=name, failure='missing'):
+                self.package(removed=name)
+                with self.assertRaisesRegex(AssertionError, 'missing archive files:.*' + name):
+                    self.module.check(self.archive, self.source)
+            with self.subTest(asset=name, failure='changed'):
+                self.package(changed={name: 'stale spreadsheet bundle'})
+                with self.assertRaisesRegex(AssertionError, name):
+                    self.module.check(self.archive, self.source)
+            with self.subTest(asset=name, failure='unlisted'):
+                self.write_metadata({key: value for key, value in outputs.items() if key != name})
+                self.package()
+                with self.assertRaisesRegex(AssertionError, 'Missing spreadsheet browser output metadata'):
+                    self.module.check(self.archive, self.source)
+                self.write_metadata(outputs)
+
     def test_metadata_cannot_escape_the_form_font_directory(self):
         self.write_metadata({**self.outputs, 'out/form-fonts/../extension.js': {}})
         self.package()
