@@ -70,7 +70,9 @@ exports.run = async () => {
       await until(captionsReady, 'plain WASM caption restored');
       await change(original.replaceAll('<v8:content>WW</v8:content>', '<v8:content>é</v8:content>'));
       await until(async () => await ui.evaluate("document.querySelector('.taxi-button [data-native-caption]').textContent==='é' && document.querySelector('.taxi-button [data-native-caption]').dataset.nativeCaption==='browser'"), 'unsupported shaping uses accessible browser text');
+      await ui.screenshot(`button-font-fallback-${vscode.env.language}.png`);
       assert.equal(await ui.evaluate("document.querySelector('.form-status').textContent.includes('" + (vscode.env.language.startsWith('ru') ? 'отрисована браузером' : 'browser rendering') + "')"), true);
+      assert.equal(await ui.evaluate("document.querySelector('.form-status').querySelector('span').title.includes('" + (vscode.env.language.startsWith('ru') ? 'отрисована браузером' : 'browser rendering') + "')"), true);
       await change(original);
       await until(captionsReady, 'caption fallback cleared');
       assert.equal(await ui.evaluate("globalThis.__metricButton===document.querySelector('.taxi-command-bar .taxi-button')"), true);

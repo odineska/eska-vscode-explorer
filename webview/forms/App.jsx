@@ -69,6 +69,13 @@ export function App(props) {
     measure();
     return () => { observer.disconnect(); drag.clear(); };
   });
+  const statusText = () => {
+    const primary = state.notice || state.strings[c.editStatus()];
+    const warning = state.phase !== 'loading' && c.nativeText?.failed() ? state.strings.nativeTextApproximate : '';
+    // A draft/save notice must not conceal a known difference from native rendering.
+    return primary ? (warning ? `${primary} · ${warning}` : primary)
+      : (state.phase === 'loading' ? state.strings.loading : warning || (state.authoring ? state.strings.editClean : state.strings.readOnly));
+  };
   return <main class="form-shell eska-progress-surface" ref={shell} data-preview-profile={state.profile ?? "taxi-8.3.27"} data-preview-theme={state.ui.previewTheme} data-view-role={state.role} data-form-title={state.title} aria-busy={String(c.busy())}
     onDragStart={drag.start} onDragEnd={drag.clear} onDragOver={drag.over} onDragLeave={drag.leave} onDrop={drag.drop} onKeyDown={c.historyKey}>
     <div class="form-toolbar" ref={toolbar} hidden={state.role !== 'main'}>
@@ -86,7 +93,7 @@ export function App(props) {
     <FormMenu controller={c.menu}/>
     <Show when={c.edit()} keyed>{draft => <FormEditor controller={c} draft={draft}/>}</Show>
     <footer ref={status} class={{ 'form-status': true, 'form-status--stale': state.phase === 'stale' || state.phase === 'disconnected' }} role="status">
-      <span>{state.notice || state.strings[c.editStatus()] || (state.phase === 'loading' ? state.strings.loading : c.nativeText?.failed() ? state.strings.nativeTextApproximate : state.authoring ? state.strings.editClean : state.strings.readOnly)}</span>
+      <span title={statusText()}>{statusText()}</span>
       <span>{state.strings.beta} · {state.profile === 'version-8.5' ? state.strings.interface85 : `1С 8.3.27 · ${state.strings.taxi}`} · {state.os === 'win32' ? 'Windows' : 'Linux'}</span>
     </footer>
   </main>;
