@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isLayout, SheetGeometry, cellText, offsetIndex } from "../out/spreadsheet-layout-model.js";
+import { isLayout, SheetGeometry, cellText, offsetIndex, nextMatchIndex } from "../out/spreadsheet-layout-model.js";
 const id="0f728c31-e204-4a0d-847f-8a0e2ddef56b";
 const format=(width,height=null)=>({width,height,font:null,backColor:null,textColor:null,borderColor:null,horizontalAlignment:null,verticalAlignment:null,textPlacement:null,fillType:null,border:null,leftBorder:null,rightBorder:null,topBorder:null,bottomBorder:null,hidden:null,indent:null});
 const cell=(column,text,parameter=null)=>({column,format:null,texts:{ru:text},parameter,value:null,editableLanguages:parameter?[]:["ru"]});
@@ -37,4 +37,19 @@ test("native invoice horizontal coordinates agree with 1C drawing calibration",(
   // Native invoice seal 83.8729166667mm wide position, 39.9520833333mm width at 96dpi.
   assert.ok(Math.abs(rect.x-317)<0.001);assert.ok(Math.abs(rect.width-151)<0.001);
   assert.equal(g.rowOffsets[1],15);assert.ok(Math.abs(rect.y-(32*15+4/3))<0.001);
+});
+
+test("diagnostic projection admits only semantic column scope errors",()=>{
+  const unknown=fixture();unknown.rows[1].columnsId="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  assert.equal(isLayout(unknown),false);assert.equal(isLayout(unknown,true),true);
+  const g=new SheetGeometry(unknown,1);assert.ok(Number.isFinite(g.forRow(5)[1]));
+  const duplicate=fixture();duplicate.columnSets.push(duplicate.columnSets[0]);
+  assert.equal(isLayout(duplicate),false);assert.equal(isLayout(duplicate,true),true);
+  duplicate.rows[0].cells.push(cell(1,"out of order"));assert.equal(isLayout(duplicate,true),false);
+});
+
+test("search starts at either end and wraps without skipping a match",()=>{
+  assert.equal(nextMatchIndex(-1,4,1),0);assert.equal(nextMatchIndex(-1,4,-1),3);
+  assert.equal(nextMatchIndex(3,4,1),0);assert.equal(nextMatchIndex(0,4,-1),3);
+  assert.equal(nextMatchIndex(8,4,-1),3);assert.equal(nextMatchIndex(0,0,1),-1);
 });

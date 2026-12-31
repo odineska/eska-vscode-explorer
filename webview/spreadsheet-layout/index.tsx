@@ -1,6 +1,6 @@
 import { createSignal, createMemo, createEffect, For, Show } from "solid-js";
 import { render, type JSX } from "@solidjs/web";
-import { type Cell, type Layout, type Merge, type Drawing, type FormatPatch, type FormatField, SheetGeometry, cellText, offsetIndex } from "../../src/spreadsheet-layout-model";
+import { type Cell, type Layout, type Merge, type Drawing, type FormatPatch, type FormatField, SheetGeometry, cellText, offsetIndex, nextMatchIndex } from "../../src/spreadsheet-layout-model";
 import { canInsertAt, cellKey, isNewCells, pastedNewCells, styleRange, type NewCell, type NewContent } from "../../src/spreadsheet-insert-model";
 import "./style.css";
 import { DiagnosticsPane } from "./diagnostics-pane";
@@ -19,7 +19,7 @@ import { parseHex, rgbToHsv, hsvToRgb, toHex, type Hsv } from "../../src/style-c
 
 declare function acquireVsCodeApi(): {postMessage(message:unknown):void};
 const api=acquireVsCodeApi();
-type State={snapshot:string;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;layout:Layout};
+type State={snapshot:string;invalidColumnScopes?:boolean;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;layout:Layout};
 type Point={row:number;column:number};
 const [state,setState]=createSignal<State>();
 const [name,setName]=createSignal("");
@@ -38,7 +38,7 @@ const [formatDraft,setFormatDraft]=createSignal<FormatPatch>({});
 const [picker,setPicker]=createSignal<"backColor"|"textColor"|null>(null);
 const [scroll,setScroll]=createSignal({x:0,y:0,w:900,h:600});
 const [search,setSearch]=createSignal("");
-const [matchIndex,setMatchIndex]=createSignal(0);
+const [matchIndex,setMatchIndex]=createSignal(-1);
 const [pendingDrawings,setPendingDrawings]=createSignal<{request:DrawingBookRequest;plan:DrawingPlan}>();
 const [pickedPicture,setPickedPicture]=createSignal<{name:string;base64:string}>();
 const [pendingRegions,setPendingRegions]=createSignal<{request:RegionsRequest;plan:RegionsPlan}>();
@@ -177,12 +177,12 @@ const visibleMerges=createMemo(()=>{
   });
 });
 const drawingGeometry=createMemo(()=>{const g=geometry();return g?(g.layout.drawings??[]).map(d=>({d,rect:g.drawingRect(d)})).sort((a,b)=>a.d.zOrder-b.d.zOrder):[];});
+const availablePictures=createMemo(()=>new Set((sheet()?.pictures??[]).filter(p=>p.available).map(p=>p.index)));
 const visibleDrawings=createMemo(()=>{
   const s=scroll();return showDrawings()?drawingGeometry().filter(({rect:r})=>LABEL+r.left+r.width>=s.x&&HEADER+r.top+r.height>=s.y&&LABEL+r.left<=s.x+s.w&&HEADER+r.top<=s.y+s.h):[];
 });
-createEffect(()=>({snapshot:state()?.snapshot,visible:visibleDrawings(),available:sheet()?.pictures??[],cache:pictureData(),enabled:pictureEnabled()}),({snapshot,visible,available,cache,enabled})=>{
+createEffect(()=>({snapshot:state()?.snapshot,visible:visibleDrawings(),allowed:availablePictures(),cache:pictureData(),enabled:pictureEnabled()}),({snapshot,visible,allowed,cache,enabled})=>{
   if(!snapshot||!enabled)return;
-  const allowed=new Set(available.filter(p=>p.available).map(p=>p.index));
   const indices=[...new Set(visible.map(({d})=>d.pictureIndex).filter((i):i is number=>i!==null&&allowed.has(i)&&!cache.has(i)&&!pendingPictures.has(i)))].slice(0,8);
   if(indices.length){indices.forEach(i=>pendingPictures.add(i));api.postMessage({type:"pictures",snapshot,indices});}
 });
@@ -218,7 +218,7 @@ const matches=createMemo(()=>{
   const result:Point[]=[];for(const row of sheet()?.rows??[])for(const cell of row.cells)if(cellText(cell,locale()).toLocaleLowerCase().includes(q)||cell.detailParameter?.toLocaleLowerCase().includes(q)){result.push({row:row.index,column:cell.column});if(result.length>=1000)return result;}
   return result;
 });
-function find(delta:number){const a=matches();if(!a.length||changed())return;const i=(matchIndex()+delta+a.length)%a.length;setMatchIndex(i);const p=a[i]!;select(p.row,p.column,true);}
+function find(delta:1|-1){const a=matches();if(!a.length||changed())return;const i=nextMatchIndex(matchIndex(),a.length,delta);setMatchIndex(i);const p=a[i]!;select(p.row,p.column,true);}
 function title(p:Point){return `R${p.row+1}C${p.column+1}`;}
 const rgb=(v:unknown)=>typeof v==="string"&&/^#[a-f0-9]{6}$/i.test(v)?v:undefined;
 function colorStyle(g:SheetGeometry,row:number,column:number,cell:Cell|undefined,patch?:FormatPatch,formatIndex?:number): JSX.CSSProperties {
@@ -279,12 +279,12 @@ function apply(){
   else return;
   setBusy(true);setPicker(null);
 }
-function cancel(){if(pendingDrawings())api.postMessage({type:"cancelDrawings"});if(pendingRegions())api.postMessage({type:"cancelRegions"});if(pendingGeometry())api.postMessage({type:"cancelGeometry"});resetDraft();setMoveAfter(undefined);setNotice("ready");viewport?.focus();}
-const notices:Record<string,[string,string]>={geometryDraft:["Проверьте новую геометрию","Review the new geometry"],regionsDraft:["Проверьте области и объединения","Review areas and merges"],drawingsDraft:["Проверьте рисунок","Review drawing"],pictureInvalid:["Нужен корректный PNG до 512 КиБ","Choose a valid PNG up to 512 KiB"],loading:["Загрузка макета…","Loading template…"],ready:["",""],saved:["Изменение сохранено","Change saved"],savedRefresh:["Изменение сохранено. Обновите макет перед следующей правкой","Change saved. Refresh before the next edit"],writeUnconfirmed:["Запись не подтверждена. Обновите и проверьте макет","Write not confirmed. Refresh and check the template"],draft:["Примените или отмените изменение ячейки","Apply or discard the cell change"],large:["Макет превышает поддерживаемый предел просмотра или содержит неподдерживаемую структуру","Template exceeds the supported view limit or has an unsupported structure"],dirty:["Сохраните открытые исходники макета перед изменением","Save open source files before editing"],readOnly:["Ячейка или исходник доступны только для чтения","Cell or source is read-only"],stale:["Макет изменился. Обновите просмотр перед редактированием","Template changed. Refresh before editing"],failed:["Не удалось прочитать макет","Could not read template"],writeFailed:["Запись не подтверждена. Проверьте макет после обновления","Write not confirmed. Refresh and check template"],paste_invalid:["Слишком большой или неверный диапазон вставки","Paste range is too large or invalid"],paste_occupied:["Вставка возможна только в свободные ячейки внутри листа","Paste requires empty cells inside the sheet"],paste_band:["Вставляйте по одному набору колонок","Paste within one column layout at a time"],paste_empty:["В буфере нет текста","No text to paste"],pasteDraft:["Проверьте диапазон перед применением","Review the pasted range before applying"]};
+function cancel(){if(pendingDrawings())api.postMessage({type:"cancelDrawings"});if(pendingRegions())api.postMessage({type:"cancelRegions"});if(pendingGeometry())api.postMessage({type:"cancelGeometry"});resetDraft();setMoveAfter(undefined);setNotice(state()?.invalidColumnScopes?"invalidColumnScopes":"ready");viewport?.focus();}
+const notices:Record<string,[string,string]>={invalidColumnScopes:["Нарушена структура наборов колонок. Приблизительный просмотр; проверьте макет.","Invalid column layout references. Approximate read-only view; validate the template."],geometryDraft:["Проверьте новую геометрию","Review the new geometry"],regionsDraft:["Проверьте области и объединения","Review areas and merges"],drawingsDraft:["Проверьте рисунок","Review drawing"],pictureInvalid:["Нужен корректный PNG до 512 КиБ","Choose a valid PNG up to 512 KiB"],loading:["Загрузка макета…","Loading template…"],ready:["",""],saved:["Изменение сохранено","Change saved"],savedRefresh:["Изменение сохранено. Обновите макет перед следующей правкой","Change saved. Refresh before the next edit"],writeUnconfirmed:["Запись не подтверждена. Обновите и проверьте макет","Write not confirmed. Refresh and check the template"],draft:["Примените или отмените изменение ячейки","Apply or discard the cell change"],large:["Макет превышает поддерживаемый предел просмотра или содержит неподдерживаемую структуру","Template exceeds the supported view limit or has an unsupported structure"],dirty:["Сохраните открытые исходники макета перед изменением","Save open source files before editing"],readOnly:["Ячейка или исходник доступны только для чтения","Cell or source is read-only"],stale:["Макет изменился. Обновите просмотр перед редактированием","Template changed. Refresh before editing"],failed:["Не удалось прочитать макет","Could not read template"],writeFailed:["Запись не подтверждена. Проверьте макет после обновления","Write not confirmed. Refresh and check template"],paste_invalid:["Слишком большой или неверный диапазон вставки","Paste range is too large or invalid"],paste_occupied:["Вставка возможна только в свободные ячейки внутри листа","Paste requires empty cells inside the sheet"],paste_band:["Вставляйте по одному набору колонок","Paste within one column layout at a time"],paste_empty:["В буфере нет текста","No text to paste"],pasteDraft:["Проверьте диапазон перед применением","Review the pasted range before applying"]};
 window.addEventListener("message",event=>{
   const msg=event.data;if(!msg||typeof msg!=="object")return;
   if(typeof msg.name==="string")setName(msg.name);if(msg.language)setLanguage(msg.language);
-  if(msg.type==="layout"){const newState=msg.state as State;pendingPictures.clear();setPictureData(new Map());setPictureEnabled(msg.pictureEnabled===true);setReferencesEnabled(msg.referencesEnabled===true);setDiagnosticsEnabled(msg.diagnosticsEnabled===true);setDiagResult(undefined);setDiagBusy(false);setDiagFailed(false);if(!msg.diagnosticsEnabled&&sidebar()==="diagnostics")setSidebar("areas");setRefQuery(undefined);setRefResult(undefined);setRefBusy(false);setRefError("");if(!msg.referencesEnabled&&sidebar()==="references")setSidebar("areas");setState(newState);resetDraft();setNotice("ready");if(!newState.layout.languages.includes(locale()))setLocale(newState.layout.defaultLanguage??newState.layout.languages[0]??"ru");requestAnimationFrame(updateViewport);}
+  if(msg.type==="layout"){const newState=msg.state as State;pendingPictures.clear();setPictureData(new Map());setPictureEnabled(msg.pictureEnabled===true);setReferencesEnabled(msg.referencesEnabled===true);setDiagnosticsEnabled(msg.diagnosticsEnabled===true);setDiagResult(undefined);setDiagBusy(false);setDiagFailed(false);if(!msg.diagnosticsEnabled&&sidebar()==="diagnostics")setSidebar("areas");setRefQuery(undefined);setRefResult(undefined);setRefBusy(false);setRefError("");if(!msg.referencesEnabled&&sidebar()==="references")setSidebar("areas");setState(newState);resetDraft();setMatchIndex(-1);if(newState.layout.rowCount&&newState.layout.columnCount)select(point().row,point().column);else setPoint({row:0,column:0});setNotice(newState.invalidColumnScopes?"invalidColumnScopes":"ready");if(!newState.layout.languages.includes(locale()))setLocale(newState.layout.defaultLanguage??newState.layout.languages[0]??"ru");requestAnimationFrame(updateViewport);}
   else if(msg.type==="diagnostics"&&msg.snapshot===state()?.snapshot){setDiagResult(msg.result);setDiagBusy(false);}
   else if(msg.type==="diagnosticError"&&msg.snapshot===state()?.snapshot){setDiagFailed(true);setDiagBusy(false);}
   else if(msg.type==="references"&&msg.snapshot===state()?.snapshot&&msg.query?.kind===refQuery()?.kind&&msg.query?.name===refQuery()?.name){setRefResult(msg.result);setRefBusy(false);}
@@ -344,7 +344,7 @@ function App(){return <div class="layout-editor">
     <button type="button" class={"icon-button"+(showGrid()?" pressed":"")} title={t("Линии сетки","Gridlines")} aria-label={t("Линии сетки","Gridlines")} aria-pressed={showGrid()?"true":"false"} onClick={()=>setShowGrid(!showGrid())}>#</button>
     <button type="button" class={"icon-button"+(showDrawings()?" pressed":"")} title={t("Рисунки","Drawings")} aria-label={t("Рисунки","Drawings")} aria-pressed={showDrawings()?"true":"false"} onClick={()=>setShowDrawings(!showDrawings())}>▧</button>
     <Show when={state()?.insertWritable}><button type="button" class="icon-button" title={t("Вставить из буфера","Paste from clipboard")} aria-label={t("Вставить из буфера","Paste from clipboard")} disabled={!canPaste()} onClick={pasteClipboard}><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"><path d="M5 3H3v12h10V3h-2M5 1h6v4H5zM5 8h6M5 11h6"/></svg></button></Show>
-    <label class="driver" title={t("Язык текста","Text language")}><span>{t("Язык","Language")}</span><select value={locale()} disabled={changed()} onChange={e=>setLocale(e.currentTarget.value)}><For each={sheet()?.languages??[]} >{l=><option value={l}>{l.toUpperCase()}</option>}</For></select></label>
+    <label class="driver" title={t("Язык текста","Text language")}><span>{t("Язык","Language")}</span><select value={locale()} disabled={changed()} onChange={e=>{setLocale(e.currentTarget.value);setMatchIndex(-1);}}><For each={sheet()?.languages??[]} >{l=><option value={l}>{l.toUpperCase()}</option>}</For></select></label>
     <label class="driver zoom"><button type="button" title={t("Уменьшить","Zoom out")} disabled={zoom()<=50} onClick={()=>setZoom(Math.max(50,zoom()-10))}>−</button><span>{zoom()}%</span><button type="button" title={t("Увеличить","Zoom in")} disabled={zoom()>=200} onClick={()=>setZoom(Math.min(200,zoom()+10))}>+</button></label>
     <div class="search"><input aria-label={t("Поиск по содержимому","Search content")} placeholder={t("Найти в макете…","Find in template…")} value={search()} onInput={e=>{setSearch(e.currentTarget.value);setMatchIndex(-1);}} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();find(e.shiftKey?-1:1);}}}/><span>{matches().length?matches().length:""}</span><button type="button" title={t("Следующее совпадение","Next match")} disabled={!matches().length} onClick={()=>find(1)}>↓</button></div>
   </header>

@@ -14,15 +14,15 @@ import { isNewCells } from "./spreadsheet-insert-model.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
-type ViewState={snapshot:string;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;paths:WirePath[];layout:Layout};
-type Panel={panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;formatEnabled:boolean;insertEnabled:boolean;styleEnabled:boolean;geometryEnabled:boolean;regionsEnabled:boolean;drawingsEnabled:boolean;referencesEnabled:boolean;diagnosticsEnabled:boolean;diagnosticsAbort:AbortController|undefined;referenceAbort:AbortController|undefined;referenceResults:ReferenceResult|undefined;structureReview:{prefix:string;args:Record<string,unknown>;plan:Record<string,unknown>}|undefined;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
+type ViewState={snapshot:string;invalidColumnScopes?:boolean;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;paths:WirePath[];layout:Layout};
+type Panel={key:string;panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;formatEnabled:boolean;insertEnabled:boolean;styleEnabled:boolean;geometryEnabled:boolean;regionsEnabled:boolean;drawingsEnabled:boolean;referencesEnabled:boolean;diagnosticsEnabled:boolean;diagnosticsAbort:AbortController|undefined;referenceAbort:AbortController|undefined;referenceResults:ReferenceResult|undefined;structureReview:{prefix:string;args:Record<string,unknown>;plan:Record<string,unknown>}|undefined;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
 
 export class SpreadsheetLayoutEditor {
   private readonly views=new Map<string,Panel>();
   constructor(private readonly api:typeof vscode,private readonly readOnly:(uri:vscode.Uri)=>boolean,private readonly extensionUri:vscode.Uri){}
   stale(){for(const view of this.views.values())view.panel.dispose();this.views.clear();}
   dispose(){this.stale();}
-  private valid(view:Panel){return view.current()&&this.api.workspace.isTrusted&&[...this.views.values()].includes(view);}
+  private valid(view:Panel){return view.current()&&this.api.workspace.isTrusted&&this.views.get(view.key)===view;}
   private check(view:Panel){if(!this.valid(view))throw new ExplorerError("cancelled");}
   async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US",pictureEnabled:boolean,formatEnabled=false,insertEnabled=false,styleEnabled=false,geometryEnabled=false,regionsEnabled=false,drawingsEnabled=false,referencesEnabled=false,diagnosticsEnabled=false){
     if(!this.api.workspace.isTrusted||entry.node.id.kind!=="object"||!current())return;
@@ -31,7 +31,7 @@ export class SpreadsheetLayoutEditor {
     const name=entry.node.label.kind==="name"?entry.node.label.text:entry.node.label.translations[language];
     const assets=this.api.Uri.joinPath(this.extensionUri,"out");
     const panel=this.api.window.createWebviewPanel("eska.spreadsheetLayout",name,this.api.ViewColumn.Active,{enableScripts:true,localResourceRoots:[assets],retainContextWhenHidden:true});
-    const view:Panel={panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,formatEnabled,insertEnabled,styleEnabled,geometryEnabled,regionsEnabled,drawingsEnabled,referencesEnabled,diagnosticsEnabled,diagnosticsAbort:undefined,referenceAbort:undefined,referenceResults:undefined,structureReview:undefined,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
+    const view:Panel={key,panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,formatEnabled,insertEnabled,styleEnabled,geometryEnabled,regionsEnabled,drawingsEnabled,referencesEnabled,diagnosticsEnabled,diagnosticsAbort:undefined,referenceAbort:undefined,referenceResults:undefined,structureReview:undefined,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
     this.views.set(key,view);panel.onDidDispose(()=>{view.referenceAbort?.abort();view.diagnosticsAbort?.abort();if(this.views.get(key)===view)this.views.delete(key);});
     panel.webview.onDidReceiveMessage(message=>{void this.receive(view,message);});
     const nonce=randomBytes(18).toString("base64"),uri=(n:string)=>panel.webview.asWebviewUri(this.api.Uri.joinPath(assets,n));
@@ -43,8 +43,14 @@ export class SpreadsheetLayoutEditor {
     view.structureReview=undefined;view.referenceAbort?.abort();view.diagnosticsAbort?.abort();view.referenceResults=undefined;
     const info=await this.request(view,view.external?"externalSpreadsheetLayout":"spreadsheetLayout");
     this.check(view);
-    if(!hash(info.snapshot)||typeof info.writable!=="boolean"||!Array.isArray(info.paths)||!info.paths.every(isWirePath)||info.paths.length<3||info.paths.length>4||!isLayout(info.layout))throw new ExplorerError("protocolInvalid");
-    view.state={snapshot:info.snapshot,writable:info.writable,formatWritable:view.formatEnabled&&info.writable&&info.formatWritable===true,insertWritable:view.insertEnabled&&info.writable&&info.insertWritable===true,styleWritable:view.styleEnabled&&info.writable&&info.styleWritable===true,geometryWritable:view.geometryEnabled&&info.writable&&info.geometryWritable===true,regionsWritable:view.regionsEnabled&&info.writable&&info.regionsWritable===true,drawingsWritable:view.drawingsEnabled&&info.writable&&info.drawingsWritable===true,paths:info.paths,layout:info.layout};
+    if(!hash(info.snapshot)||typeof info.writable!=="boolean"||!Array.isArray(info.paths)||!info.paths.every(isWirePath)||info.paths.length<3||info.paths.length>4)throw new ExplorerError("protocolInvalid");
+    const layout=info.layout;
+    const exact=isLayout(layout);
+    if(!exact&&(!view.diagnosticsEnabled||!isLayout(layout,true)))throw new ExplorerError("protocolInvalid");
+    // These are semantic errors the backend diagnostics can explain. Render a
+    // bounded, explicitly approximate read-only projection, never a write target.
+    const writable=exact&&info.writable;
+    view.state={snapshot:info.snapshot,invalidColumnScopes:!exact,writable,formatWritable:view.formatEnabled&&writable&&info.formatWritable===true,insertWritable:view.insertEnabled&&writable&&info.insertWritable===true,styleWritable:view.styleEnabled&&writable&&info.styleWritable===true,geometryWritable:view.geometryEnabled&&writable&&info.geometryWritable===true,regionsWritable:view.regionsEnabled&&writable&&info.regionsWritable===true,drawingsWritable:view.drawingsEnabled&&writable&&info.drawingsWritable===true,paths:info.paths,layout};
     view.pictureRequests.clear();
     await this.publish(view,"layout",{state:view.state,pictureEnabled:view.pictureEnabled,referencesEnabled:view.referencesEnabled,diagnosticsEnabled:view.diagnosticsEnabled});
   }

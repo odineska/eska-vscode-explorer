@@ -39,7 +39,7 @@ function format(value: unknown): boolean {
   return obj(value) && formatNumbers.every(k => nullableNumber(value[k])) && formatRefs.every(k => nullableIndex(value[k]))
     && (value.drawingBorder===undefined||nullableIndex(value.drawingBorder)) && ["drawingHaveLeftBorder","drawingHaveTopBorder","drawingHaveRightBorder","drawingHaveBottomBorder"].every(k=>value[k]===undefined||value[k]===null||typeof value[k]==="boolean") && formatStrings.every(k => nullableString(value[k])) && (value.hidden === null || typeof value.hidden === "boolean");
 }
-export function isLayout(value: unknown): value is Layout {
+export function isLayout(value: unknown, allowInvalidColumnScopes = false): value is Layout {
   if (!obj(value) || !idx(value.rowCount, 100_000) || !idx(value.columnCount, 4096)
     || value.documentHeight!==undefined&&!nullableIndex(value.documentHeight)
     || value.virtualRows!==undefined&&!nullableIndex(value.virtualRows)
@@ -52,13 +52,13 @@ export function isLayout(value: unknown): value is Layout {
   for (const set of value.columnSets) {
     if (!obj(set) || !uuid(set.id) || !idx(set.size, 4096) || !nullableIndex(set.defaultFormat) || !bounded(set.columns, 4096)) return false;
     const id = set.id as string | null;
-    if (sets.has(id)) return false; sets.add(id);
+    if (!allowInvalidColumnScopes && sets.has(id)) return false; sets.add(id);
     if (!set.columns.every(pair => Array.isArray(pair) && pair.length === 2 && idx(pair[0], 0xffffffff) && idx(pair[1]))) return false;
   }
   let previous = -1, total = 0;
   for (const row of value.rows) {
     if (!obj(row) || !idx(row.index, rowCount - 1) || row.index <= previous || !nullableIndex(row.format)
-      || !uuid(row.columnsId) || row.columnsId !== null && !sets.has(row.columnsId as string) || !bounded(row.cells, 4096)) return false;
+      || !uuid(row.columnsId) || !allowInvalidColumnScopes && row.columnsId !== null && !sets.has(row.columnsId as string) || !bounded(row.cells, 4096)) return false;
     previous = row.index; total += row.cells.length;
     if (total > 50_000) return false;
     let col = -1;
@@ -115,11 +115,12 @@ export class SheetGeometry {
     // Only sparse overrides affect width; do not allocate a dense prefix for every
     // layout (large reports can contain hundreds of different column sets).
     for (const key of new Set([null, ...this.sets.keys()])) {
-      const indexes = new Set([...(this.columnFormats.get(null)?.keys()??[]), ...(this.columnFormats.get(key)?.keys()??[])]);
+      const main = this.columnFormats.get(null), scoped = this.columnFormats.get(key);
       const fallback=this.width(key,-1);
       const limit=this.limit(key);
       let width=fallback*limit;
-      for (const index of indexes) if(index<limit) width+=this.width(key,index)-fallback;
+      if(main)for(const index of main.keys())if(index<limit)width+=this.width(key,index)-fallback;
+      if(scoped!==main&&scoped)for(const index of scoped.keys())if(index<limit&&!main?.has(index))width+=this.width(key,index)-fallback;
       maxWidth=Math.max(maxWidth,width);
     }
     this.maxWidth=maxWidth;
@@ -218,4 +219,11 @@ export function offsetIndex(offsets: Float64Array, coordinate: number): number {
 }
 export function cellText(cell: Cell | undefined, language: string): string {
   return cell?.parameter ? `<${cell.parameter}>` : cell?.texts[language] ?? cell?.value ?? "";
+}
+
+/** Search navigation starts at the first/last match in the chosen direction. */
+export function nextMatchIndex(current:number, count:number, delta:1|-1):number {
+  if(count<=0)return -1;
+  if(current<0||current>=count)return delta>0?0:count-1;
+  return (current+delta+count)%count;
 }

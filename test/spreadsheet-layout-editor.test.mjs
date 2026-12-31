@@ -18,7 +18,7 @@ function formattedLayout(committed){
 }
 
 async function setup(mode){
-  const formatting=mode.startsWith("format"), insertion=mode.startsWith("insert"), styling=mode.startsWith("styles"),geometric=mode.startsWith("geometry"),regional=mode.startsWith("regions"),drawingsMode=mode.startsWith("drawings");
+  const invalidScopes=mode.startsWith("invalidScopes"),diagnostic=mode==="invalidScopes",formatting=mode.startsWith("format"), insertion=mode.startsWith("insert"), styling=mode.startsWith("styles"),geometric=mode.startsWith("geometry"),regional=mode.startsWith("regions"),drawingsMode=mode.startsWith("drawings");
   const drawings={pictures:[{key:"empty",spec:{kind:"empty"}}],drawings:[{key:"one",kind:"Picture",formatIndex:1,beginRow:0,beginRowOffset:0,endRow:1,endRowOffset:0,beginColumn:0,beginColumnOffset:0,endColumn:1,endColumnOffset:0,autoSize:false,pictureSize:"Proportionally",picture:{key:"empty"},names:["Seal"]}]};
   const regions={areas:[{name:"Header",kind:"Rows",beginRow:0,endRow:1,beginColumn:-1,endColumn:-1}],merges:[],removeAreas:[],unmerge:[]};
   const geometry={columnSets:[{target:{create:"band"},size:3,columns:[]}],rows:[{row:0,scope:{key:"band"}}]};
@@ -36,6 +36,8 @@ async function setup(mode){
       case "metadata/spreadsheetLayout":
         reads++;
         if(reads===2&&mode==="refreshFails")throw new Error("read unavailable");
+        if(invalidScopes){const l=layout("Old");l.rows[0].columnsId="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+          return {snapshot:before,writable:true,formatWritable:true,insertWritable:true,styleWritable:true,geometryWritable:true,regionsWritable:true,drawingsWritable:true,paths,layout:l};}
         if(insertion){const l=layout("");l.documentHeight=1;l.virtualRows=1;l.columnCount=3;l.columnSets=[{id:null,size:3,defaultFormat:null,columns:[]}];l.rows[0].cells=committed?[{column:0,format:null,texts:{ru:"New"},parameter:null,value:null,editableLanguages:["ru"]},{column:1,format:null,texts:{},parameter:"Item",value:null,editableLanguages:[]}]:[];return {snapshot:committed?after:before,writable:true,formatWritable:true,insertWritable:mode!=="insertDisabled",paths,layout:l};}
         return {snapshot:committed?after:before,writable:true,formatWritable:formatting,styleWritable:styling&&mode!=="stylesDisabled",geometryWritable:geometric&&mode!=="geometryDisabled",regionsWritable:regional&&mode!=="regionsDisabled",drawingsWritable:drawingsMode&&mode!=="drawingsDisabled",paths,layout:formatting?formattedLayout(committed):layout(committed?"New":"Old")};
       case "metadata/spreadsheetDrawingsPreview":
@@ -92,7 +94,7 @@ async function setup(mode){
     }
   }};
   const editor=new SpreadsheetLayoutEditor(api,()=>false,uri(resolve(tmpdir(),"eska-extension")));
-  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting||insertion,insertion,styling,geometric,regional,drawingsMode);
+  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting||insertion,insertion,styling,geometric,regional,drawingsMode||invalidScopes,false,diagnostic);
   const receive=msg=>new Promise(resolve=>{finish=resolve;handler(msg);});
   await receive({type:"ready"});
   const apply=()=>receive({type:"apply",snapshot:before,address:{row:0,column:0,language:"ru"},text:"New"});
@@ -194,4 +196,16 @@ test("named area and merge plans require matching preview and cannot substitute 
 
 test("drawing creation requires matching reviewed identity map and explicit apply",async()=>{
   for(const mode of ["drawings","drawingsLost","drawingsDisabled","drawingsMismatch"]){const f=await setup(mode);await f.previewDrawings();assert.equal(f.writes(),0);await f.applyDrawings();assert.equal(f.writes(),mode==="drawings"||mode==="drawingsLost"?1:0);}
+});
+
+test("diagnostic-capable unknown column scope opens read-only, while old API remains strict",async()=>{
+  const f=await setup("invalidScopes");
+  const state=f.messages.find(m=>m.type==="layout")?.state;
+  assert.equal(state.invalidColumnScopes,true);
+  assert.equal(state.writable,false);
+  for(const key of ["formatWritable","insertWritable","styleWritable","geometryWritable","regionsWritable","drawingsWritable"])assert.equal(state[key],false);
+  await f.apply();assert.equal(f.writes(),0);
+  assert.deepEqual(f.calls,["metadata/spreadsheetLayout"]);
+  const old=await setup("invalidScopesOld");
+  assert.ok(old.messages.some(m=>m.type==="error"));assert.ok(!old.messages.some(m=>m.type==="layout"));
 });
