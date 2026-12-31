@@ -17,6 +17,7 @@
   "createDocumentTextTemplate": "Создать текстовый макет документа из файла",
   "createDocumentBinaryTemplate": "Создать двоичный макет документа из файла",
   "createDocumentSpreadsheetTemplate": "Создать табличный макет документа из XML",
+  "createBlankSpreadsheetTemplate": "Создать пустой табличный макет",
   "createSpreadsheetTemplate": "Создать общий табличный макет из XML",
   "replaceSpreadsheetTemplate": "Заменить XML табличного макета",
   "createReportDcsTemplate": "Создать макет СКД отчёта из файла",

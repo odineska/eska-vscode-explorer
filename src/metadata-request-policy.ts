@@ -34,6 +34,8 @@ const resourceWrites = new Set<string>(resourceUploadPrefixes.map(prefix => pref
 const unrepeatable = new Set<string>([
   "metadata/roleRightsApply",
   "metadata/spreadsheetCellApply",
+  "metadata/spreadsheetFormatApply",
+  "metadata/spreadsheetCreateApply",
   "metadata/externalSpreadsheetCellApply",
   "metadata/applyXdtoEdit",
   "metadata/styleColorOverrideApply",
@@ -50,6 +52,8 @@ const unrepeatable = new Set<string>([
 const structural = new Set<string>([
   "metadata/roleRightsApply",
   "metadata/spreadsheetCellApply",
+  "metadata/spreadsheetFormatApply",
+  "metadata/spreadsheetCreateApply",
   "metadata/externalSpreadsheetCellApply",
   "metadata/applyXdtoEdit",
   "metadata/styleColorOverrideApply",
@@ -62,6 +66,7 @@ const structural = new Set<string>([
   "metadata/undoProperty",
   "metadata/create",
   "metadata/previewObject",
+  "metadata/spreadsheetCreatePreview",
   "metadata/applyObject",
   "metadata/previewFormEdit",
   "metadata/applyFormEdit",
@@ -70,6 +75,8 @@ const structural = new Set<string>([
 const sourceMutations = new Set<string>([
   "metadata/roleRightsApply",
   "metadata/spreadsheetCellApply",
+  "metadata/spreadsheetFormatApply",
+  "metadata/spreadsheetCreateApply",
   "metadata/externalSpreadsheetCellApply",
   "metadata/applyXdtoEdit",
   "metadata/styleColorOverrideApply",

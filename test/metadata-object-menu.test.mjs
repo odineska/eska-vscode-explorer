@@ -29,7 +29,7 @@ for (const [action, group] of [["properties", "navigation@1"], ["openXml", "navi
     for (const value of invalidForms) {
       assert.equal(visible(value), false, value);
     }
-    for (const value of ["eskaMetadataGroup", "eskaModulesGroup", "eskaGroup"]) {
+    for (const value of ["eskaMetadataGroup", "eskaMetadataGroupBlankSpreadsheetCollection", "eskaModulesGroup", "eskaGroup"]) {
       assert.equal(visible(value), action === "refreshNode", value);
     }
     assert.equal(visible("eskaFormSourceFile"), action === "openFormXml");
