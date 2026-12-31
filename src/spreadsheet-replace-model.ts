@@ -10,8 +10,8 @@ const utf8=new TextEncoder(),bytes=(s:string)=>utf8.encode(s).length;
 const count=(x:unknown):x is number=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0;
 const index=(x:unknown,n:number):x is number=>count(x)&&x<n;
 const hash=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
-const rangeValid=(v:unknown):v is ReplaceRange=>isRecord(v)&&Object.keys(v).length===4&&index(v.row,100000)&&index(v.column,4096)&&index(v.endRow,100000)&&index(v.endColumn,4096)&&v.row<=v.endRow&&v.column<=v.endColumn;
-const contains=(range:ReplaceRange,row:number,column:number)=>row>=range.row&&row<=range.endRow&&column>=range.column&&column<=range.endColumn;
+export const rangeValid=(v:unknown):v is ReplaceRange=>isRecord(v)&&Object.keys(v).length===4&&index(v.row,100000)&&index(v.column,4096)&&index(v.endRow,100000)&&index(v.endColumn,4096)&&v.row<=v.endRow&&v.column<=v.endColumn;
+export const contains=(range:ReplaceRange,row:number,column:number)=>row>=range.row&&row<=range.endRow&&column>=range.column&&column<=range.endColumn;
 export function isReplaceTextRequest(value:unknown):value is ReplaceTextRequest{
   return isRecord(value)&&Object.keys(value).every(k=>["query","replacement","language","caseSensitive","wholeCell","range"].includes(k))&&typeof value.query==="string"&&value.query.length>0&&bytes(value.query)<=1024&&typeof value.replacement==="string"&&bytes(value.replacement)<=16384&&typeof value.language==="string"&&value.language.length<=32&&/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{1,8})*$/.test(value.language)&&!["con","prn","aux","nul"].includes(value.language.toLowerCase())&&typeof value.caseSensitive==="boolean"&&(value.wholeCell===undefined||typeof value.wholeCell==="boolean")&&(value.range===undefined||rangeValid(value.range));
 }
