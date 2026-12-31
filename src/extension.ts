@@ -1,3 +1,4 @@
+import { SpreadsheetLayoutEditor } from "./spreadsheet-layout-editor.js";
 import { RoleRightsEditor, roleRightsTarget } from "./role-rights-editor.js";
 import { SpreadsheetCellEditor, isDataProcessorSpreadsheetCellTarget, isDocumentTemplateTarget, isExternalTemplateTarget, isReportSpreadsheetCellTarget } from "./spreadsheet-cell-editor.js";
 import { TextTemplateEditor, isExternalTemplateOwner } from "./text-template-import.js";
@@ -142,6 +143,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   private readonly propertiesTabs: PropertyTabs;
   private readonly metadataCreation = new MetadataCreation(vscode, configuredReadOnly);
   private readonly textTemplateEditor = new TextTemplateEditor(vscode, configuredReadOnlyResource);
+  private readonly spreadsheetLayoutEditor: SpreadsheetLayoutEditor;
   private readonly spreadsheetCellEditor = new SpreadsheetCellEditor(vscode, configuredReadOnlyResource);
   private readonly pictureImportEditor = new PictureImportEditor(vscode, configuredReadOnlyResource);
   private readonly wsImportEditor = new WsImportEditor(vscode, configuredReadOnlyResource);
@@ -167,6 +169,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
   private supportContextsPending: Promise<void> = Promise.resolve();
 
   constructor(private readonly context: vscode.ExtensionContext) {
+    this.spreadsheetLayoutEditor = new SpreadsheetLayoutEditor(vscode, configuredReadOnlyResource, context.extensionUri);
     this.styleColorEditor = new StyleColorOverrideEditor(vscode, configuredReadOnlyResource, context.extensionUri);
     this.roleRightsEditor = new RoleRightsEditor(vscode, configuredReadOnlyResource, context.extensionUri);
     this.git.configureScm(context, (key, ...values) => this.text(key, ...values), text => this.output.warn(text));
@@ -194,7 +197,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     this.sorting = new ProjectSorting(context.workspaceState);
     this.propertiesTabs = new PropertyTabs(context, () => this.treeLanguage, () => this.tree,
       (entry, choice) => this.open(entry, "xml", choice), entry => this.open(entry, "default", undefined, false));
-    this.disposables.push(this.propertiesTabs, this.metadataCreation, this.metadataObjects, this.xdtoEditor, this.styleColorEditor, this.wsImportEditor, this.pictureImportEditor, this.textTemplateEditor, this.spreadsheetCellEditor);
+    this.disposables.push(this.propertiesTabs, this.metadataCreation, this.metadataObjects, this.xdtoEditor, this.styleColorEditor, this.wsImportEditor, this.pictureImportEditor, this.textTemplateEditor, this.spreadsheetCellEditor, this.spreadsheetLayoutEditor);
     this.connection = new Connection(String(context.extension.packageJSON.version),
       (state) => this.update(state), (text, level) => this.output[level ?? "info"](text));
     this.disposables.push(this.connection.onSourceChange(() => this.protectedSources.refresh()));
@@ -381,6 +384,12 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       if (!tree || state.kind !== "ready" || !state.roleRightsEditor || !entry || !("node" in entry)
         || !roleRightsTarget(entry, state.extensionRoleRights) || !tree.projects.includes(entry.project)) return;
       return this.roleRightsEditor.run(tree, entry, () => this.tree === tree && !this.disposed, this.treeLanguage, state.extensionRoleRights, state.roleRestrictionsRead, state.roleDirectRelations);
+    }));
+    this.disposables.push(vscode.commands.registerCommand("eska.explorer.openSpreadsheetLayout", (selected?: Element) => {
+      const tree = this.tree, state = this.connection.state, entry = selected ?? this.view.selection[0];
+      if (!tree || state.kind !== "ready" || !state.spreadsheetLayout || !entry || !("node" in entry) || !tree.projects.includes(entry.project)
+        || !this.canViewSpreadsheetLayout(entry)) return;
+      return this.spreadsheetLayoutEditor.run(tree, entry, () => this.tree === tree && !this.disposed, this.treeLanguage);
     }));
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.editSpreadsheetCell", (selected?: Element) => {
       const tree = this.tree, state = this.connection.state, entry = selected ?? this.view.selection[0];
@@ -968,6 +977,12 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     return item;
   }
 
+  private canViewSpreadsheetLayout(entry: TreeEntry): boolean {
+    return isExternalTemplateTarget(entry) || (entry.project.info.type === "configuration"
+      && (entry.node.metadataKind === "common-template" || isDocumentTemplateTarget(entry)
+        || isReportSpreadsheetCellTarget(entry) || isDataProcessorSpreadsheetCellTarget(entry)));
+  }
+
   private canEditSpreadsheetCell(entry: TreeEntry, state: Extract<ConnectionState, { kind: "ready" }>): boolean {
     if (isExternalTemplateTarget(entry)) return state.externalSpreadsheetCellEditing === true;
     if (entry.project.info.type !== "configuration") return false;
@@ -1044,6 +1059,8 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
             add("replaceBinaryTemplate", "Заменить двоичное содержимое", "Replace binary contents");
           break;
         case "SpreadsheetDocument":
+          if (state.spreadsheetLayout && this.canViewSpreadsheetLayout(entry))
+            add("openSpreadsheetLayout", "Открыть редактор макета", "Open layout editor");
           if (this.spreadsheetReplacement(entry, state)?.limits)
             add("replaceSpreadsheetTemplate", "Заменить табличный макет из XML", "Replace spreadsheet template from XML");
           if (this.canEditSpreadsheetCell(entry, state))
@@ -1409,6 +1426,18 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     if (!tree || !entry || !("node" in entry) || !tree.projects.includes(entry.project)) return;
     const opening = ++this.opening;
     try {
+      const state = this.connection.state;
+      if (target === "default" && !property && state.kind === "ready" && state.spreadsheetLayout
+        && this.canViewSpreadsheetLayout(entry) && entry.node.id.kind === "object") {
+        const properties = await tree.request(entry.project, "metadata/properties", { objectId: entry.node.id.objectId });
+        if (opening !== this.opening || tree !== this.tree || this.disposed) return;
+        const type = propertyChoices(properties, this.treeLanguage).find(choice => choice.key.name === "TemplateType"
+          && choice.key.namespace === "http://v8.1c.ru/8.3/MDClasses")?.value;
+        if (type?.kind === "text" && type.text === "SpreadsheetDocument") {
+          await this.spreadsheetLayoutEditor.run(tree, entry, () => this.tree === tree && !this.disposed, this.treeLanguage);
+          return;
+        }
+      }
       const source = property ? await resolvePropertySource(tree, entry, property)
         : target === "default" ? await resolveTreeSource(tree, entry) : await resolveSource(tree, entry, target);
       if (opening !== this.opening || tree !== this.tree) return;
@@ -1925,6 +1954,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
     this.pictureImportEditor.stale();
     this.textTemplateEditor.stale();
     this.spreadsheetCellEditor.stale();
+    this.spreadsheetLayoutEditor.stale();
     this.roleRightsEditor.stale();
     this.queries.stale();
     this.formPreview.changed(undefined);
