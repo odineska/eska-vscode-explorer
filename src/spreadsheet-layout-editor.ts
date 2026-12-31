@@ -4,12 +4,12 @@ import { isRecord, isWirePath, ExplorerError, type WirePath } from "./protocol.j
 import { hasDirtySource, nativePath, resolveSourcePath } from "./source.js";
 import { picturePreview } from "./picture.js";
 import { isExternalTemplateTarget } from "./spreadsheet-cell-editor.js";
-import { isLayout, type Layout, type CellAddress } from "./spreadsheet-layout-model.js";
+import { isLayout, isFormatPatch, formatFields, type Layout, type CellAddress } from "./spreadsheet-layout-model.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
-type ViewState={snapshot:string;writable:boolean;paths:WirePath[];layout:Layout};
-type Panel={panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
+type ViewState={snapshot:string;writable:boolean;formatWritable:boolean;paths:WirePath[];layout:Layout};
+type Panel={panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;formatEnabled:boolean;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
 
 export class SpreadsheetLayoutEditor {
   private readonly views=new Map<string,Panel>();
@@ -18,14 +18,14 @@ export class SpreadsheetLayoutEditor {
   dispose(){this.stale();}
   private valid(view:Panel){return view.current()&&this.api.workspace.isTrusted&&[...this.views.values()].includes(view);}
   private check(view:Panel){if(!this.valid(view))throw new ExplorerError("cancelled");}
-  async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US",pictureEnabled:boolean){
+  async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US",pictureEnabled:boolean,formatEnabled=false){
     if(!this.api.workspace.isTrusted||entry.node.id.kind!=="object"||!current())return;
     const id=entry.node.id.objectId,key=entry.project.key+"\0"+id,existing=this.views.get(key);
     if(existing){existing.panel.reveal();return;}
     const name=entry.node.label.kind==="name"?entry.node.label.text:entry.node.label.translations[language];
     const assets=this.api.Uri.joinPath(this.extensionUri,"out");
     const panel=this.api.window.createWebviewPanel("eska.spreadsheetLayout",name,this.api.ViewColumn.Active,{enableScripts:true,localResourceRoots:[assets],retainContextWhenHidden:true});
-    const view:Panel={panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
+    const view:Panel={panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,formatEnabled,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
     this.views.set(key,view);panel.onDidDispose(()=>{if(this.views.get(key)===view)this.views.delete(key);});
     panel.webview.onDidReceiveMessage(message=>{void this.receive(view,message);});
     const nonce=randomBytes(18).toString("base64"),uri=(n:string)=>panel.webview.asWebviewUri(this.api.Uri.joinPath(assets,n));
@@ -37,7 +37,7 @@ export class SpreadsheetLayoutEditor {
     const info=await this.request(view,view.external?"externalSpreadsheetLayout":"spreadsheetLayout");
     this.check(view);
     if(!hash(info.snapshot)||typeof info.writable!=="boolean"||!Array.isArray(info.paths)||!info.paths.every(isWirePath)||info.paths.length<3||info.paths.length>4||!isLayout(info.layout))throw new ExplorerError("protocolInvalid");
-    view.state={snapshot:info.snapshot,writable:info.writable,paths:info.paths,layout:info.layout};
+    view.state={snapshot:info.snapshot,writable:info.writable,formatWritable:view.formatEnabled&&info.writable&&info.formatWritable===true,paths:info.paths,layout:info.layout};
     view.pictureRequests.clear();
     await this.publish(view,"layout",{state:view.state,pictureEnabled:view.pictureEnabled});
   }
@@ -48,6 +48,31 @@ export class SpreadsheetLayoutEditor {
     if(!paths[2]||this.readOnly(this.api.Uri.file(paths[2])))throw new ExplorerError("requestFailed","property_read_only");
     if(await hasDirtySource(paths,this.api.workspace.textDocuments))throw new ExplorerError("requestFailed","template_dirty");
     this.check(view);
+  }
+  // A request can commit successfully even if its response (or the following
+  // read) fails. Never submit the same draft again on an old snapshot.
+  private async lockSubmitted(view:Panel,notice:string){
+    if(view.state)view.state={...view.state,writable:false};
+    await this.publish(view,"submitted",{notice});
+  }
+  private async applyReviewed(view:Panel,prefix:string,args:Record<string,unknown>,plan:Record<string,unknown>){
+    let confirmed=false;
+    try{
+      const result=await this.request(view,prefix+"Apply",{...args,outputSnapshot:plan.outputSnapshot});
+      confirmed=result.changed===true&&result.outputSnapshot===plan.outputSnapshot&&result.resultSnapshot===plan.resultSnapshot;
+    }catch{/* A lost Apply response is not proof that the write failed. */}
+    await this.lockSubmitted(view,confirmed?"savedRefresh":"writeUnconfirmed");
+    try{
+      await this.refresh(view);
+      if(confirmed||view.state?.snapshot===plan.resultSnapshot){
+        await this.publish(view,"saved");
+      }else{
+        await this.lockSubmitted(view,"writeUnconfirmed");
+      }
+    }catch{
+      // The receipt remains authoritative; a manual Refresh can recover.
+      // Keep the last view read-only rather than reviving the submitted draft.
+    }
   }
   private async apply(view:Panel,message:Record<string,unknown>){
     const state=view.state,address=message.address,text=message.text;
@@ -65,9 +90,26 @@ export class SpreadsheetLayoutEditor {
     const plan=await this.request(view,prefix+"Preview",args);
     if(plan.changed!==true||plan.snapshot!==state.snapshot||plan.before!==info.text||plan.after!==text||!hash(plan.outputSnapshot)||!hash(plan.resultSnapshot)||!Array.isArray(plan.paths)||plan.paths.length!==1||!isWirePath(plan.paths[0])||nativePath(plan.paths[0])!==nativePath(state.paths[2]!))throw new ExplorerError("protocolInvalid");
     await this.guard(view);
-    const result=await this.request(view,prefix+"Apply",{...args,outputSnapshot:plan.outputSnapshot});
-    if(result.changed!==true||result.outputSnapshot!==plan.outputSnapshot||result.resultSnapshot!==plan.resultSnapshot)throw new ExplorerError("sourceChanged");
-    await this.refresh(view);await this.publish(view,"saved");
+    await this.applyReviewed(view,prefix,args,plan);
+  }
+  private async applyFormat(view:Panel,message:Record<string,unknown>){
+    const state=view.state,address=message.address,patch=message.patch;
+    if(!view.formatEnabled||!state?.formatWritable||message.snapshot!==state.snapshot||!isRecord(address)||!isFormatPatch(patch))throw new ExplorerError("protocolInvalid");
+    const {row,column}=address;
+    if(typeof row!=="number"||!Number.isInteger(row)||row<0||typeof column!=="number"||!Number.isInteger(column)||column<0)throw new ExplorerError("protocolInvalid");
+    const cell=state.layout.rows.find(r=>r.index===row)?.cells.find(c=>c.column===column);
+    const format=cell?.format?state.layout.formats[cell.format-1]:undefined;
+    if(!cell?.formatEditable||!format)throw new ExplorerError("requestFailed","property_read_only");
+    await this.guard(view);
+    const args={cell:{row,column},snapshot:state.snapshot,patch};
+    const plan=await this.request(view,"spreadsheetFormatPreview",args);
+    if(!isRecord(plan.before)||!isRecord(plan.after)||plan.snapshot!==state.snapshot||!hash(plan.outputSnapshot)||!hash(plan.resultSnapshot))throw new ExplorerError("protocolInvalid");
+    const before=plan.before,after=plan.after;
+    if(!formatFields.every(key=>before[key]===format[key]&&after[key]===(patch[key]===undefined?format[key]:key==="horizontalAlignment"?patch[key]:patch[key]?.toUpperCase())))throw new ExplorerError("sourceChanged");
+    if(plan.changed===false&&formatFields.every(key=>before[key]===after[key])){await this.publish(view,"saved");return;}
+    if(plan.changed!==true||!Array.isArray(plan.paths)||plan.paths.length!==1||!isWirePath(plan.paths[0])||nativePath(plan.paths[0])!==nativePath(state.paths[2]!))throw new ExplorerError("protocolInvalid");
+    await this.guard(view);
+    await this.applyReviewed(view,"spreadsheetFormat",args,plan);
   }
   private async pictures(view:Panel,message:Record<string,unknown>){
     const state=view.state;
@@ -97,15 +139,15 @@ export class SpreadsheetLayoutEditor {
     if(!this.valid(view)||!isRecord(message))return;
     if(message.type==="pictures"){await this.pictures(view,message);return;}
     if(view.busy)return;
-    if(!["ready","refresh","apply"].includes(String(message.type)))return;
+    if(!["ready","refresh","apply","applyFormat"].includes(String(message.type)))return;
     if(message.type==="ready"){if(view.ready)return;view.ready=true;}
     view.busy=true;await this.publish(view,"busy");
-    try{if(message.type==="apply")await this.apply(view,message);else await this.refresh(view);}
+    try{if(message.type==="apply")await this.apply(view,message);else if(message.type==="applyFormat")await this.applyFormat(view,message);else await this.refresh(view);}
     catch(problem){
       if(!this.valid(view))return;
       const e=problem instanceof ExplorerError?problem:undefined;
       const reason=e?.details?.reason;
-      const notice=reason==="spreadsheet_layout_too_large"||reason==="invalid_spreadsheet_xml"?"large":e?.domain==="template_dirty"?"dirty":e?.domain==="property_read_only"?"readOnly":e?.code==="sourceChanged"?"stale":message.type==="apply"?"writeFailed":"failed";
+      const notice=reason==="spreadsheet_layout_too_large"||reason==="invalid_spreadsheet_xml"?"large":e?.domain==="template_dirty"?"dirty":e?.domain==="property_read_only"?"readOnly":e?.code==="sourceChanged"?"stale":(message.type==="apply"||message.type==="applyFormat")?"writeFailed":"failed";
       await this.publish(view,"error",{notice});
     }finally{view.busy=false;await this.publish(view,"idle");}
   }

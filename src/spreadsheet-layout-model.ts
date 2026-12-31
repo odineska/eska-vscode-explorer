@@ -1,5 +1,5 @@
 /** The IDE owns format interpretation and write admission. This module presents its sparse projection. */
-export type Cell = { column: number; format: number | null; texts: Record<string, string>; parameter: string | null; value: string | null; editableLanguages: string[] };
+export type Cell = { column: number; format: number | null; texts: Record<string, string>; parameter: string | null; value: string | null; editableLanguages: string[]; formatEditable?:boolean };
 export type Row = { index: number; format: number | null; columnsId: string | null; cells: Cell[] };
 export type ColumnSet = { id: string | null; size: number; defaultFormat: number | null; columns: [number, number][] };
 export type Format = { width: number | null; height: number | null; font: number | null; backColor: string | null; textColor: string | null; borderColor: string | null;
@@ -15,6 +15,13 @@ export type EmbeddedPicture = {index:number;available:boolean;reference:boolean}
 export type DrawingRect = {x:number;y:number;endX:number;endY:number;left:number;top:number;width:number;height:number};
 export type Layout = { rowCount: number; columnCount: number; defaultFormat: number | null; defaultLanguage: string | null; columnSets: ColumnSet[]; formats: Format[]; fonts: Font[]; lines: Line[]; rows: Row[];
   merges: Merge[]; areas: Area[]; languages: string[]; drawingCount: number; pictureCount: number; drawings?: Drawing[]; pictures?: EmbeddedPicture[] };
+export type FormatPatch = { backColor?: string; textColor?: string; horizontalAlignment?: "Left"|"Center"|"Right" };
+export const formatFields=["backColor","textColor","horizontalAlignment"] as const;
+export type FormatField=typeof formatFields[number];
+export function isFormatPatch(value:unknown):value is FormatPatch {
+  if(!obj(value)||!Object.keys(value).length||!Object.keys(value).every(k=>formatFields.includes(k as FormatField)))return false;
+  return Object.entries(value).every(([key,v])=>typeof v==="string"&&(key==="horizontalAlignment"?["Left","Center","Right"].includes(v):/^#[a-f0-9]{6}$/i.test(v)));
+}
 export type CellAddress = { row: number; column: number; language: string };
 const obj = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const idx = (value: unknown, maximum = 0xffffffff): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= maximum;
@@ -56,7 +63,7 @@ export function isLayout(value: unknown): value is Layout {
     for (const cell of row.cells) {
       if (!obj(cell) || !idx(cell.column, columnCount - 1) || cell.column <= col || !nullableIndex(cell.format)
         || !obj(cell.texts) || !Object.entries(cell.texts).every(([k,v]) => lang(k) && typeof v === "string")
-        || !nullableString(cell.parameter) || !nullableString(cell.value) || !strings(cell.editableLanguages)
+        || !nullableString(cell.parameter) || !nullableString(cell.value) || !strings(cell.editableLanguages) || cell.formatEditable!==undefined&&typeof cell.formatEditable!=="boolean"
         || !cell.editableLanguages.every(k => lang(k) && typeof (cell.texts as Record<string, unknown>)[k] === "string")) return false;
       col = cell.column;
     }

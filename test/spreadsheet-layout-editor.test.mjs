@@ -1,0 +1,106 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { SpreadsheetLayoutEditor } from "../out/spreadsheet-layout-editor.js";
+
+const wire=value=>({encoding:"utf-8",value});
+const paths=["Configuration.xml","CommonTemplates/Sheet.xml","CommonTemplates/Sheet/Ext/Template.xml"].map(wire);
+const before="a".repeat(64), output="b".repeat(64), after="c".repeat(64);
+const uri=fsPath=>({fsPath,scheme:"file"});
+const layout=text=>({rowCount:1,columnCount:1,defaultFormat:null,defaultLanguage:"ru",columnSets:[],formats:[],fonts:[],lines:[],rows:[{index:0,format:null,columnsId:null,cells:[{column:0,format:null,texts:{ru:text},parameter:null,value:null,editableLanguages:["ru"]}]}],merges:[],areas:[],languages:["ru"],drawingCount:0,pictureCount:0});
+
+const formStyle={width:null,height:null,font:null,backColor:null,textColor:null,borderColor:null,horizontalAlignment:"Left",verticalAlignment:null,textPlacement:null,fillType:null,border:null,leftBorder:null,rightBorder:null,topBorder:null,bottomBorder:null,hidden:null,indent:null};
+const updatedStyle={...formStyle,backColor:"#DCEBFA",horizontalAlignment:"Right"};
+function formattedLayout(committed){
+  const l=layout("Old");l.formats=committed?[formStyle,updatedStyle]:[formStyle];
+  l.rows[0].cells[0].format=committed?2:1;l.rows[0].cells[0].formatEditable=true;return l;
+}
+
+async function setup(mode){
+  const formatting=mode.startsWith("format");
+  const calls=[],messages=[];
+  let handler,finish,committed=false,reads=0,writes=0;
+  const panel={onDidDispose(){},reveal(){},webview:{cspSource:"test",asWebviewUri:u=>u.fsPath,onDidReceiveMessage:h=>{handler=h;},postMessage:async msg=>{messages.push(msg);if(msg.type==="idle")finish?.();return true;}}};
+  const api={workspace:{isTrusted:true,textDocuments:[]},Uri:{joinPath:(u,n)=>uri(resolve(u.fsPath,n)),file:uri},ViewColumn:{Active:1},window:{createWebviewPanel:()=>panel}};
+  const project={info:{type:"configuration",sourcePath:wire(resolve(tmpdir(),"eska-template-mock"))},key:"mock"};
+  const entry={project,node:{metadataKind:"common-template",id:{kind:"object",objectId:"common-template:Sheet"},label:{kind:"name",text:"Sheet"}}};
+  const tree={request:async (scope,method,args)=>{
+    assert.equal(scope,project);calls.push(method);
+    switch(method){
+      case "metadata/spreadsheetLayout":
+        reads++;
+        if(reads===2&&mode==="refreshFails")throw new Error("read unavailable");
+        return {snapshot:committed?after:before,writable:true,formatWritable:formatting,paths,layout:formatting?formattedLayout(committed):layout(committed?"New":"Old")};
+      case "metadata/spreadsheetFormatPreview":
+        assert.deepEqual(args.patch,{backColor:"#DCEBFA",horizontalAlignment:"Right"});
+        return {changed:true,snapshot:before,before:{backColor:null,textColor:null,horizontalAlignment:"Left"},after:{backColor:"#DCEBFA",textColor:null,horizontalAlignment:mode==="formatMismatch"?"Center":"Right"},outputSnapshot:output,resultSnapshot:after,paths:[paths[2]]};
+      case "metadata/spreadsheetFormatApply":
+        writes++;assert.equal(args.outputSnapshot,output);committed=true;
+        return {changed:true,outputSnapshot:output,resultSnapshot:after};
+      case "metadata/spreadsheetCell":
+        return {snapshot:before,writable:true,text:"Old",paths};
+      case "metadata/spreadsheetCellPreview":
+        return {changed:true,snapshot:before,before:"Old",after:"New",outputSnapshot:output,resultSnapshot:after,paths:[paths[2]]};
+      case "metadata/spreadsheetCellApply":
+        writes++;assert.equal(args.outputSnapshot,output);
+        if(mode!=="notCommitted")committed=true;
+        if(mode==="lostReceipt"||mode==="notCommitted")throw new Error("response lost");
+        return {changed:true,outputSnapshot:output,resultSnapshot:after};
+      default:throw new Error(method);
+    }
+  }};
+  const editor=new SpreadsheetLayoutEditor(api,()=>false,uri(resolve(tmpdir(),"eska-extension")));
+  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting);
+  const receive=msg=>new Promise(resolve=>{finish=resolve;handler(msg);});
+  await receive({type:"ready"});
+  const apply=()=>receive({type:"apply",snapshot:before,address:{row:0,column:0,language:"ru"},text:"New"});
+  const applyFormat=()=>receive({type:"applyFormat",snapshot:before,address:{row:0,column:0},patch:{backColor:"#DCEBFA",horizontalAlignment:"Right"}});
+  return {messages,calls,receive,apply,applyFormat,writes:()=>writes};
+}
+
+test("confirmed Apply with failed reread leaves Refresh available and never repeats the write",async ()=>{
+  const f=await setup("refreshFails");
+  await f.apply();
+  assert.equal(f.writes(),1);
+  assert.equal(f.messages.find(m=>m.type==="submitted")?.notice,"savedRefresh");
+  assert.ok(!f.messages.some(m=>m.type==="error"));
+  await f.apply(); // Even a forged submission of the stale snapshot cannot write.
+  assert.equal(f.writes(),1);
+  await f.receive({type:"refresh"});
+  const state=f.messages.filter(m=>m.type==="layout").at(-1).state;
+  assert.equal(state.snapshot,after);assert.equal(state.writable,true);
+  assert.equal(state.layout.rows[0].cells[0].texts.ru,"New");
+});
+
+test("a lost Apply receipt is reconciled from the exact result snapshot, never retried",async ()=>{
+  const f=await setup("lostReceipt");
+  await f.apply();
+  assert.equal(f.writes(),1);assert.ok(f.messages.some(m=>m.type==="saved"));
+  assert.equal(f.messages.filter(m=>m.type==="layout").at(-1).state.snapshot,after);
+});
+
+test("an unconfirmed Apply stays locked until manual refresh if the result does not match",async ()=>{
+  const f=await setup("notCommitted");
+  await f.apply();
+  assert.equal(f.writes(),1);assert.ok(!f.messages.some(m=>m.type==="saved"));
+  assert.equal(f.messages.filter(m=>m.type==="submitted").at(-1).notice,"writeUnconfirmed");
+  await f.apply();assert.equal(f.writes(),1);
+  await f.receive({type:"refresh"});
+  assert.equal(f.messages.filter(m=>m.type==="layout").at(-1).state.snapshot,before);
+});
+
+test("formatting uses one exact reviewed copy and refreshes only after Apply",async ()=>{
+  const f=await setup("format");
+  await f.applyFormat();
+  assert.equal(f.writes(),1);
+  assert.deepEqual(f.calls,["metadata/spreadsheetLayout","metadata/spreadsheetFormatPreview","metadata/spreadsheetFormatApply","metadata/spreadsheetLayout"]);
+  const state=f.messages.filter(m=>m.type==="layout").at(-1).state;
+  assert.equal(state.snapshot,after);assert.equal(state.layout.formats[1].backColor,"#DCEBFA");
+});
+
+test("mismatched formatting preview cannot write",async ()=>{
+  const f=await setup("formatMismatch");
+  await f.applyFormat();
+  assert.equal(f.writes(),0);assert.ok(f.messages.some(m=>m.type==="error"));
+});
