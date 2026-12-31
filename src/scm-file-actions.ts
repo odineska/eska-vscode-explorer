@@ -257,9 +257,12 @@ function headUri(entry: ScmFileEntry, { api, repository }: ScmFileActionsContext
   return api.toGitUri(tracked.originalUri, "HEAD");
 }
 
-async function visualFormComparison(entry: ScmFileEntry, context: ScmFileActionsContext): Promise<boolean> {
+async function visualComparison(entry: ScmFileEntry, context: ScmFileActionsContext): Promise<boolean> {
   const form = context.formDiff;
-  return !!form && entry.group !== "merge" && /\/Ext\/Form\.xml$/i.test(entry.change.uri.path)
+  if (!form || entry.group === "merge") return false;
+  if (/\/Ext\/Template\.xml$/i.test(entry.change.uri.path))
+    return (await import("./spreadsheet-comparison.js")).openSpreadsheetComparison(entry, context, form.executable, form.extension);
+  return /\/Ext\/Form\.xml$/i.test(entry.change.uri.path)
     && (await import("./form-preview/scm-diff.js")).openFormDiff(entry, context, form.executable, form.extension);
 }
 
@@ -273,7 +276,7 @@ async function open(action: "open" | "diff" | "head" | "revealOs" | "revealExplo
   if (context.ordinaryOpen && /\.xml$/i.test(uri.path)) {
     // An ordinary action must never silently open a raw file or substitute the live
     // object's properties for the revision selected in the monitor.
-    if (await visualFormComparison(entry, context)) return;
+    if (await visualComparison(entry, context)) return;
     void vscode.window.showInformationMessage(context.text("scmXmlSubjectUnavailable",
       context.text(entry.group === "merge" ? "scmOpen" : "scmDiff")));
     return;
@@ -296,7 +299,7 @@ async function open(action: "open" | "diff" | "head" | "revealOs" | "revealExplo
       context.api.toGitUri(uri, "~3"), entry.label);
     return;
   }
-  if (action === "diff" && await visualFormComparison(entry, context)) return;
+  if (action === "diff" && await visualComparison(entry, context)) return;
   let { left, right } = diffUris(entry, context);
   if (action === "diff" && context.repository.scmProvider === "eska" && context.repository.lineStagingAvailable) {
     if (status === Status.Deleted) {
