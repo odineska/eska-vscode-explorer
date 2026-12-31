@@ -4,6 +4,7 @@ import solid from "@solidjs/babel-plugin";
 import { readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { packFontMetrics } from "../webview/forms/font-metrics-packing.mjs";
 
 const raster = JSON.parse(await readFile("resources/forms/native-text/manifest.json", "utf8"));
 for (const [file, expected] of [["scripts/form-font-raster.c", raster.bridgeSha256], ["resources/forms/native-text/font-raster.wasm", raster.wasmSha256]]) {
@@ -20,7 +21,14 @@ const browserOptions = { ...bundleOptions, outdir: "out", minifyIdentifiers: tru
   platform: "browser", target: "chrome140", format: "iife",
   loader: { ".ttf": "file", ".wasm": "file" }, assetNames: "form-fonts/[name]-[hash]",
   conditions: ["browser", "production"], define: { "process.env.NODE_ENV": '"production"' },
-  plugins: [{ name: "solid-jsx", setup(builder) {
+  plugins: [{ name: "packed-font-metrics", setup(builder) {
+    // Canonical native data stays unchanged on disk. In the browser only,
+    // store repeated metric class references as grouped strings; resolve
+    // dictionaries lazily for faces that the renderer actually needs.
+    builder.onLoad({ filter: /[\\/]resources[\\/]forms[\\/]fonts[\\/]advances\.json$/ }, async args => ({
+      contents: JSON.stringify(packFontMetrics(JSON.parse(await readFile(args.path,"utf8")))), loader: "json",
+    }));
+  } }, { name: "solid-jsx", setup(builder) {
     builder.onLoad({ filter: /\.[jt]sx$/ }, async args => {
       const input = await readFile(args.path, "utf8");
       // Type-check separately; strip TS here without replacing Solid's JSX transform.

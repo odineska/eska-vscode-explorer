@@ -1,5 +1,6 @@
 import metrics from '../../resources/forms/fonts/advances.json' with { type: 'json' };
 import { font, fontLineMetrics } from './model.mjs';
+import { resolveFontFace } from './font-metrics-packing.mjs';
 
 export function firstFontFamily(families) {
   return families.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
@@ -31,7 +32,7 @@ function selectFace({ family, pixels, weight, italic }) {
   const name = family === 'ESKA Taxi Sans' ? 'Sans' : family === 'ESKA Taxi Serif' ? 'Serif' : family === 'ESKA Taxi Mono' ? 'Mono' : undefined;
   if (!name || !Number.isInteger(pixels) || pixels < metrics.minPixels || pixels > metrics.maxPixels) return;
   const style = `${Number(weight) > 500 ? 'Bold' : ''}${italic ? 'Italic' : ''}` || 'Regular';
-  return metrics.faces[`Liberation${name}-${style}.ttf`];
+  return resolveFontFace(metrics.faces,`Liberation${name}-${style}.ttf`);
 }
 
 /** Hinted advances and rounded unattenuated kerning of the bundled Linux fonts. */
