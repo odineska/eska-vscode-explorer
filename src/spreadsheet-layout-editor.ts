@@ -11,11 +11,12 @@ import { isReferenceQuery, isReferenceResult, referenceKey, type ReferenceResult
 import { isRegionsRequest } from "./spreadsheet-regions-model.js";
 import { isGeometryRequest } from "./spreadsheet-geometry-model.js";
 import { isNewCells } from "./spreadsheet-insert-model.js";
+import { isReplaceTextRequest,isReplaceTextPlan } from "./spreadsheet-replace-model.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
-type ViewState={snapshot:string;invalidColumnScopes?:boolean;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;paths:WirePath[];layout:Layout};
-type Panel={key:string;panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;formatEnabled:boolean;insertEnabled:boolean;styleEnabled:boolean;geometryEnabled:boolean;regionsEnabled:boolean;drawingsEnabled:boolean;referencesEnabled:boolean;diagnosticsEnabled:boolean;diagnosticsAbort:AbortController|undefined;referenceAbort:AbortController|undefined;referenceResults:ReferenceResult|undefined;structureReview:{prefix:string;args:Record<string,unknown>;plan:Record<string,unknown>}|undefined;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
+type ViewState={snapshot:string;invalidColumnScopes?:boolean;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;replaceWritable:boolean;paths:WirePath[];layout:Layout};
+type Panel={key:string;panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;formatEnabled:boolean;insertEnabled:boolean;styleEnabled:boolean;geometryEnabled:boolean;regionsEnabled:boolean;drawingsEnabled:boolean;referencesEnabled:boolean;diagnosticsEnabled:boolean;replaceEnabled:boolean;diagnosticsAbort:AbortController|undefined;referenceAbort:AbortController|undefined;referenceResults:ReferenceResult|undefined;structureReview:{prefix:string;args:Record<string,unknown>;plan:Record<string,unknown>}|undefined;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
 
 export class SpreadsheetLayoutEditor {
   private readonly views=new Map<string,Panel>();
@@ -24,14 +25,14 @@ export class SpreadsheetLayoutEditor {
   dispose(){this.stale();}
   private valid(view:Panel){return view.current()&&this.api.workspace.isTrusted&&this.views.get(view.key)===view;}
   private check(view:Panel){if(!this.valid(view))throw new ExplorerError("cancelled");}
-  async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US",pictureEnabled:boolean,formatEnabled=false,insertEnabled=false,styleEnabled=false,geometryEnabled=false,regionsEnabled=false,drawingsEnabled=false,referencesEnabled=false,diagnosticsEnabled=false){
+  async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US",pictureEnabled:boolean,formatEnabled=false,insertEnabled=false,styleEnabled=false,geometryEnabled=false,regionsEnabled=false,drawingsEnabled=false,referencesEnabled=false,diagnosticsEnabled=false,replaceEnabled=false){
     if(!this.api.workspace.isTrusted||entry.node.id.kind!=="object"||!current())return;
     const id=entry.node.id.objectId,key=entry.project.key+"\0"+id,existing=this.views.get(key);
     if(existing){existing.panel.reveal();return;}
     const name=entry.node.label.kind==="name"?entry.node.label.text:entry.node.label.translations[language];
     const assets=this.api.Uri.joinPath(this.extensionUri,"out");
     const panel=this.api.window.createWebviewPanel("eska.spreadsheetLayout",name,this.api.ViewColumn.Active,{enableScripts:true,localResourceRoots:[assets],retainContextWhenHidden:true});
-    const view:Panel={key,panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,formatEnabled,insertEnabled,styleEnabled,geometryEnabled,regionsEnabled,drawingsEnabled,referencesEnabled,diagnosticsEnabled,diagnosticsAbort:undefined,referenceAbort:undefined,referenceResults:undefined,structureReview:undefined,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
+    const view:Panel={key,panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,formatEnabled,insertEnabled,styleEnabled,geometryEnabled,regionsEnabled,drawingsEnabled,referencesEnabled,diagnosticsEnabled,replaceEnabled,diagnosticsAbort:undefined,referenceAbort:undefined,referenceResults:undefined,structureReview:undefined,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
     this.views.set(key,view);panel.onDidDispose(()=>{view.referenceAbort?.abort();view.diagnosticsAbort?.abort();if(this.views.get(key)===view)this.views.delete(key);});
     panel.webview.onDidReceiveMessage(message=>{void this.receive(view,message);});
     const nonce=randomBytes(18).toString("base64"),uri=(n:string)=>panel.webview.asWebviewUri(this.api.Uri.joinPath(assets,n));
@@ -50,7 +51,7 @@ export class SpreadsheetLayoutEditor {
     // These are semantic errors the backend diagnostics can explain. Render a
     // bounded, explicitly approximate read-only projection, never a write target.
     const writable=exact&&info.writable;
-    view.state={snapshot:info.snapshot,invalidColumnScopes:!exact,writable,formatWritable:view.formatEnabled&&writable&&info.formatWritable===true,insertWritable:view.insertEnabled&&writable&&info.insertWritable===true,styleWritable:view.styleEnabled&&writable&&info.styleWritable===true,geometryWritable:view.geometryEnabled&&writable&&info.geometryWritable===true,regionsWritable:view.regionsEnabled&&writable&&info.regionsWritable===true,drawingsWritable:view.drawingsEnabled&&writable&&info.drawingsWritable===true,paths:info.paths,layout};
+    view.state={snapshot:info.snapshot,invalidColumnScopes:!exact,writable,formatWritable:view.formatEnabled&&writable&&info.formatWritable===true,insertWritable:view.insertEnabled&&writable&&info.insertWritable===true,styleWritable:view.styleEnabled&&writable&&info.styleWritable===true,geometryWritable:view.geometryEnabled&&writable&&info.geometryWritable===true,regionsWritable:view.regionsEnabled&&writable&&info.regionsWritable===true,drawingsWritable:view.drawingsEnabled&&writable&&info.drawingsWritable===true,replaceWritable:view.replaceEnabled&&writable&&info.formatWritable===true,paths:info.paths,layout};
     view.pictureRequests.clear();
     await this.publish(view,"layout",{state:view.state,pictureEnabled:view.pictureEnabled,referencesEnabled:view.referencesEnabled,diagnosticsEnabled:view.diagnosticsEnabled});
   }
@@ -203,6 +204,16 @@ export class SpreadsheetLayoutEditor {
     if(plan.changed)view.structureReview={prefix:"spreadsheetDrawings",args,plan};
     await this.publish(view,"drawingsReview",{plan,drawings});
   }
+  private async previewReplaceText(view:Panel,message:Record<string,unknown>){
+    view.structureReview=undefined;
+    const state=view.state,replace=message.replace;
+    if(!view.replaceEnabled||!state?.replaceWritable||message.snapshot!==state.snapshot||!isReplaceTextRequest(replace))throw new ExplorerError("protocolInvalid");
+    await this.guard(view);
+    const args={snapshot:state.snapshot,replace},plan=await this.request(view,"spreadsheetReplaceTextPreview",args);
+    if(!isReplaceTextPlan(plan,replace,state.layout,state.snapshot)||!Array.isArray(plan.paths)||(plan.changed&&(!isWirePath(plan.paths[0])||nativePath(plan.paths[0])!==nativePath(state.paths[2]!))))throw new ExplorerError("protocolInvalid");
+    if(plan.changed)view.structureReview={prefix:"spreadsheetReplaceText",args,plan};
+    await this.publish(view,"replaceReview",{plan,replace});
+  }
   private async chooseDrawingPicture(view:Panel,message:Record<string,unknown>){
     const state=view.state;
     if(view.busy||!state?.drawingsWritable||message.snapshot!==state.snapshot)return;
@@ -218,7 +229,7 @@ export class SpreadsheetLayoutEditor {
   }
   private async applyStructure(view:Panel,message:Record<string,unknown>,prefix:string){
     const review=view.structureReview,state=view.state;view.structureReview=undefined;
-    const allowed=prefix==="spreadsheetGeometry"?state?.geometryWritable:prefix==="spreadsheetRegions"?state?.regionsWritable:state?.drawingsWritable;
+    const allowed=prefix==="spreadsheetGeometry"?state?.geometryWritable:prefix==="spreadsheetRegions"?state?.regionsWritable:prefix==="spreadsheetReplaceText"?state?.replaceWritable:state?.drawingsWritable;
     if(!state||!review||review.prefix!==prefix||!allowed||state?.snapshot!==message.snapshot||review.args.snapshot!==state.snapshot||review.plan.outputSnapshot!==message.outputSnapshot)throw new ExplorerError("sourceChanged");
     await this.guard(view);
     await this.applyReviewed(view,prefix,review.args,review.plan);
@@ -309,17 +320,17 @@ export class SpreadsheetLayoutEditor {
     if(message.type==="chooseDrawingPicture"){await this.chooseDrawingPicture(view,message);return;}
     if(message.type==="pasteClipboard"){await this.clipboard(view,message);return;}
     if(view.busy)return;
-    if(message.type==="cancelGeometry"||message.type==="cancelRegions"||message.type==="cancelDrawings"){view.structureReview=undefined;return;}
-    if(!["ready","refresh","apply","applyFormat","insertCells","defineStyles","previewGeometry","applyGeometry","previewRegions","applyRegions","previewDrawings","applyDrawings"].includes(String(message.type)))return;
+    if(message.type==="cancelGeometry"||message.type==="cancelRegions"||message.type==="cancelDrawings"||message.type==="cancelReplaceText"){view.structureReview=undefined;return;}
+    if(!["ready","refresh","apply","applyFormat","insertCells","defineStyles","previewGeometry","applyGeometry","previewRegions","applyRegions","previewDrawings","applyDrawings","previewReplaceText","applyReplaceText"].includes(String(message.type)))return;
     if(message.type==="ready"){if(view.ready)return;view.ready=true;}
-    if(!["applyGeometry","previewGeometry","applyRegions","previewRegions","applyDrawings","previewDrawings"].includes(String(message.type)))view.structureReview=undefined;
+    if(!["applyGeometry","previewGeometry","applyRegions","previewRegions","applyDrawings","previewDrawings","applyReplaceText","previewReplaceText"].includes(String(message.type)))view.structureReview=undefined;
     view.busy=true;await this.publish(view,"busy");
-    try{if(message.type==="apply")await this.apply(view,message);else if(message.type==="applyFormat")await this.applyFormat(view,message);else if(message.type==="insertCells")await this.insertCells(view,message);else if(message.type==="defineStyles")await this.defineStyles(view,message);else if(message.type==="previewGeometry")await this.previewGeometry(view,message);else if(message.type==="applyGeometry")await this.applyStructure(view,message,"spreadsheetGeometry");else if(message.type==="previewRegions")await this.previewRegions(view,message);else if(message.type==="applyRegions")await this.applyStructure(view,message,"spreadsheetRegions");else if(message.type==="previewDrawings")await this.previewDrawings(view,message);else if(message.type==="applyDrawings")await this.applyStructure(view,message,"spreadsheetDrawings");else await this.refresh(view);}
+    try{if(message.type==="apply")await this.apply(view,message);else if(message.type==="applyFormat")await this.applyFormat(view,message);else if(message.type==="insertCells")await this.insertCells(view,message);else if(message.type==="defineStyles")await this.defineStyles(view,message);else if(message.type==="previewGeometry")await this.previewGeometry(view,message);else if(message.type==="applyGeometry")await this.applyStructure(view,message,"spreadsheetGeometry");else if(message.type==="previewRegions")await this.previewRegions(view,message);else if(message.type==="applyRegions")await this.applyStructure(view,message,"spreadsheetRegions");else if(message.type==="previewDrawings")await this.previewDrawings(view,message);else if(message.type==="applyDrawings")await this.applyStructure(view,message,"spreadsheetDrawings");else if(message.type==="previewReplaceText")await this.previewReplaceText(view,message);else if(message.type==="applyReplaceText")await this.applyStructure(view,message,"spreadsheetReplaceText");else await this.refresh(view);}
     catch(problem){
       if(!this.valid(view))return;
       const e=problem instanceof ExplorerError?problem:undefined;
       const reason=e?.details?.reason;
-      const notice=reason==="spreadsheet_layout_too_large"||reason==="invalid_spreadsheet_xml"?"large":e?.domain==="template_dirty"?"dirty":e?.domain==="property_read_only"?"readOnly":e?.code==="sourceChanged"?"stale":(message.type==="apply"||message.type==="applyFormat"||message.type==="insertCells"||message.type==="defineStyles"||message.type==="applyGeometry"||message.type==="applyRegions"||message.type==="applyDrawings")?"writeFailed":"failed";
+      const notice=message.type==="previewReplaceText"&&reason==="too_large"?"replaceTooLarge":reason==="spreadsheet_layout_too_large"||reason==="invalid_spreadsheet_xml"?"large":e?.domain==="template_dirty"?"dirty":e?.domain==="property_read_only"?"readOnly":e?.code==="sourceChanged"?"stale":(message.type==="apply"||message.type==="applyFormat"||message.type==="insertCells"||message.type==="defineStyles"||message.type==="applyGeometry"||message.type==="applyRegions"||message.type==="applyDrawings"||message.type==="applyReplaceText")?"writeFailed":"failed";
       await this.publish(view,"error",{notice});
     }finally{view.busy=false;await this.publish(view,"idle");}
   }

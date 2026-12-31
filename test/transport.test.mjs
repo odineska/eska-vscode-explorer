@@ -199,7 +199,7 @@ for (const minor of [154, 153, 152, 151, 150, 149, 148, 147, 146, 145, 144, 143,
 }
 
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;
@@ -218,6 +218,7 @@ test("advertised capabilities respect their negotiated version and backend gates
     assert.equal(state.spreadsheetDrawings, minor >= 152);
     assert.equal(state.spreadsheetReferences, minor >= 153);
     assert.equal(state.spreadsheetDiagnostics, minor >=154);
+    assert.equal(state.spreadsheetReplaceText, minor >=155);
     assert.equal(state.sourceLabels, true);
     assert.equal(state.standardAttributes, true);
     assert.equal(state.roleRightsEditor, true);
@@ -248,6 +249,7 @@ test("advertised capabilities respect their negotiated version and backend gates
   assert.equal(state.spreadsheetGeometry, false);
   assert.equal(state.spreadsheetRegions, false);
   assert.equal(state.spreadsheetDrawings, false);
+  assert.equal(state.spreadsheetReplaceText, false);
   assert.equal(state.sourceLabels, false);
   assert.equal(state.roleRightsEditor, false);
   assert.equal(state.extensionRoleRights, false);
@@ -274,6 +276,7 @@ test("handshake never coerces version, capability flags or import limits", async
   assert.equal(value.state.spreadsheetLayout, false);
   assert.equal(value.state.spreadsheetPictures, false);
   assert.equal(value.state.spreadsheetFormat, false);
+  assert.equal(value.state.spreadsheetReplaceText, false);
   assert.equal(value.state.documentFormWizard, false);
   assert.equal(value.state.wsImport, undefined);
 
