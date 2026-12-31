@@ -3,6 +3,8 @@ import { render, type JSX } from "@solidjs/web";
 import { type Cell, type Layout, type Merge, type Drawing, type FormatPatch, type FormatField, SheetGeometry, cellText, offsetIndex } from "../../src/spreadsheet-layout-model";
 import { canInsertAt, cellKey, isNewCells, pastedNewCells, styleRange, type NewCell, type NewContent } from "../../src/spreadsheet-insert-model";
 import "./style.css";
+import { DrawingsPane } from "./drawings-pane";
+import {drawingsPreview,type DrawingBookRequest,type DrawingPlan} from "../../src/spreadsheet-drawings-model";
 import { RegionsPane } from "./regions-pane";
 import { regionsPreview,type RegionsRequest,type RegionsPlan } from "../../src/spreadsheet-regions-model";
 import { GeometryPane } from "./geometry-pane";
@@ -13,7 +15,7 @@ import { parseHex, rgbToHsv, hsvToRgb, toHex, type Hsv } from "../../src/style-c
 
 declare function acquireVsCodeApi(): {postMessage(message:unknown):void};
 const api=acquireVsCodeApi();
-type State={snapshot:string;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;layout:Layout};
+type State={snapshot:string;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;layout:Layout};
 type Point={row:number;column:number};
 const [state,setState]=createSignal<State>();
 const [name,setName]=createSignal("");
@@ -33,9 +35,11 @@ const [picker,setPicker]=createSignal<"backColor"|"textColor"|null>(null);
 const [scroll,setScroll]=createSignal({x:0,y:0,w:900,h:600});
 const [search,setSearch]=createSignal("");
 const [matchIndex,setMatchIndex]=createSignal(0);
+const [pendingDrawings,setPendingDrawings]=createSignal<{request:DrawingBookRequest;plan:DrawingPlan}>();
+const [pickedPicture,setPickedPicture]=createSignal<{name:string;base64:string}>();
 const [pendingRegions,setPendingRegions]=createSignal<{request:RegionsRequest;plan:RegionsPlan}>();
 const [pendingGeometry,setPendingGeometry]=createSignal<{request:GeometryRequest;plan:GeometryPlan}>();
-const [sidebar,setSidebar]=createSignal<"areas"|"parameters"|"styles"|"geometry">("areas");
+const [sidebar,setSidebar]=createSignal<"areas"|"parameters"|"styles"|"geometry"|"drawings">("areas");
 const [chosenStyle,setChosenStyle]=createSignal<number>();
 const [rangeInput,setRangeInput]=createSignal("");
 const [addressInput,setAddressInput]=createSignal("");
@@ -46,21 +50,22 @@ const [pictureEnabled,setPictureEnabled]=createSignal(false);
 type PictureData={index:number;status:string;mimeType?:string;data?:string};
 const [pictureData,setPictureData]=createSignal(new Map<number,PictureData>());
 const pendingPictures=new Set<number>();
+const draftPictures=createMemo(()=>{const review=pendingDrawings();const result=new Map<number,PictureData>();if(review)for(const p of review.request.pictures){const id=review.plan.pictureIds[p.key];if(id!==undefined&&p.spec.kind==="png")result.set(id,{index:id,status:"ready",mimeType:"image/png",data:p.spec.base64});}return result;});
 
 const t=(ru:string,en:string)=>language()==="ru-RU"?ru:en;
 const sheet=createMemo(()=>state()?.layout);
-const projectedSheet=createMemo(()=>{const m=sheet(),review=pendingGeometry(),regions=pendingRegions();return m&&regions?regionsPreview(m,regions.request):m&&review?geometryPreview(m,review.request,review.plan.columnSetIds)??m:m;});
+const projectedSheet=createMemo(()=>{const m=sheet(),review=pendingGeometry(),regions=pendingRegions(),drawings=pendingDrawings();return m&&drawings?drawingsPreview(m,drawings.request,drawings.plan)??m:m&&regions?regionsPreview(m,regions.request):m&&review?geometryPreview(m,review.request,review.plan.columnSetIds)??m:m;});
 const geometry=createMemo(()=>{const m=projectedSheet();return m?new SheetGeometry(m,zoom()/100):undefined;});
 const selected=createMemo(()=>geometry()?.cell(point().row,point().column));
 const selectedText=createMemo(()=>cellText(selected(),locale()));
-const insertable=createMemo(()=>!pendingGeometry()&&!pendingRegions()&&!!state()?.writable&&!!state()?.insertWritable&&locale()==="ru"&&canInsertAt(geometry(),point().row,point().column));
-const editable=createMemo(()=>!pendingGeometry()&&!pendingRegions()&&!!state()?.writable&&!batchDraft()&&(!!selected()?.editableLanguages.includes(locale())||insertable()&&newKind()!=="styleOnly"));
+const insertable=createMemo(()=>!pendingDrawings()&&!pendingGeometry()&&!pendingRegions()&&!!state()?.writable&&!!state()?.insertWritable&&locale()==="ru"&&canInsertAt(geometry(),point().row,point().column));
+const editable=createMemo(()=>!pendingDrawings()&&!pendingGeometry()&&!pendingRegions()&&!!state()?.writable&&!batchDraft()&&(!!selected()?.editableLanguages.includes(locale())||insertable()&&newKind()!=="styleOnly"));
 const textChanged=createMemo(()=>draft()!==null&&draft()!==selectedText());
 const formatChanged=createMemo(()=>Object.keys(formatDraft()).length>0);
-const changed=createMemo(()=>!!pendingRegions()||!!pendingGeometry()||textChanged()||formatChanged()||!!batchDraft()||chosenStyle()!==undefined||insertable()&&newKind()==="parameter"&&!!detail());
-const formatEditable=createMemo(()=>!pendingGeometry()&&!pendingRegions()&&!!state()?.writable&&!batchDraft()&&(!!state()?.formatWritable&&selected()?.formatEditable===true||insertable()));
+const changed=createMemo(()=>!!pendingDrawings()||!!pendingRegions()||!!pendingGeometry()||textChanged()||formatChanged()||!!batchDraft()||chosenStyle()!==undefined||insertable()&&newKind()==="parameter"&&!!detail());
+const formatEditable=createMemo(()=>!pendingDrawings()&&!pendingGeometry()&&!pendingRegions()&&!!state()?.writable&&!batchDraft()&&(!!state()?.formatWritable&&selected()?.formatEditable===true||insertable()));
 const selectedFormat=createMemo(()=>geometry()?.format(chosenStyle()??selected()?.format));
-function resetDraft(){setPendingRegions(undefined);setPendingGeometry(undefined);setRangeInput("");setChosenStyle(undefined);setDraft(null);setFormatDraft({});setPicker(null);setNewKind("text");setDetail("");setBatchDraft(null);}
+function resetDraft(){setPendingDrawings(undefined);setPickedPicture(undefined);setPendingRegions(undefined);setPendingGeometry(undefined);setRangeInput("");setChosenStyle(undefined);setDraft(null);setFormatDraft({});setPicker(null);setNewKind("text");setDetail("");setBatchDraft(null);}
 function setFormat<K extends FormatField>(key:K,value:NonNullable<FormatPatch[K]>){
   if(!formatEditable()||busy()||chosenStyle()!==undefined||!insertable()&&textChanged())return;
   const next={...formatDraft()};
@@ -84,7 +89,7 @@ const newCell=createMemo<NewCell|undefined>(()=>{
 });
 const styleBatch=createMemo(()=>!textChanged()&&chosenStyle()!==undefined&&rangeInput().trim()&&geometry()?styleRange(rangeInput(),geometry()!,chosenStyle()!):undefined);
 const batchMap=createMemo(()=>new Map((batchDraft()??styleBatch()??[]).map(cell=>[cellKey(cell.row,cell.column),cell])));
-const canApply=createMemo(()=>!!state()?.writable&&changed()&&!busy()&&(!!pendingRegions()?.plan.changed||!!pendingGeometry()?.plan.changed||(!!batchDraft()||insertable()?!!batchDraft()||!!styleBatch()||!rangeInput()&&!!newCell():formatChanged()?formatEditable():editable())));
+const canApply=createMemo(()=>!!state()?.writable&&changed()&&!busy()&&(!!pendingDrawings()?.plan.changed||!!pendingRegions()?.plan.changed||!!pendingGeometry()?.plan.changed||(!!batchDraft()||insertable()?!!batchDraft()||!!styleBatch()||!rangeInput()&&!!newCell():formatChanged()?formatEditable():editable())));
 const canPaste=()=>!!state()?.insertWritable&&!!state()?.writable&&!busy()&&!changed()&&!!geometry()&&locale()==="ru";
 function stagePaste(input:string){
   if(!canPaste())return;
@@ -150,7 +155,7 @@ createEffect(()=>({snapshot:state()?.snapshot,visible:visibleDrawings(),availabl
 });
 function drawingElement(d:Drawing){
   const g=()=>geometry()!,rect=()=>g().drawingRect(d);
-  const picture=()=>d.pictureIndex!==null?pictureData().get(d.pictureIndex):undefined;
+  const picture=()=>d.pictureIndex!==null?draftPictures().get(d.pictureIndex)??pictureData().get(d.pictureIndex):undefined;
   const source=()=>{const p=picture();return p?.status==="ready"&&p.mimeType==="image/png"&&p.data?"data:image/png;base64,"+p.data:undefined;};
   const label=()=>d.parameter?`<${d.parameter}>`:d.texts[locale()]??d.value??d.detailParameter??(d.kind==="Picture"?t("Картинка","Picture"):d.kind);
   const lineStyle=()=>{
@@ -230,6 +235,7 @@ function gridKeys(e:KeyboardEvent){
 }
 function apply(){
   if(!state()||!canApply())return;
+  const drawing=pendingDrawings();if(drawing){setBusy(true);api.postMessage({type:"applyDrawings",snapshot:state()!.snapshot,outputSnapshot:drawing.plan.outputSnapshot});return;}
   const region=pendingRegions();if(region){setBusy(true);api.postMessage({type:"applyRegions",snapshot:state()!.snapshot,outputSnapshot:region.plan.outputSnapshot});return;}
   const review=pendingGeometry();
   if(review){setBusy(true);api.postMessage({type:"applyGeometry",snapshot:state()!.snapshot,outputSnapshot:review.plan.outputSnapshot});return;}
@@ -240,8 +246,8 @@ function apply(){
   else return;
   setBusy(true);setPicker(null);
 }
-function cancel(){if(pendingRegions())api.postMessage({type:"cancelRegions"});if(pendingGeometry())api.postMessage({type:"cancelGeometry"});resetDraft();setMoveAfter(undefined);setNotice("ready");viewport?.focus();}
-const notices:Record<string,[string,string]>={geometryDraft:["Проверьте новую геометрию","Review the new geometry"],regionsDraft:["Проверьте области и объединения","Review areas and merges"],loading:["Загрузка макета…","Loading template…"],ready:["",""],saved:["Изменение сохранено","Change saved"],savedRefresh:["Изменение сохранено. Обновите макет перед следующей правкой","Change saved. Refresh before the next edit"],writeUnconfirmed:["Запись не подтверждена. Обновите и проверьте макет","Write not confirmed. Refresh and check the template"],draft:["Примените или отмените изменение ячейки","Apply or discard the cell change"],large:["Макет превышает поддерживаемый предел просмотра или содержит неподдерживаемую структуру","Template exceeds the supported view limit or has an unsupported structure"],dirty:["Сохраните открытые исходники макета перед изменением","Save open source files before editing"],readOnly:["Ячейка или исходник доступны только для чтения","Cell or source is read-only"],stale:["Макет изменился. Обновите просмотр перед редактированием","Template changed. Refresh before editing"],failed:["Не удалось прочитать макет","Could not read template"],writeFailed:["Запись не подтверждена. Проверьте макет после обновления","Write not confirmed. Refresh and check template"],paste_invalid:["Слишком большой или неверный диапазон вставки","Paste range is too large or invalid"],paste_occupied:["Вставка возможна только в свободные ячейки внутри листа","Paste requires empty cells inside the sheet"],paste_band:["Вставляйте по одному набору колонок","Paste within one column layout at a time"],paste_empty:["В буфере нет текста","No text to paste"],pasteDraft:["Проверьте диапазон перед применением","Review the pasted range before applying"]};
+function cancel(){if(pendingDrawings())api.postMessage({type:"cancelDrawings"});if(pendingRegions())api.postMessage({type:"cancelRegions"});if(pendingGeometry())api.postMessage({type:"cancelGeometry"});resetDraft();setMoveAfter(undefined);setNotice("ready");viewport?.focus();}
+const notices:Record<string,[string,string]>={geometryDraft:["Проверьте новую геометрию","Review the new geometry"],regionsDraft:["Проверьте области и объединения","Review areas and merges"],drawingsDraft:["Проверьте рисунок","Review drawing"],pictureInvalid:["Нужен корректный PNG до 512 КиБ","Choose a valid PNG up to 512 KiB"],loading:["Загрузка макета…","Loading template…"],ready:["",""],saved:["Изменение сохранено","Change saved"],savedRefresh:["Изменение сохранено. Обновите макет перед следующей правкой","Change saved. Refresh before the next edit"],writeUnconfirmed:["Запись не подтверждена. Обновите и проверьте макет","Write not confirmed. Refresh and check the template"],draft:["Примените или отмените изменение ячейки","Apply or discard the cell change"],large:["Макет превышает поддерживаемый предел просмотра или содержит неподдерживаемую структуру","Template exceeds the supported view limit or has an unsupported structure"],dirty:["Сохраните открытые исходники макета перед изменением","Save open source files before editing"],readOnly:["Ячейка или исходник доступны только для чтения","Cell or source is read-only"],stale:["Макет изменился. Обновите просмотр перед редактированием","Template changed. Refresh before editing"],failed:["Не удалось прочитать макет","Could not read template"],writeFailed:["Запись не подтверждена. Проверьте макет после обновления","Write not confirmed. Refresh and check template"],paste_invalid:["Слишком большой или неверный диапазон вставки","Paste range is too large or invalid"],paste_occupied:["Вставка возможна только в свободные ячейки внутри листа","Paste requires empty cells inside the sheet"],paste_band:["Вставляйте по одному набору колонок","Paste within one column layout at a time"],paste_empty:["В буфере нет текста","No text to paste"],pasteDraft:["Проверьте диапазон перед применением","Review the pasted range before applying"]};
 window.addEventListener("message",event=>{
   const msg=event.data;if(!msg||typeof msg!=="object")return;
   if(typeof msg.name==="string")setName(msg.name);if(msg.language)setLanguage(msg.language);
@@ -250,6 +256,8 @@ window.addEventListener("message",event=>{
     const next=new Map(pictureData());for(const image of msg.pictures){pendingPictures.delete(image.index);next.set(image.index,image);}setPictureData(next);
   }
   else if(msg.type==="clipboard"&&msg.snapshot===state()?.snapshot&&msg.row===point().row&&msg.column===point().column&&typeof msg.text==="string")stagePaste(msg.text);
+  else if(msg.type==="drawingsReview"){if(msg.plan?.changed){setPendingDrawings({request:msg.drawings,plan:msg.plan});setNotice("drawingsDraft");}}
+  else if(msg.type==="drawingPicture"&&msg.snapshot===state()?.snapshot&&typeof msg.name==="string"&&typeof msg.base64==="string")setPickedPicture({name:msg.name,base64:msg.base64});
   else if(msg.type==="regionsReview"){if(msg.plan?.changed){setPendingRegions({request:msg.regions,plan:msg.plan});setNotice("regionsDraft");}}
   else if(msg.type==="geometryReview"){if(msg.plan?.changed){setPendingGeometry({request:msg.geometry,plan:msg.plan});setNotice("geometryDraft");}else setNotice("saved");}
   else if(msg.type==="styleDefined"){setNotice("saved");}
@@ -287,6 +295,8 @@ function chooseStyle(index:number){
 function defineStyles(styles:unknown){if(!state()?.styleWritable||busy()||changed())return;setBusy(true);api.postMessage({type:"defineStyles",snapshot:state()!.snapshot,styles});}
 function previewGeometry(request:GeometryRequest){if(!state()?.geometryWritable||busy()||changed())return;setBusy(true);api.postMessage({type:"previewGeometry",snapshot:state()!.snapshot,geometry:request});}
 function previewRegions(request:RegionsRequest){if(!state()?.regionsWritable||busy()||changed())return;setBusy(true);api.postMessage({type:"previewRegions",snapshot:state()!.snapshot,regions:request});}
+function previewDrawings(request:DrawingBookRequest){if(!state()?.drawingsWritable||busy()||changed())return;setBusy(true);api.postMessage({type:"previewDrawings",snapshot:state()!.snapshot,drawings:request});}
+function pickPicture(){if(state()?.drawingsWritable&&!busy()&&!changed())api.postMessage({type:"chooseDrawingPicture",snapshot:state()!.snapshot});}
 function App(){return <div class="layout-editor">
   <header class="toolbar">
     <div class="identity"><strong>{name()||t("Табличный макет","Spreadsheet template")}</strong><small>{t("Макет печатной формы","Print form template")}</small></div>
@@ -309,7 +319,7 @@ function App(){return <div class="layout-editor">
       <textarea ref={el=>formula=el} rows="1" aria-label={t("Содержимое ячейки","Cell contents")} disabled={busy()} readonly={!editable()||!insertable()&&formatChanged()} value={draft()??selectedText()} onInput={e=>{setRangeInput("");setDraft(e.currentTarget.value);}}
         onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey||insertable()&&!e.altKey&&!e.shiftKey)){e.preventDefault();if(insertable()&&canApply())setMoveAfter({row:point().row+1,column:point().column});apply();}else if(e.key==="Tab"&&insertable()&&canApply()){e.preventDefault();setMoveAfter({row:point().row,column:point().column+(e.shiftKey?-1:1)});apply();}else if(e.key==="Escape")cancel();}}/>
     </div>
-    <div class={"body"+(sidebar()==="styles"||sidebar()==="geometry"?" styles-open":"")}>
+    <div class={"body"+(sidebar()==="styles"||sidebar()==="geometry"||sidebar()==="drawings"?" styles-open":"")}>
       <div class="viewport" ref={attachViewport} tabindex={0} onScroll={scrolled} onKeyDown={gridKeys} onPaste={paste} role="grid" aria-rowcount={sheet()?.rowCount} aria-colcount={sheet()?.columnCount} aria-label={t("Макет печатной формы","Print template grid")}>
         <Show when={geometry()}>{g=><div class={"sheet"+(showGrid()?"":" no-grid")} style={{width:px(LABEL+g().maxWidth),height:px(HEADER+(g().rowOffsets.at(-1)??0))}}>
           <div class="column-head" style={{top:px(scroll().y),width:px(g().maxWidth+LABEL)}}><For each={visibleCols(point().row)}>{column=><div class={"column-label"+(column===point().column?" active":"")} style={{left:px(LABEL+g().forRow(point().row)[column]!),width:px(g().forRow(point().row)[column+1]!-g().forRow(point().row)[column]!)}}>{column+1}</div>}</For></div>
@@ -320,8 +330,8 @@ function App(){return <div class="layout-editor">
         </div>}</Show>
       </div>
       <aside class="sidebar">
-        <nav><button type="button" class={sidebar()==="areas"?"active":""} onClick={()=>setSidebar("areas")}>{t("Области","Areas")} <span>{projectedSheet()?.areas.length??0}</span></button><button type="button" class={sidebar()==="parameters"?"active":""} onClick={()=>setSidebar("parameters")}>{t("Параметры","Parameters")} <span>{params().length}</span></button><Show when={state()?.styleWritable}><button type="button" class={sidebar()==="styles"?"active":""} onClick={()=>setSidebar("styles")}>{t("Стили","Styles")}</button></Show><Show when={state()?.geometryWritable}><button type="button" class={sidebar()==="geometry"?"active":""} onClick={()=>setSidebar("geometry")}>{t("Размеры","Geometry")}</button></Show></nav>
-        <div class="side-list"><Show when={sidebar()==="geometry"&&sheet()} fallback={<Show when={sidebar()==="styles"&&sheet()} fallback={<Show when={sidebar()==="areas"} fallback={<For each={params()}>{([label,places])=><><button class="side-row" type="button" title={label} onClick={()=>{const p=places[0];if(p)select(p.row,p.column,true);if(places.length>1)setExpandedParameter(expandedParameter()===label?undefined:label);}}><span class="parameter-dot">{places.length>1?(expandedParameter()===label?"▾":"▸"):"ƒ"}</span><span>{label}</span><small>{places.length>1?places.length:title(places[0]!)}</small></button><Show when={expandedParameter()===label&&places.length>1}><For each={places}>{p=><button class="side-row parameter-location" type="button" onClick={()=>select(p.row,p.column,true)}><span>↳</span><span>{title(p)}</span></button>}</For></Show></>}</For>}><Show when={state()?.regionsWritable&&sheet()}><RegionsPane layout={sheet()!} row={point().row} column={point().column} ru={language()==="ru-RU"} disabled={busy()||changed()||!state()?.regionsWritable} plan={pendingRegions()?.plan} preview={previewRegions}/></Show><For each={projectedSheet()?.areas??[]}>{area=><button class="side-row" type="button" onClick={()=>{const p=geometry()?.areaStart(area,point().row);if(p)select(p.row,p.column,true);}}><span class="area-dot">▦</span><span>{area.name}</span><small>{area.beginRow>=0?`R${area.beginRow+1}–${area.endRow+1}`:`C${area.beginColumn+1}–${area.endColumn+1}`}</small></button>}</For></Show>}><StyleBook layout={sheet()!} ru={language()==="ru-RU"} disabled={busy()||changed()||!state()?.styleWritable} canChoose={insertable()} chosen={chosenStyle()} define={defineStyles} choose={chooseStyle}/></Show>}><GeometryPane layout={sheet()!} row={point().row} column={point().column} ru={language()==="ru-RU"} disabled={busy()||changed()||!state()?.geometryWritable} plan={pendingGeometry()?.plan} preview={previewGeometry}/></Show></div>
+        <nav><button type="button" class={sidebar()==="areas"?"active":""} onClick={()=>setSidebar("areas")}>{t("Области","Areas")} <span>{projectedSheet()?.areas.length??0}</span></button><button type="button" class={sidebar()==="parameters"?"active":""} onClick={()=>setSidebar("parameters")}>{t("Параметры","Parameters")} <span>{params().length}</span></button><Show when={state()?.styleWritable}><button type="button" class={sidebar()==="styles"?"active":""} onClick={()=>setSidebar("styles")}>{t("Стили","Styles")}</button></Show><Show when={state()?.geometryWritable}><button type="button" class={sidebar()==="geometry"?"active":""} onClick={()=>setSidebar("geometry")}>{t("Размеры","Geometry")}</button></Show><Show when={state()?.drawingsWritable}><button type="button" class={sidebar()==="drawings"?"active":""} onClick={()=>setSidebar("drawings")}>{t("Рисунки","Drawings")} <span>{projectedSheet()?.drawingCount??0}</span></button></Show></nav>
+        <div class="side-list"><Show when={sidebar()==="drawings"&&sheet()} fallback={<Show when={sidebar()==="geometry"&&sheet()} fallback={<Show when={sidebar()==="styles"&&sheet()} fallback={<Show when={sidebar()==="areas"} fallback={<For each={params()}>{([label,places])=><><button class="side-row" type="button" title={label} onClick={()=>{const p=places[0];if(p)select(p.row,p.column,true);if(places.length>1)setExpandedParameter(expandedParameter()===label?undefined:label);}}><span class="parameter-dot">{places.length>1?(expandedParameter()===label?"▾":"▸"):"ƒ"}</span><span>{label}</span><small>{places.length>1?places.length:title(places[0]!)}</small></button><Show when={expandedParameter()===label&&places.length>1}><For each={places}>{p=><button class="side-row parameter-location" type="button" onClick={()=>select(p.row,p.column,true)}><span>↳</span><span>{title(p)}</span></button>}</For></Show></>}</For>}><Show when={state()?.regionsWritable&&sheet()}><RegionsPane layout={sheet()!} row={point().row} column={point().column} ru={language()==="ru-RU"} disabled={busy()||changed()||!state()?.regionsWritable} plan={pendingRegions()?.plan} preview={previewRegions}/></Show><For each={projectedSheet()?.areas??[]}>{area=><button class="side-row" type="button" onClick={()=>{const p=geometry()?.areaStart(area,point().row);if(p)select(p.row,p.column,true);}}><span class="area-dot">▦</span><span>{area.name}</span><small>{area.beginRow>=0?`R${area.beginRow+1}–${area.endRow+1}`:`C${area.beginColumn+1}–${area.endColumn+1}`}</small></button>}</For></Show>}><StyleBook layout={sheet()!} ru={language()==="ru-RU"} disabled={busy()||changed()||!state()?.styleWritable} canChoose={insertable()} chosen={chosenStyle()} define={defineStyles} choose={chooseStyle}/></Show>}><GeometryPane layout={sheet()!} row={point().row} column={point().column} ru={language()==="ru-RU"} disabled={busy()||changed()||!state()?.geometryWritable} plan={pendingGeometry()?.plan} preview={previewGeometry}/></Show>}><DrawingsPane layout={sheet()!} row={point().row} column={point().column} ru={language()==="ru-RU"} disabled={busy()||changed()||!state()?.drawingsWritable} plan={pendingDrawings()?.plan} picture={pickedPicture()} pick={pickPicture} preview={previewDrawings} reveal={(r,c)=>select(r,c,true)}/></Show></div>
         <div class="cell-info"><strong>{t("Свойства ячейки","Cell properties")}</strong><dl><dt>{t("Адрес","Address")}</dt><dd>{title(point())}</dd><dt>{t("Формат","Format")}</dt><dd>{chosenStyle()??selected()?.format??"—"}</dd><dt>{t("Набор колонок","Column layout")}</dt><dd>{geometry()?.rows.get(point().row)?.columnsId?t("Отдельный","Separate"):t("Основной","Main")}</dd><Show when={selected()?.detailParameter}><dt>{t("Расшифровка","Detail parameter")}</dt><dd title={selected()?.detailParameter??""}>{selected()?.detailParameter}</dd></Show></dl><Show when={insertable()&&newKind()==="parameter"&&!batchDraft()}><label class="detail-field">{t("Расшифровка","Detail parameter")}<input aria-label={t("Расшифровка","Detail parameter")} disabled={busy()} value={detail()} onInput={e=>setDetail(e.currentTarget.value)}/></label></Show><Show when={chosenStyle()!==undefined&&(newKind()==="text"||newKind()==="styleOnly")&&!textChanged()}><label class="detail-field">{t("Применить к диапазонам","Apply to ranges")}<input placeholder="R1C1:R3C3; R8C2" aria-label={t("Диапазоны ячеек","Cell ranges")} value={rangeInput()} onInput={e=>setRangeInput(e.currentTarget.value)}/><small>{styleBatch()?styleBatch()!.length+" "+t("ячеек","cells"):rangeInput()?t("Проверьте диапазон и свободные ячейки","Check range and empty cells"):""}</small></label></Show><Show when={state()?.formatWritable||insertable()}><FormatControls/></Show><Show when={!!sheet()?.drawingCount}><small>{t("Рисунки:","Drawings:")} {sheet()?.drawings?.length??0}/{sheet()?.drawingCount}. {t("Пустые и ссылочные изображения показаны рамкой.","Empty and referenced pictures are shown as placeholders.")}</small></Show></div>
       </aside>
     </div>

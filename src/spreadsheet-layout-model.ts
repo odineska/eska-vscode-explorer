@@ -9,9 +9,9 @@ export type Font = { name: string | null; height: number | null; decorations: ("
 export type Line = { kind?: "cell"|"drawing"|null; width: number | null; style: string | null };
 export type Merge = { row: number; column: number; endRow: number; endColumn: number; columnsId: string | null };
 export type Area = { name: string; kind: string; columnsId: string | null; beginRow: number; endRow: number; beginColumn: number; endColumn: number };
-export type Drawing = { id:number; kind:string; format:number|null; beginRow:number; beginRowOffset:number; endRow:number; endRowOffset:number;
+export type Drawing = { id:number; names?:string[]; autoSize?:boolean; valueKind?:string; kind:string; format:number|null; beginRow:number; beginRowOffset:number; endRow:number; endRowOffset:number;
   beginColumn:number; beginColumnOffset:number; endColumn:number; endColumnOffset:number; columnsId:string|null; zOrder:number; pictureIndex:number|null; pictureSize:string|null; detailParameter:string|null; parameter?:string|null; value?:string|null; texts:Record<string,string> };
-export type EmbeddedPicture = {index:number;available:boolean;reference:boolean};
+export type EmbeddedPicture = {index:number;available:boolean;reference:boolean;placeholder?:boolean};
 export type DrawingRect = {x:number;y:number;endX:number;endY:number;left:number;top:number;width:number;height:number};
 export type Layout = { rowCount: number; columnCount: number; documentHeight?:number|null; virtualRows?:number|null; defaultFormat: number | null; defaultLanguage: string | null; columnSets: ColumnSet[]; formats: Format[]; fonts: Font[]; lines: Line[]; rows: Row[];
   merges: Merge[]; areas: Area[]; languages: string[]; drawingCount: number; pictureCount: number; drawings?: Drawing[]; pictures?: EmbeddedPicture[] };
@@ -75,8 +75,8 @@ export function isLayout(value: unknown): value is Layout {
     && value.merges.every(m => obj(m) && idx(m.row,rowCount-1) && idx(m.endRow,rowCount-1) && m.endRow >= m.row && idx(m.column,columnCount-1) && idx(m.endColumn,columnCount-1) && m.endColumn >= m.column && uuid(m.columnsId))
     && value.areas.every(a => obj(a) && typeof a.name === "string" && typeof a.kind === "string" && uuid(a.columnsId)
       && [a.beginRow,a.endRow,a.beginColumn,a.endColumn].every(x => typeof x === "number" && Number.isInteger(x) && x >= -1 && x <= 0xffffffff))
-    && (value.drawings===undefined || bounded(value.drawings,20000) && value.drawings.every(d=>obj(d)&&idx(d.id)&&typeof d.kind==="string"&&nullableIndex(d.format)&&idx(d.beginRow,rowCount-1)&&idx(d.endRow,rowCount-1)&&idx(d.beginColumn,columnCount-1)&&idx(d.endColumn,columnCount-1)&&[d.beginRowOffset,d.endRowOffset,d.beginColumnOffset,d.endColumnOffset].every(n=>typeof n==="number"&&Number.isInteger(n)&&Math.abs(n)<=1_000_000)&&uuid(d.columnsId)&&idx(d.zOrder)&&nullableIndex(d.pictureIndex)&&nullableString(d.pictureSize)&&nullableString(d.detailParameter)&&(d.parameter===undefined||nullableString(d.parameter))&&(d.value===undefined||nullableString(d.value))&&obj(d.texts)&&Object.values(d.texts).every(t=>typeof t==="string")))
-    && (value.pictures===undefined||bounded(value.pictures,20000)&&value.pictures.every(p=>obj(p)&&idx(p.index)&&p.index>0&&typeof p.available==="boolean"&&typeof p.reference==="boolean"));
+    && (value.drawings===undefined || bounded(value.drawings,20000) && value.drawings.every(d=>obj(d)&&idx(d.id)&&(d.names===undefined||strings(d.names))&&(d.autoSize===undefined||typeof d.autoSize==="boolean")&&(d.valueKind===undefined||typeof d.valueKind==="string")&&typeof d.kind==="string"&&nullableIndex(d.format)&&idx(d.beginRow,rowCount-1)&&idx(d.endRow,rowCount-1)&&idx(d.beginColumn,columnCount-1)&&idx(d.endColumn,columnCount-1)&&[d.beginRowOffset,d.endRowOffset,d.beginColumnOffset,d.endColumnOffset].every(n=>typeof n==="number"&&Number.isInteger(n)&&Math.abs(n)<=1_000_000)&&uuid(d.columnsId)&&idx(d.zOrder)&&nullableIndex(d.pictureIndex)&&nullableString(d.pictureSize)&&nullableString(d.detailParameter)&&(d.parameter===undefined||nullableString(d.parameter))&&(d.value===undefined||nullableString(d.value))&&obj(d.texts)&&Object.values(d.texts).every(t=>typeof t==="string")))
+    && (value.pictures===undefined||bounded(value.pictures,20000)&&value.pictures.every(p=>obj(p)&&idx(p.index)&&p.index>0&&typeof p.available==="boolean"&&typeof p.reference==="boolean"&&(p.placeholder===undefined||typeof p.placeholder==="boolean")));
 }
 
 /** Sparse per-row geometry; the same logical column can have a different x on a different row. */

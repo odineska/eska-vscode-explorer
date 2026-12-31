@@ -5,14 +5,15 @@ import { hasDirtySource, nativePath, resolveSourcePath } from "./source.js";
 import { picturePreview } from "./picture.js";
 import { isExternalTemplateTarget } from "./spreadsheet-cell-editor.js";
 import { isLayout, isFormatPatch, formatFields, type Layout, type CellAddress } from "./spreadsheet-layout-model.js";
+import { isDrawingBookRequest,pictureBytesLimit } from "./spreadsheet-drawings-model.js";
 import { isRegionsRequest } from "./spreadsheet-regions-model.js";
 import { isGeometryRequest } from "./spreadsheet-geometry-model.js";
 import { isNewCells } from "./spreadsheet-insert-model.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
-type ViewState={snapshot:string;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;paths:WirePath[];layout:Layout};
-type Panel={panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;formatEnabled:boolean;insertEnabled:boolean;styleEnabled:boolean;geometryEnabled:boolean;regionsEnabled:boolean;structureReview:{prefix:string;args:Record<string,unknown>;plan:Record<string,unknown>}|undefined;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
+type ViewState={snapshot:string;writable:boolean;formatWritable:boolean;insertWritable:boolean;styleWritable:boolean;geometryWritable:boolean;regionsWritable:boolean;drawingsWritable:boolean;paths:WirePath[];layout:Layout};
+type Panel={panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;formatEnabled:boolean;insertEnabled:boolean;styleEnabled:boolean;geometryEnabled:boolean;regionsEnabled:boolean;drawingsEnabled:boolean;structureReview:{prefix:string;args:Record<string,unknown>;plan:Record<string,unknown>}|undefined;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
 
 export class SpreadsheetLayoutEditor {
   private readonly views=new Map<string,Panel>();
@@ -21,14 +22,14 @@ export class SpreadsheetLayoutEditor {
   dispose(){this.stale();}
   private valid(view:Panel){return view.current()&&this.api.workspace.isTrusted&&[...this.views.values()].includes(view);}
   private check(view:Panel){if(!this.valid(view))throw new ExplorerError("cancelled");}
-  async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US",pictureEnabled:boolean,formatEnabled=false,insertEnabled=false,styleEnabled=false,geometryEnabled=false,regionsEnabled=false){
+  async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US",pictureEnabled:boolean,formatEnabled=false,insertEnabled=false,styleEnabled=false,geometryEnabled=false,regionsEnabled=false,drawingsEnabled=false){
     if(!this.api.workspace.isTrusted||entry.node.id.kind!=="object"||!current())return;
     const id=entry.node.id.objectId,key=entry.project.key+"\0"+id,existing=this.views.get(key);
     if(existing){existing.panel.reveal();return;}
     const name=entry.node.label.kind==="name"?entry.node.label.text:entry.node.label.translations[language];
     const assets=this.api.Uri.joinPath(this.extensionUri,"out");
     const panel=this.api.window.createWebviewPanel("eska.spreadsheetLayout",name,this.api.ViewColumn.Active,{enableScripts:true,localResourceRoots:[assets],retainContextWhenHidden:true});
-    const view:Panel={panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,formatEnabled,insertEnabled,styleEnabled,geometryEnabled,regionsEnabled,structureReview:undefined,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
+    const view:Panel={panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,formatEnabled,insertEnabled,styleEnabled,geometryEnabled,regionsEnabled,drawingsEnabled,structureReview:undefined,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
     this.views.set(key,view);panel.onDidDispose(()=>{if(this.views.get(key)===view)this.views.delete(key);});
     panel.webview.onDidReceiveMessage(message=>{void this.receive(view,message);});
     const nonce=randomBytes(18).toString("base64"),uri=(n:string)=>panel.webview.asWebviewUri(this.api.Uri.joinPath(assets,n));
@@ -41,7 +42,7 @@ export class SpreadsheetLayoutEditor {
     const info=await this.request(view,view.external?"externalSpreadsheetLayout":"spreadsheetLayout");
     this.check(view);
     if(!hash(info.snapshot)||typeof info.writable!=="boolean"||!Array.isArray(info.paths)||!info.paths.every(isWirePath)||info.paths.length<3||info.paths.length>4||!isLayout(info.layout))throw new ExplorerError("protocolInvalid");
-    view.state={snapshot:info.snapshot,writable:info.writable,formatWritable:view.formatEnabled&&info.writable&&info.formatWritable===true,insertWritable:view.insertEnabled&&info.writable&&info.insertWritable===true,styleWritable:view.styleEnabled&&info.writable&&info.styleWritable===true,geometryWritable:view.geometryEnabled&&info.writable&&info.geometryWritable===true,regionsWritable:view.regionsEnabled&&info.writable&&info.regionsWritable===true,paths:info.paths,layout:info.layout};
+    view.state={snapshot:info.snapshot,writable:info.writable,formatWritable:view.formatEnabled&&info.writable&&info.formatWritable===true,insertWritable:view.insertEnabled&&info.writable&&info.insertWritable===true,styleWritable:view.styleEnabled&&info.writable&&info.styleWritable===true,geometryWritable:view.geometryEnabled&&info.writable&&info.geometryWritable===true,regionsWritable:view.regionsEnabled&&info.writable&&info.regionsWritable===true,drawingsWritable:view.drawingsEnabled&&info.writable&&info.drawingsWritable===true,paths:info.paths,layout:info.layout};
     view.pictureRequests.clear();
     await this.publish(view,"layout",{state:view.state,pictureEnabled:view.pictureEnabled});
   }
@@ -179,9 +180,37 @@ export class SpreadsheetLayoutEditor {
     view.structureReview={prefix:"spreadsheetRegions",args,plan};
     await this.publish(view,"regionsReview",{plan,regions});
   }
+  private async previewDrawings(view:Panel,message:Record<string,unknown>){
+    view.structureReview=undefined;
+    const state=view.state,drawings=message.drawings;
+    if(!view.drawingsEnabled||!state?.drawingsWritable||message.snapshot!==state.snapshot||!isDrawingBookRequest(drawings))throw new ExplorerError("protocolInvalid");
+    await this.guard(view);
+    const args={snapshot:state.snapshot,drawings},plan=await this.request(view,"spreadsheetDrawingsPreview",args);
+    const ids=(values:{key:string}[],map:unknown)=>isRecord(map)&&Object.keys(map).length===values.length&&values.every(v=>Object.hasOwn(map,v.key)&&typeof map[v.key]==="number"&&Number.isInteger(map[v.key])&&Number(map[v.key])>0&&Number(map[v.key])<=20000);
+    if(plan.snapshot!==state.snapshot||!hash(plan.outputSnapshot)||!hash(plan.resultSnapshot)||typeof plan.changed!=="boolean"||
+      !ids(drawings.pictures,plan.pictureIds)||!ids(drawings.drawings,plan.drawingIds)||typeof plan.addedPictures!=="number"||!Number.isInteger(plan.addedPictures)||plan.addedPictures<0||plan.addedPictures>drawings.pictures.length||
+      plan.addedDrawings!==drawings.drawings.length||plan.addedNames!==drawings.drawings.reduce((n,d)=>n+d.names.length,0)||
+      plan.changed!==(plan.addedPictures>0||drawings.drawings.length>0)||!Array.isArray(plan.paths)||
+      (plan.changed?plan.paths.length!==1||!isWirePath(plan.paths[0])||nativePath(plan.paths[0])!==nativePath(state.paths[2]!):plan.paths.length!==0||plan.resultSnapshot!==state.snapshot))throw new ExplorerError("protocolInvalid");
+    if(plan.changed)view.structureReview={prefix:"spreadsheetDrawings",args,plan};
+    await this.publish(view,"drawingsReview",{plan,drawings});
+  }
+  private async chooseDrawingPicture(view:Panel,message:Record<string,unknown>){
+    const state=view.state;
+    if(view.busy||!state?.drawingsWritable||message.snapshot!==state.snapshot)return;
+    try{
+      const selected=await this.api.window.showOpenDialog({canSelectMany:false,canSelectFiles:true,canSelectFolders:false,filters:{"PNG":["png"]},openLabel:view.language==="ru-RU"?"Выбрать PNG":"Choose PNG"});
+      const uri=selected?.[0];if(!uri||uri.scheme!=="file"||!this.valid(view)||view.state?.snapshot!==state.snapshot)return;
+      const stat=await this.api.workspace.fs.stat(uri);
+      if(stat.size>pictureBytesLimit){await this.publish(view,"error",{notice:"pictureInvalid"});return;}
+      const data=await this.api.workspace.fs.readFile(uri);
+      if(data.byteLength>pictureBytesLimit||data.byteLength<8||Buffer.from(data.subarray(0,8)).toString("hex")!=="89504e470d0a1a0a"){await this.publish(view,"error",{notice:"pictureInvalid"});return;}
+      if(this.valid(view)&&view.state?.snapshot===state.snapshot)await this.publish(view,"drawingPicture",{snapshot:state.snapshot,name:uri.path.split("/").at(-1),base64:Buffer.from(data).toString("base64")});
+    }catch{if(this.valid(view))await this.publish(view,"error",{notice:"pictureInvalid"});}
+  }
   private async applyStructure(view:Panel,message:Record<string,unknown>,prefix:string){
     const review=view.structureReview,state=view.state;view.structureReview=undefined;
-    const allowed=prefix==="spreadsheetGeometry"?state?.geometryWritable:state?.regionsWritable;
+    const allowed=prefix==="spreadsheetGeometry"?state?.geometryWritable:prefix==="spreadsheetRegions"?state?.regionsWritable:state?.drawingsWritable;
     if(!state||!review||review.prefix!==prefix||!allowed||state?.snapshot!==message.snapshot||review.args.snapshot!==state.snapshot||review.plan.outputSnapshot!==message.outputSnapshot)throw new ExplorerError("sourceChanged");
     await this.guard(view);
     await this.applyReviewed(view,prefix,review.args,review.plan);
@@ -225,19 +254,20 @@ export class SpreadsheetLayoutEditor {
   private async receive(view:Panel,message:unknown){
     if(!this.valid(view)||!isRecord(message))return;
     if(message.type==="pictures"){await this.pictures(view,message);return;}
+    if(message.type==="chooseDrawingPicture"){await this.chooseDrawingPicture(view,message);return;}
     if(message.type==="pasteClipboard"){await this.clipboard(view,message);return;}
     if(view.busy)return;
-    if(message.type==="cancelGeometry"||message.type==="cancelRegions"){view.structureReview=undefined;return;}
-    if(!["ready","refresh","apply","applyFormat","insertCells","defineStyles","previewGeometry","applyGeometry","previewRegions","applyRegions"].includes(String(message.type)))return;
+    if(message.type==="cancelGeometry"||message.type==="cancelRegions"||message.type==="cancelDrawings"){view.structureReview=undefined;return;}
+    if(!["ready","refresh","apply","applyFormat","insertCells","defineStyles","previewGeometry","applyGeometry","previewRegions","applyRegions","previewDrawings","applyDrawings"].includes(String(message.type)))return;
     if(message.type==="ready"){if(view.ready)return;view.ready=true;}
-    if(!["applyGeometry","previewGeometry","applyRegions","previewRegions"].includes(String(message.type)))view.structureReview=undefined;
+    if(!["applyGeometry","previewGeometry","applyRegions","previewRegions","applyDrawings","previewDrawings"].includes(String(message.type)))view.structureReview=undefined;
     view.busy=true;await this.publish(view,"busy");
-    try{if(message.type==="apply")await this.apply(view,message);else if(message.type==="applyFormat")await this.applyFormat(view,message);else if(message.type==="insertCells")await this.insertCells(view,message);else if(message.type==="defineStyles")await this.defineStyles(view,message);else if(message.type==="previewGeometry")await this.previewGeometry(view,message);else if(message.type==="applyGeometry")await this.applyStructure(view,message,"spreadsheetGeometry");else if(message.type==="previewRegions")await this.previewRegions(view,message);else if(message.type==="applyRegions")await this.applyStructure(view,message,"spreadsheetRegions");else await this.refresh(view);}
+    try{if(message.type==="apply")await this.apply(view,message);else if(message.type==="applyFormat")await this.applyFormat(view,message);else if(message.type==="insertCells")await this.insertCells(view,message);else if(message.type==="defineStyles")await this.defineStyles(view,message);else if(message.type==="previewGeometry")await this.previewGeometry(view,message);else if(message.type==="applyGeometry")await this.applyStructure(view,message,"spreadsheetGeometry");else if(message.type==="previewRegions")await this.previewRegions(view,message);else if(message.type==="applyRegions")await this.applyStructure(view,message,"spreadsheetRegions");else if(message.type==="previewDrawings")await this.previewDrawings(view,message);else if(message.type==="applyDrawings")await this.applyStructure(view,message,"spreadsheetDrawings");else await this.refresh(view);}
     catch(problem){
       if(!this.valid(view))return;
       const e=problem instanceof ExplorerError?problem:undefined;
       const reason=e?.details?.reason;
-      const notice=reason==="spreadsheet_layout_too_large"||reason==="invalid_spreadsheet_xml"?"large":e?.domain==="template_dirty"?"dirty":e?.domain==="property_read_only"?"readOnly":e?.code==="sourceChanged"?"stale":(message.type==="apply"||message.type==="applyFormat"||message.type==="insertCells"||message.type==="defineStyles"||message.type==="applyGeometry"||message.type==="applyRegions")?"writeFailed":"failed";
+      const notice=reason==="spreadsheet_layout_too_large"||reason==="invalid_spreadsheet_xml"?"large":e?.domain==="template_dirty"?"dirty":e?.domain==="property_read_only"?"readOnly":e?.code==="sourceChanged"?"stale":(message.type==="apply"||message.type==="applyFormat"||message.type==="insertCells"||message.type==="defineStyles"||message.type==="applyGeometry"||message.type==="applyRegions"||message.type==="applyDrawings")?"writeFailed":"failed";
       await this.publish(view,"error",{notice});
     }finally{view.busy=false;await this.publish(view,"idle");}
   }

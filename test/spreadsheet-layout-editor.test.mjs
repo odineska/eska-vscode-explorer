@@ -18,7 +18,8 @@ function formattedLayout(committed){
 }
 
 async function setup(mode){
-  const formatting=mode.startsWith("format"), insertion=mode.startsWith("insert"), styling=mode.startsWith("styles"),geometric=mode.startsWith("geometry"),regional=mode.startsWith("regions");
+  const formatting=mode.startsWith("format"), insertion=mode.startsWith("insert"), styling=mode.startsWith("styles"),geometric=mode.startsWith("geometry"),regional=mode.startsWith("regions"),drawingsMode=mode.startsWith("drawings");
+  const drawings={pictures:[{key:"empty",spec:{kind:"empty"}}],drawings:[{key:"one",kind:"Picture",formatIndex:1,beginRow:0,beginRowOffset:0,endRow:1,endRowOffset:0,beginColumn:0,beginColumnOffset:0,endColumn:1,endColumnOffset:0,autoSize:false,pictureSize:"Proportionally",picture:{key:"empty"},names:["Seal"]}]};
   const regions={areas:[{name:"Header",kind:"Rows",beginRow:0,endRow:1,beginColumn:-1,endColumn:-1}],merges:[],removeAreas:[],unmerge:[]};
   const geometry={columnSets:[{target:{create:"band"},size:3,columns:[]}],rows:[{row:0,scope:{key:"band"}}]};
   const styles={fonts:[],lines:[],formats:[{key:"style",spec:{horizontalAlignment:"Right"}}]};
@@ -36,7 +37,14 @@ async function setup(mode){
         reads++;
         if(reads===2&&mode==="refreshFails")throw new Error("read unavailable");
         if(insertion){const l=layout("");l.documentHeight=1;l.virtualRows=1;l.columnCount=3;l.columnSets=[{id:null,size:3,defaultFormat:null,columns:[]}];l.rows[0].cells=committed?[{column:0,format:null,texts:{ru:"New"},parameter:null,value:null,editableLanguages:["ru"]},{column:1,format:null,texts:{},parameter:"Item",value:null,editableLanguages:[]}]:[];return {snapshot:committed?after:before,writable:true,formatWritable:true,insertWritable:mode!=="insertDisabled",paths,layout:l};}
-        return {snapshot:committed?after:before,writable:true,formatWritable:formatting,styleWritable:styling&&mode!=="stylesDisabled",geometryWritable:geometric&&mode!=="geometryDisabled",regionsWritable:regional&&mode!=="regionsDisabled",paths,layout:formatting?formattedLayout(committed):layout(committed?"New":"Old")};
+        return {snapshot:committed?after:before,writable:true,formatWritable:formatting,styleWritable:styling&&mode!=="stylesDisabled",geometryWritable:geometric&&mode!=="geometryDisabled",regionsWritable:regional&&mode!=="regionsDisabled",drawingsWritable:drawingsMode&&mode!=="drawingsDisabled",paths,layout:formatting?formattedLayout(committed):layout(committed?"New":"Old")};
+      case "metadata/spreadsheetDrawingsPreview":
+        assert.deepEqual(args.drawings,drawings);
+        return {snapshot:before,outputSnapshot:output,resultSnapshot:after,changed:true,paths:[paths[2]],pictureIds:{empty:1},drawingIds:{[mode==="drawingsMismatch"?"bad":"one"]:1},addedPictures:1,addedDrawings:1,addedNames:1};
+      case "metadata/spreadsheetDrawingsApply":
+        writes++;assert.equal(args.outputSnapshot,output);assert.deepEqual(args.drawings,drawings);committed=true;
+        if(mode==="drawingsLost")throw new Error("response lost");
+        return {changed:true,outputSnapshot:output,resultSnapshot:after};
       case "metadata/spreadsheetRegionsPreview":
         assert.deepEqual(args.regions,regions);
         return {snapshot:before,outputSnapshot:output,resultSnapshot:after,changed:true,paths:[paths[2]],addedAreas:mode==="regionsMismatch"?2:1,removedAreas:0,merged:0,unmerged:0};
@@ -84,11 +92,13 @@ async function setup(mode){
     }
   }};
   const editor=new SpreadsheetLayoutEditor(api,()=>false,uri(resolve(tmpdir(),"eska-extension")));
-  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting||insertion,insertion,styling,geometric,regional);
+  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting||insertion,insertion,styling,geometric,regional,drawingsMode);
   const receive=msg=>new Promise(resolve=>{finish=resolve;handler(msg);});
   await receive({type:"ready"});
   const apply=()=>receive({type:"apply",snapshot:before,address:{row:0,column:0,language:"ru"},text:"New"});
   const applyFormat=()=>receive({type:"applyFormat",snapshot:before,address:{row:0,column:0},patch:{backColor:"#DCEBFA",horizontalAlignment:"Right"}});
+  const previewDrawings=()=>receive({type:"previewDrawings",snapshot:before,drawings});
+  const applyDrawings=(hash=output)=>receive({type:"applyDrawings",snapshot:before,outputSnapshot:hash});
   const previewRegions=()=>receive({type:"previewRegions",snapshot:before,regions});
   const applyRegions=(hash=output)=>receive({type:"applyRegions",snapshot:before,outputSnapshot:hash});
   const previewGeometry=()=>receive({type:"previewGeometry",snapshot:before,geometry});
@@ -96,7 +106,7 @@ async function setup(mode){
   const define=()=>receive({type:"defineStyles",snapshot:before,styles});
   const insert=()=>receive({type:"insertCells",snapshot:before,cells:newCells});
   const clipboard=(snapshot=before)=>new Promise(resolve=>{clipFinish=resolve;handler({type:"pasteClipboard",snapshot,row:0,column:0});});
-  return {messages,calls,receive,apply,applyFormat,insert,define,previewGeometry,applyGeometry,previewRegions,applyRegions,clipboard,clipboardReads:()=>clipboardReads,writes:()=>writes};
+  return {messages,calls,receive,apply,applyFormat,insert,define,previewGeometry,applyGeometry,previewRegions,applyRegions,previewDrawings,applyDrawings,clipboard,clipboardReads:()=>clipboardReads,writes:()=>writes};
 }
 
 test("confirmed Apply with failed reread leaves Refresh available and never repeats the write",async ()=>{
@@ -180,4 +190,8 @@ test("geometry has a separate reviewed plan and explicit apply, with no write on
 test("named area and merge plans require matching preview and cannot substitute a geometry plan",async()=>{
   for(const mode of ["regions","regionsLost","regionsDisabled","regionsMismatch"]){const f=await setup(mode);await f.previewRegions();assert.equal(f.writes(),0);await f.applyRegions();assert.equal(f.writes(),mode==="regions"||mode==="regionsLost"?1:0);}
   const f=await setup("regions");await f.previewRegions();await f.applyGeometry();assert.equal(f.writes(),0);await f.applyRegions();assert.equal(f.writes(),0);
+});
+
+test("drawing creation requires matching reviewed identity map and explicit apply",async()=>{
+  for(const mode of ["drawings","drawingsLost","drawingsDisabled","drawingsMismatch"]){const f=await setup(mode);await f.previewDrawings();assert.equal(f.writes(),0);await f.applyDrawings();assert.equal(f.writes(),mode==="drawings"||mode==="drawingsLost"?1:0);}
 });
