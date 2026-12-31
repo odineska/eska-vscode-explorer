@@ -4,13 +4,17 @@ export type Row = { index: number; format: number | null; columnsId: string | nu
 export type ColumnSet = { id: string | null; size: number; defaultFormat: number | null; columns: [number, number][] };
 export type Format = { width: number | null; height: number | null; font: number | null; backColor: string | null; textColor: string | null; borderColor: string | null;
   horizontalAlignment: string | null; verticalAlignment: string | null; textPlacement: string | null; fillType: string | null;
-  border: number | null; leftBorder: number | null; rightBorder: number | null; topBorder: number | null; bottomBorder: number | null; hidden: boolean | null; indent: number | null };
+  border: number | null; leftBorder: number | null; rightBorder: number | null; topBorder: number | null; bottomBorder: number | null; drawingBorder?: number | null; drawingHaveLeftBorder?: boolean|null; drawingHaveTopBorder?: boolean|null; drawingHaveRightBorder?: boolean|null; drawingHaveBottomBorder?: boolean|null; hidden: boolean | null; indent: number | null };
 export type Font = { name: string | null; height: number | null; decorations: ("bold" | "italic" | "underline" | "strikeout")[] };
 export type Line = { width: number | null; style: string | null };
 export type Merge = { row: number; column: number; endRow: number; endColumn: number; columnsId: string | null };
 export type Area = { name: string; kind: string; columnsId: string | null; beginRow: number; endRow: number; beginColumn: number; endColumn: number };
+export type Drawing = { id:number; kind:string; format:number|null; beginRow:number; beginRowOffset:number; endRow:number; endRowOffset:number;
+  beginColumn:number; beginColumnOffset:number; endColumn:number; endColumnOffset:number; columnsId:string|null; zOrder:number; pictureIndex:number|null; pictureSize:string|null; detailParameter:string|null; parameter?:string|null; value?:string|null; texts:Record<string,string> };
+export type EmbeddedPicture = {index:number;available:boolean;reference:boolean};
+export type DrawingRect = {x:number;y:number;endX:number;endY:number;left:number;top:number;width:number;height:number};
 export type Layout = { rowCount: number; columnCount: number; defaultFormat: number | null; defaultLanguage: string | null; columnSets: ColumnSet[]; formats: Format[]; fonts: Font[]; lines: Line[]; rows: Row[];
-  merges: Merge[]; areas: Area[]; languages: string[]; drawingCount: number; pictureCount: number };
+  merges: Merge[]; areas: Area[]; languages: string[]; drawingCount: number; pictureCount: number; drawings?: Drawing[]; pictures?: EmbeddedPicture[] };
 export type CellAddress = { row: number; column: number; language: string };
 const obj = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const idx = (value: unknown, maximum = 0xffffffff): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= maximum;
@@ -26,7 +30,7 @@ const formatRefs = ["font", "border", "leftBorder", "rightBorder", "topBorder", 
 const formatStrings = ["backColor", "textColor", "borderColor", "horizontalAlignment", "verticalAlignment", "textPlacement", "fillType"] as const;
 function format(value: unknown): boolean {
   return obj(value) && formatNumbers.every(k => nullableNumber(value[k])) && formatRefs.every(k => nullableIndex(value[k]))
-    && formatStrings.every(k => nullableString(value[k])) && (value.hidden === null || typeof value.hidden === "boolean");
+    && (value.drawingBorder===undefined||nullableIndex(value.drawingBorder)) && ["drawingHaveLeftBorder","drawingHaveTopBorder","drawingHaveRightBorder","drawingHaveBottomBorder"].every(k=>value[k]===undefined||value[k]===null||typeof value[k]==="boolean") && formatStrings.every(k => nullableString(value[k])) && (value.hidden === null || typeof value.hidden === "boolean");
 }
 export function isLayout(value: unknown): value is Layout {
   if (!obj(value) || !idx(value.rowCount, 100_000) || !idx(value.columnCount, 4096)
@@ -61,7 +65,9 @@ export function isLayout(value: unknown): value is Layout {
     && value.lines.every(l => obj(l) && nullableIndex(l.width) && nullableString(l.style))
     && value.merges.every(m => obj(m) && idx(m.row,rowCount-1) && idx(m.endRow,rowCount-1) && m.endRow >= m.row && idx(m.column,columnCount-1) && idx(m.endColumn,columnCount-1) && m.endColumn >= m.column && uuid(m.columnsId))
     && value.areas.every(a => obj(a) && typeof a.name === "string" && typeof a.kind === "string" && uuid(a.columnsId)
-      && [a.beginRow,a.endRow,a.beginColumn,a.endColumn].every(x => typeof x === "number" && Number.isInteger(x) && x >= -1 && x <= 0xffffffff));
+      && [a.beginRow,a.endRow,a.beginColumn,a.endColumn].every(x => typeof x === "number" && Number.isInteger(x) && x >= -1 && x <= 0xffffffff))
+    && (value.drawings===undefined || bounded(value.drawings,20000) && value.drawings.every(d=>obj(d)&&idx(d.id)&&typeof d.kind==="string"&&nullableIndex(d.format)&&idx(d.beginRow,rowCount-1)&&idx(d.endRow,rowCount-1)&&idx(d.beginColumn,columnCount-1)&&idx(d.endColumn,columnCount-1)&&[d.beginRowOffset,d.endRowOffset,d.beginColumnOffset,d.endColumnOffset].every(n=>typeof n==="number"&&Number.isInteger(n)&&Math.abs(n)<=1_000_000)&&uuid(d.columnsId)&&idx(d.zOrder)&&nullableIndex(d.pictureIndex)&&nullableString(d.pictureSize)&&nullableString(d.detailParameter)&&(d.parameter===undefined||nullableString(d.parameter))&&(d.value===undefined||nullableString(d.value))&&obj(d.texts)&&Object.values(d.texts).every(t=>typeof t==="string")))
+    && (value.pictures===undefined||bounded(value.pictures,20000)&&value.pictures.every(p=>obj(p)&&idx(p.index)&&p.index>0&&typeof p.available==="boolean"&&typeof p.reference==="boolean"));
 }
 
 /** Sparse per-row geometry; the same logical column can have a different x on a different row. */
@@ -86,13 +92,14 @@ export class SheetGeometry {
     for(const row of layout.rows)if(row.cells.length)extend(row.columnsId,row.cells.at(-1)!.column+1);
     for(const merge of layout.merges)extend(merge.columnsId??this.rows.get(merge.row)?.columnsId??null,merge.endColumn+1);
     for(const area of layout.areas)if(area.endColumn>=0)extend(area.columnsId,area.endColumn+1);
+    for(const drawing of layout.drawings??[]){extend(this.rows.get(drawing.beginRow)?.columnsId??null,drawing.beginColumn+1);extend(this.rows.get(drawing.endRow)?.columnsId??null,drawing.endColumn+1);}
 
     this.rowOffsets = new Float64Array(layout.rowCount + 1);
     for (let r=0;r<layout.rowCount;r++) {
       const row = this.rows.get(r);
       const style = this.format(row?.format), defaults = this.format(layout.defaultFormat);
       // Designer units are projected at a readable approximation; never used for writes.
-      const height = (style?.hidden ?? defaults?.hidden) === true ? 0 : this.extent(style?.height ?? defaults?.height, 24, .4);
+      const height = (style?.hidden ?? defaults?.hidden) === true ? 0 : this.extent(style?.height ?? defaults?.height, this.autoHeight(r), 1/3);
       this.rowOffsets[r+1] = this.rowOffsets[r]! + height;
     }
     let maxWidth=0;
@@ -114,12 +121,43 @@ export class SheetGeometry {
   }
   private width(id: string | null,column: number): number {
     const set=this.sets.get(id),main=this.sets.get(null);
-    const formats=[this.format(this.columnFormats.get(id)?.get(column)),this.format(set?.defaultFormat),this.format(this.columnFormats.get(null)?.get(column)),this.format(main?.defaultFormat),this.format(this.layout.defaultFormat)];
-    const hidden=formats.find(f=>f?.hidden!==null&&f?.hidden!==undefined)?.hidden;
-    const width=formats.find(f=>f?.width!==null&&f?.width!==undefined)?.width;
-    return hidden===true?0:this.extent(width,64,1);
+    const selected=this.format(this.columnFormats.get(id)?.get(column)),selectedDefault=this.format(set?.defaultFormat),
+      mainColumn=this.format(this.columnFormats.get(null)?.get(column)),mainDefault=this.format(main?.defaultFormat),defaults=this.format(this.layout.defaultFormat);
+    const hidden=selected?.hidden??selectedDefault?.hidden??mainColumn?.hidden??mainDefault?.hidden??defaults?.hidden;
+    const width=selected?.width??selectedDefault?.width??mainColumn?.width??mainDefault?.width??defaults?.width;
+    return hidden===true?0:this.extent(width,56,7/8);
   }
   limit(id: string | null) {return Math.min(this.layout.columnCount,this.columnLimits.get(id)??this.layout.columnCount);}
+  private autoHeight(row:number):number{
+    let max=15;const r=this.rows.get(row);if(!r)return max;
+    for(const cell of r.cells){
+      const id=r.columnsId??null, c=cell.column;
+      const fontIndex=this.format(cell.format)?.font??this.format(r.format)?.font??this.format(this.columnFormats.get(id)?.get(c))?.font??this.format(this.sets.get(id)?.defaultFormat)?.font??this.format(this.columnFormats.get(null)?.get(c))?.font??this.format(this.sets.get(null)?.defaultFormat)?.font??this.format(this.layout.defaultFormat)?.font;
+      const fontPx=(fontIndex===null||fontIndex===undefined?9:this.layout.fonts[fontIndex]?.height??9)*4/3;
+      const text=cell.texts[this.layout.defaultLanguage??"ru"]??cell.value??"";
+      let lines=1;for(let i=text.indexOf("\n");i>=0;i=text.indexOf("\n",i+1))lines++;
+      const placement=this.format(cell.format)?.textPlacement??this.format(r.format)?.textPlacement;
+      if(placement==="Wrap"&&text.length&&lines===1){
+        const merge=this.merge(row,c);
+        if(!merge||merge.endRow===row){
+          const right=merge?.endColumn??c;let width=0;
+          for(let i=c;i<=right;i++)width+=this.width(id,i)/this.zoom;
+          lines=Math.max(1,Math.ceil(text.length*fontPx*.51/Math.max(8,width-4)));
+        }
+      }
+      max=Math.max(max,Math.min(400,lines*(fontPx+1)+2));
+    }
+    return max;
+  }
+  drawingRect(d:Drawing):DrawingRect{
+    // Native invoice calibration: 8 XML column units per character (7px),
+    // offsets and explicit row heights are quarter points at 96dpi.
+    const x=this.forRow(d.beginRow)[d.beginColumn]!+d.beginColumnOffset*this.zoom/3;
+    const endX=this.forRow(d.endRow)[d.endColumn]!+d.endColumnOffset*this.zoom/3;
+    const y=this.rowOffsets[d.beginRow]!+d.beginRowOffset*this.zoom/3;
+    const endY=this.rowOffsets[d.endRow]!+d.endRowOffset*this.zoom/3;
+    return {x,y,endX,endY,left:Math.min(x,endX),top:Math.min(y,endY),width:Math.abs(endX-x),height:Math.abs(endY-y)};
+  }
   offsets(id: string | null): Float64Array {
     const cached=this.columnOffsets.get(id); if(cached)return cached;
     const limit=this.limit(id),out=new Float64Array(limit+1);
@@ -138,7 +176,7 @@ export class SheetGeometry {
     const r=this.rows.get(row), id=r?.columnsId ?? null;
     const chain=[this.layout.defaultFormat,this.sets.get(null)?.defaultFormat,this.columnFormats.get(null)?.get(col),this.sets.get(id)?.defaultFormat,this.columnFormats.get(id)?.get(col),r?.format,cell?.format];
     let style: Partial<Format> | undefined;
-    for(const i of chain) { const f=this.format(i); if(f) { style??={}; for(const key of Object.keys(f) as (keyof Format)[]) if(f[key]!==null) Object.assign(style,{[key]:f[key]}); } }
+    for(const i of chain) { const f=this.format(i); if(f) { style??={}; for(const key of Object.keys(f) as (keyof Format)[]) if(f[key]!==null) (style as Record<string,unknown>)[key]=f[key]; } }
     return style as Format | undefined;
   }
   merge(row: number, col: number): Merge | undefined {
@@ -150,6 +188,17 @@ export class SheetGeometry {
       this.mergeRows.set(row,matches);
     }
     return matches.find(m=>col>=m.column&&col<=m.endColumn);
+  }
+  overflowRight(row:number,column:number,language:string):number {
+    const offsets=this.forRow(row),f=this.style(row,column,this.cell(row,column));
+    if(this.merge(row,column)||f?.textPlacement==="Wrap"||f?.textPlacement==="Cut"||f?.horizontalAlignment==="Right"||f?.horizontalAlignment==="Center")return offsets[column+1]!-offsets[column]!;
+    let end=column+1;
+    for(;end<this.rowLimit(row);end++){
+      if(this.merge(row,end)||cellText(this.cell(row,end),language)!=="")break;
+      const style=this.style(row,end,this.cell(row,end));
+      if(style?.border!==null&&style?.border!==undefined||style?.leftBorder!==null&&style?.leftBorder!==undefined)break;
+    }
+    return offsets[end]!-offsets[column]!;
   }
   anchor(row: number,column: number){ const m=this.merge(row,column); return m?{row:m.row,column:m.column}:{row,column}; }
 }

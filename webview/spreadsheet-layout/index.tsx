@@ -1,6 +1,6 @@
-import { createSignal, createMemo, For, Show } from "solid-js";
+import { createSignal, createMemo, createEffect, For, Show } from "solid-js";
 import { render, type JSX } from "@solidjs/web";
-import { type Cell, type Layout, type Merge, SheetGeometry, cellText, offsetIndex } from "../../src/spreadsheet-layout-model";
+import { type Cell, type Layout, type Merge, type Drawing, SheetGeometry, cellText, offsetIndex } from "../../src/spreadsheet-layout-model";
 import "./style.css";
 
 declare function acquireVsCodeApi(): {postMessage(message:unknown):void};
@@ -20,6 +20,13 @@ const [scroll,setScroll]=createSignal({x:0,y:0,w:900,h:600});
 const [search,setSearch]=createSignal("");
 const [matchIndex,setMatchIndex]=createSignal(0);
 const [sidebar,setSidebar]=createSignal<"areas"|"parameters">("areas");
+const [showDrawings,setShowDrawings]=createSignal(true);
+const [showGrid,setShowGrid]=createSignal(true);
+const [pictureEnabled,setPictureEnabled]=createSignal(false);
+type PictureData={index:number;status:string;mimeType?:string;data?:string};
+const [pictureData,setPictureData]=createSignal(new Map<number,PictureData>());
+const pendingPictures=new Set<number>();
+
 const t=(ru:string,en:string)=>language()==="ru-RU"?ru:en;
 const sheet=createMemo(()=>state()?.layout);
 const geometry=createMemo(()=>{const m=sheet();return m?new SheetGeometry(m,zoom()/100):undefined;});
@@ -63,6 +70,34 @@ const visibleMerges=createMemo(()=>{
     return m.endRow>=rows[0]!&&m.row<=rows.at(-1)!&&LABEL+offsets[m.endColumn+1]!>=s.x&&LABEL+offsets[m.column]!<=s.x+s.w;
   });
 });
+const drawingGeometry=createMemo(()=>{const g=geometry();return g?(g.layout.drawings??[]).map(d=>({d,rect:g.drawingRect(d)})).sort((a,b)=>a.d.zOrder-b.d.zOrder):[];});
+const visibleDrawings=createMemo(()=>{
+  const s=scroll();return showDrawings()?drawingGeometry().filter(({rect:r})=>LABEL+r.left+r.width>=s.x&&HEADER+r.top+r.height>=s.y&&LABEL+r.left<=s.x+s.w&&HEADER+r.top<=s.y+s.h):[];
+});
+createEffect(()=>({snapshot:state()?.snapshot,visible:visibleDrawings(),available:sheet()?.pictures??[],cache:pictureData(),enabled:pictureEnabled()}),({snapshot,visible,available,cache,enabled})=>{
+  if(!snapshot||!enabled)return;
+  const allowed=new Set(available.filter(p=>p.available).map(p=>p.index));
+  const indices=[...new Set(visible.map(({d})=>d.pictureIndex).filter((i):i is number=>i!==null&&allowed.has(i)&&!cache.has(i)&&!pendingPictures.has(i)))].slice(0,8);
+  if(indices.length){indices.forEach(i=>pendingPictures.add(i));api.postMessage({type:"pictures",snapshot,indices});}
+});
+function drawingElement(d:Drawing){
+  const g=()=>geometry()!,rect=()=>g().drawingRect(d);
+  const picture=()=>d.pictureIndex!==null?pictureData().get(d.pictureIndex):undefined;
+  const source=()=>{const p=picture();return p?.status==="ready"&&p.mimeType==="image/png"&&p.data?"data:image/png;base64,"+p.data:undefined;};
+  const label=()=>d.parameter?`<${d.parameter}>`:d.texts[locale()]??d.value??d.detailParameter??(d.kind==="Picture"?t("Картинка","Picture"):d.kind);
+  const lineStyle=()=>{
+    const f=g().format(d.format),i=f?.drawingBorder??f?.border,line=i!==null&&i!==undefined?g().layout.lines[i]:undefined;
+    return {"border-top":px(Math.max(1,(line?.width??1)*g().zoom))+" "+(line?.style==="Dotted"?"dotted":line?.style==="Dashed"?"dashed":"solid")+" "+(rgb(f?.borderColor)??"#4c4c4c")};
+  };
+  return <Show when={d.kind!=="Line"} fallback={<div class="drawing-line" data-drawing={d.id} style={{left:px(LABEL+rect().x),top:px(HEADER+rect().y),width:px(Math.hypot(rect().endX-rect().x,rect().endY-rect().y)),transform:`rotate(${Math.atan2(rect().endY-rect().y,rect().endX-rect().x)}rad)`,...lineStyle()}}/>}>
+    <div class={"drawing"+(source()?" image-ready":d.kind==="Text"?" drawing-text":" drawing-placeholder")+(d.parameter?" drawing-parameter":"")} data-drawing={d.id} data-kind={d.kind} title={label()} style={{left:px(LABEL+rect().left),top:px(HEADER+rect().top),width:px(Math.max(2,rect().width)),height:px(Math.max(2,rect().height)),
+      ...(d.kind==="Text"?{ "justify-content":g().format(d.format)?.horizontalAlignment==="Right"?"flex-end":g().format(d.format)?.horizontalAlignment==="Center"?"center":"flex-start",
+        "align-items":g().format(d.format)?.verticalAlignment==="Top"?"flex-start":g().format(d.format)?.verticalAlignment==="Bottom"?"flex-end":"center",
+        "border-bottom":g().format(d.format)?.drawingHaveBottomBorder?"1px solid #444":undefined,"border-top":g().format(d.format)?.drawingHaveTopBorder?"1px solid #444":undefined,"border-left":g().format(d.format)?.drawingHaveLeftBorder?"1px solid #444":undefined,"border-right":g().format(d.format)?.drawingHaveRightBorder?"1px solid #444":undefined}:{})}}>
+      <Show when={source()} fallback={<span>{label()}</span>}><img class="drawing-image" alt={label()} src={source()} style={{"object-fit":d.pictureSize==="Stretch"?"fill":d.pictureSize==="RealSize"?"none":"contain"}}/></Show>
+    </div>
+  </Show>;
+}
 const params=createMemo(()=>{
   const result=new Map<string,Point>();for(const row of sheet()?.rows??[])for(const cell of row.cells)if(cell.parameter&&!result.has(cell.parameter))result.set(cell.parameter,{row:row.index,column:cell.column});
   return [...result].sort(([a],[b])=>a.localeCompare(b));
@@ -99,12 +134,14 @@ function colorStyle(g:SheetGeometry,row:number,column:number,cell:Cell|undefined
 function editFocus(){if(editable()){formula?.focus();formula?.select();}}
 function cellElement(row:number,column:number,merge?:Merge){
   const g=()=>geometry()!,cell=()=>g().cell(row,column),endRow=merge?.endRow??row,endCol=merge?.endColumn??column;
-  const label=()=>cellText(cell(),locale());
+  const label=()=>point().row===row&&point().column===column&&draft()!==null?draft()!:cellText(cell(),locale());
   const style=createMemo(()=>{const sheet=g(),offsets=sheet.forRow(row);return {
     left:px(LABEL+offsets[column]!),top:px(HEADER+sheet.rowOffsets[row]!),width:px(offsets[endCol+1]!-offsets[column]!),height:px(sheet.rowOffsets[endRow+1]!-sheet.rowOffsets[row]!),...colorStyle(sheet,row,column,cell())};});
-  return <button type="button" tabindex={-1} class={"sheet-cell"+(cell()?.parameter?" parameter-cell":"")+(point().row===row&&point().column===column?" selected":"")+(merge?" merged":"")}
+  const overflow=createMemo(()=>!merge&&label()?g().overflowRight(row,column,locale()):0);
+  const wide=()=>overflow()>g().forRow(row)[column+1]!-g().forRow(row)[column]!;
+  return <button type="button" tabindex={-1} class={"sheet-cell"+(cell()?.parameter?" parameter-cell":"")+(point().row===row&&point().column===column?" selected":"")+(merge?" merged":"")+(wide()?" overflow-text":"")}
     data-row={row} data-column={column} title={title({row,column})+" · "+label()} aria-label={title({row,column})+" "+label()}
-    style={style()} onClick={()=>{select(row,column);viewport?.focus();}} onDblClick={editFocus}><span>{label()}</span></button>;
+    style={style()} onClick={()=>{select(row,column);viewport?.focus();}} onDblClick={editFocus}><span style={wide()?{"max-width":px(overflow()-4),width:px(overflow()-4)}:undefined}>{label()}</span></button>;
 }
 function gridKeys(e:KeyboardEvent){
   const p=point(),keys:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1],Tab:[0,e.shiftKey?-1:1]};
@@ -118,7 +155,10 @@ const notices:Record<string,[string,string]>={loading:["Загрузка мак�
 window.addEventListener("message",event=>{
   const msg=event.data;if(!msg||typeof msg!=="object")return;
   if(typeof msg.name==="string")setName(msg.name);if(msg.language)setLanguage(msg.language);
-  if(msg.type==="layout"){const newState=msg.state as State;setState(newState);setDraft(null);setNotice("ready");if(!newState.layout.languages.includes(locale()))setLocale(newState.layout.defaultLanguage??newState.layout.languages[0]??"ru");requestAnimationFrame(updateViewport);}
+  if(msg.type==="layout"){const newState=msg.state as State;pendingPictures.clear();setPictureData(new Map());setPictureEnabled(msg.pictureEnabled===true);setState(newState);setDraft(null);setNotice("ready");if(!newState.layout.languages.includes(locale()))setLocale(newState.layout.defaultLanguage??newState.layout.languages[0]??"ru");requestAnimationFrame(updateViewport);}
+  else if(msg.type==="pictures"&&msg.snapshot===state()?.snapshot&&Array.isArray(msg.pictures)){
+    const next=new Map(pictureData());for(const image of msg.pictures){pendingPictures.delete(image.index);next.set(image.index,image);}setPictureData(next);
+  }
   else if(msg.type==="busy")setBusy(true);
   else if(msg.type==="idle")setBusy(false);
   else if(msg.type==="saved"){setDraft(null);setNotice("saved");}
@@ -128,6 +168,9 @@ function App(){return <div class="layout-editor">
   <header class="toolbar">
     <div class="identity"><strong>{name()||t("Табличный макет","Spreadsheet template")}</strong><small>{t("Макет печатной формы","Print form template")}</small></div>
     <button type="button" title={t("Обновить макет","Refresh template")} aria-label={t("Обновить макет","Refresh template")} class="icon-button" disabled={busy()||changed()} onClick={()=>api.postMessage({type:"refresh"})}>↻</button>
+    <button type="button" class="icon-button fit-width" title={t("По ширине макета","Fit template width")} aria-label={t("По ширине макета","Fit template width")} onClick={()=>{const g=geometry();if(g&&g.maxWidth)setZoom(Math.max(50,Math.min(200,Math.floor((scroll().w-LABEL)/g.maxWidth*zoom()))));}}>↔</button>
+    <button type="button" class={"icon-button"+(showGrid()?" pressed":"")} title={t("Линии сетки","Gridlines")} aria-label={t("Линии сетки","Gridlines")} aria-pressed={showGrid()?"true":"false"} onClick={()=>setShowGrid(!showGrid())}>#</button>
+    <button type="button" class={"icon-button"+(showDrawings()?" pressed":"")} title={t("Рисунки","Drawings")} aria-label={t("Рисунки","Drawings")} aria-pressed={showDrawings()?"true":"false"} onClick={()=>setShowDrawings(!showDrawings())}>▧</button>
     <label class="driver" title={t("Язык текста","Text language")}><span>{t("Язык","Language")}</span><select value={locale()} disabled={changed()} onChange={e=>setLocale(e.currentTarget.value)}><For each={sheet()?.languages??[]} >{l=><option value={l}>{l.toUpperCase()}</option>}</For></select></label>
     <label class="driver zoom"><button type="button" title={t("Уменьшить","Zoom out")} disabled={zoom()<=50} onClick={()=>setZoom(Math.max(50,zoom()-10))}>−</button><span>{zoom()}%</span><button type="button" title={t("Увеличить","Zoom in")} disabled={zoom()>=200} onClick={()=>setZoom(Math.min(200,zoom()+10))}>+</button></label>
     <div class="search"><input aria-label={t("Поиск по содержимому","Search content")} placeholder={t("Найти в макете…","Find in template…")} value={search()} onInput={e=>{setSearch(e.currentTarget.value);setMatchIndex(-1);}} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();find(e.shiftKey?-1:1);}}}/><span>{matches().length?matches().length:""}</span><button type="button" title={t("Следующее совпадение","Next match")} disabled={!matches().length} onClick={()=>find(1)}>↓</button></div>
@@ -136,17 +179,18 @@ function App(){return <div class="layout-editor">
     <div class="formula-bar"><span class="address">{title(point())}</span><span class="type-tag">{selected()?.parameter?t("Параметр","Parameter"):editable()?t("Текст","Text"):t("Только чтение","Read-only")}</span><textarea ref={el=>formula=el} rows="1" aria-label={t("Содержимое ячейки","Cell contents")} disabled={busy()} readonly={!editable()} value={draft()??selectedText()} onInput={e=>setDraft(e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();apply();}else if(e.key==="Escape")cancel();}}/></div>
     <div class="body">
       <div class="viewport" ref={attachViewport} tabindex={0} onScroll={scrolled} onKeyDown={gridKeys} role="grid" aria-rowcount={sheet()?.rowCount} aria-colcount={sheet()?.columnCount} aria-label={t("Макет печатной формы","Print template grid")}>
-        <Show when={geometry()}>{g=><div class="sheet" style={{width:px(LABEL+g().maxWidth),height:px(HEADER+(g().rowOffsets.at(-1)??0))}}>
+        <Show when={geometry()}>{g=><div class={"sheet"+(showGrid()?"":" no-grid")} style={{width:px(LABEL+g().maxWidth),height:px(HEADER+(g().rowOffsets.at(-1)??0))}}>
           <div class="column-head" style={{top:px(scroll().y),width:px(g().maxWidth+LABEL)}}><For each={visibleCols(point().row)}>{column=><div class={"column-label"+(column===point().column?" active":"")} style={{left:px(LABEL+g().forRow(point().row)[column]!),width:px(g().forRow(point().row)[column+1]!-g().forRow(point().row)[column]!)}}>{column+1}</div>}</For></div>
           <div class="corner" style={{left:px(scroll().x),top:px(scroll().y)}}>R/C</div>
           <For each={visibleRows()}>{row=><><div class={"row-label"+(row===point().row?" active":"")} style={{left:px(scroll().x),top:px(HEADER+g().rowOffsets[row]!),height:px(g().rowOffsets[row+1]!-g().rowOffsets[row]!)}}>{row+1}</div><For each={visibleCols(row)}>{column=><Show when={!g().merge(row,column)}>{cellElement(row,column)}</Show>}</For></>}</For>
           <For each={visibleMerges()}>{merge=>cellElement(merge.row,merge.column,merge)}</For>
+          <div class="drawing-layer"><For each={visibleDrawings()}>{item=>drawingElement(item.d)}</For></div>
         </div>}</Show>
       </div>
       <aside class="sidebar">
         <nav><button type="button" class={sidebar()==="areas"?"active":""} onClick={()=>setSidebar("areas")}>{t("Области","Areas")} <span>{sheet()?.areas.length??0}</span></button><button type="button" class={sidebar()==="parameters"?"active":""} onClick={()=>setSidebar("parameters")}>{t("Параметры","Parameters")} <span>{params().length}</span></button></nav>
         <div class="side-list"><Show when={sidebar()==="areas"} fallback={<For each={params()}>{([label,p])=><button class="side-row" type="button" onClick={()=>select(p.row,p.column,true)}><span class="parameter-dot">ƒ</span><span>{label}</span><small>{title(p)}</small></button>}</For>}><For each={sheet()?.areas??[]}>{area=><button class="side-row" type="button" onClick={()=>{const p=geometry()?.areaStart(area,point().row);if(p)select(p.row,p.column,true);}}><span class="area-dot">▦</span><span>{area.name}</span><small>{area.beginRow>=0?`R${area.beginRow+1}–${area.endRow+1}`:`C${area.beginColumn+1}–${area.endColumn+1}`}</small></button>}</For></Show></div>
-        <div class="cell-info"><strong>{t("Свойства ячейки","Cell properties")}</strong><dl><dt>{t("Адрес","Address")}</dt><dd>{title(point())}</dd><dt>{t("Формат","Format")}</dt><dd>{selected()?.format??"—"}</dd><dt>{t("Набор колонок","Column layout")}</dt><dd>{geometry()?.rows.get(point().row)?.columnsId?t("Отдельный","Separate"):t("Основной","Main")}</dd></dl><Show when={!!((sheet()?.drawingCount??0)+(sheet()?.pictureCount??0))}><small>{t("Рисунки и изображения пока не отрисовываются.","Drawings and images are not rendered yet.")}</small></Show></div>
+        <div class="cell-info"><strong>{t("Свойства ячейки","Cell properties")}</strong><dl><dt>{t("Адрес","Address")}</dt><dd>{title(point())}</dd><dt>{t("Формат","Format")}</dt><dd>{selected()?.format??"—"}</dd><dt>{t("Набор колонок","Column layout")}</dt><dd>{geometry()?.rows.get(point().row)?.columnsId?t("Отдельный","Separate"):t("Основной","Main")}</dd></dl><Show when={!!sheet()?.drawingCount}><small>{t("Рисунки:","Drawings:")} {sheet()?.drawings?.length??0}/{sheet()?.drawingCount}. {t("Пустые и ссылочные изображения показаны рамкой.","Empty and referenced pictures are shown as placeholders.")}</small></Show></div>
       </aside>
     </div>
     <footer><div class="status" role="status"><Show when={busy()}><span class="spinner"/></Show>{notices[notice()]?.[language()==="ru-RU"?0:1]??""}<span>{sheet()?.rowCount??0} × {sheet()?.columnCount??0} · {t("Схема макета, не результат печати","Template, not a generated print result")}</span></div>

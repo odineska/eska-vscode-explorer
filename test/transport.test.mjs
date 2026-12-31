@@ -186,7 +186,7 @@ test("API 1.17 fallback stays on the same process", async t => {
   assert.equal(children.length, 1);
 });
 
-for (const minor of [144, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134]) {
+for (const minor of [145, 144, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134]) {
   test(`API 1.${minor} negotiates on the same project process`, async t => {
     const { value, children, starts, versions } = connection(t, `api${minor}`);
     await value.connect(target);
@@ -199,7 +199,7 @@ for (const minor of [144, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134]) {
 }
 
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;
@@ -208,6 +208,7 @@ test("advertised capabilities respect their negotiated version and backend gates
     assert.equal(state.supportPolicy, true);
     assert.equal(state.registerFieldDiscovery, minor >= 135);
     assert.equal(state.spreadsheetLayout, minor >= 144);
+    assert.equal(state.spreadsheetPictures, minor >= 145);
     assert.equal(state.sourceLabels, true);
     assert.equal(state.standardAttributes, true);
     assert.equal(state.roleRightsEditor, true);
@@ -230,6 +231,7 @@ test("advertised capabilities respect their negotiated version and backend gates
   assert.equal(state.supportPolicy, true);
   assert.equal(state.registerFieldDiscovery, false);
   assert.equal(state.spreadsheetLayout, false);
+  assert.equal(state.spreadsheetPictures, false);
   assert.equal(state.sourceLabels, false);
   assert.equal(state.roleRightsEditor, false);
   assert.equal(state.extensionRoleRights, false);
@@ -254,6 +256,7 @@ test("handshake never coerces version, capability flags or import limits", async
   assert.equal(value.state.styleColorOverrides, false);
   assert.equal(value.state.registerFieldDiscovery, false);
   assert.equal(value.state.spreadsheetLayout, false);
+  assert.equal(value.state.spreadsheetPictures, false);
   assert.equal(value.state.documentFormWizard, false);
   assert.equal(value.state.wsImport, undefined);
 

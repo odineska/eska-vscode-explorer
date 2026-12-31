@@ -2,13 +2,14 @@ import type * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
 import { isRecord, isWirePath, ExplorerError, type WirePath } from "./protocol.js";
 import { hasDirtySource, nativePath, resolveSourcePath } from "./source.js";
+import { picturePreview } from "./picture.js";
 import { isExternalTemplateTarget } from "./spreadsheet-cell-editor.js";
 import { isLayout, type Layout, type CellAddress } from "./spreadsheet-layout-model.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 type ViewState={snapshot:string;writable:boolean;paths:WirePath[];layout:Layout};
-type Panel={panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;busy:boolean;state:ViewState|undefined;ready:boolean};
+type Panel={panel:vscode.WebviewPanel;tree:MetadataTree;entry:TreeEntry;current:()=>boolean;language:"ru-RU"|"en-US";name:string;id:string;external:boolean;pictureEnabled:boolean;busy:boolean;pictureRequests:Set<number>;state:ViewState|undefined;ready:boolean};
 
 export class SpreadsheetLayoutEditor {
   private readonly views=new Map<string,Panel>();
@@ -17,18 +18,18 @@ export class SpreadsheetLayoutEditor {
   dispose(){this.stale();}
   private valid(view:Panel){return view.current()&&this.api.workspace.isTrusted&&[...this.views.values()].includes(view);}
   private check(view:Panel){if(!this.valid(view))throw new ExplorerError("cancelled");}
-  async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US"){
+  async run(tree:MetadataTree,entry:TreeEntry,current:()=>boolean,language:"ru-RU"|"en-US",pictureEnabled:boolean){
     if(!this.api.workspace.isTrusted||entry.node.id.kind!=="object"||!current())return;
     const id=entry.node.id.objectId,key=entry.project.key+"\0"+id,existing=this.views.get(key);
     if(existing){existing.panel.reveal();return;}
     const name=entry.node.label.kind==="name"?entry.node.label.text:entry.node.label.translations[language];
     const assets=this.api.Uri.joinPath(this.extensionUri,"out");
     const panel=this.api.window.createWebviewPanel("eska.spreadsheetLayout",name,this.api.ViewColumn.Active,{enableScripts:true,localResourceRoots:[assets],retainContextWhenHidden:true});
-    const view:Panel={panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),busy:false,state:undefined,ready:false};
+    const view:Panel={panel,tree,entry,current,language,name,id,external:isExternalTemplateTarget(entry),pictureEnabled,busy:false,pictureRequests:new Set(),state:undefined,ready:false};
     this.views.set(key,view);panel.onDidDispose(()=>{if(this.views.get(key)===view)this.views.delete(key);});
     panel.webview.onDidReceiveMessage(message=>{void this.receive(view,message);});
     const nonce=randomBytes(18).toString("base64"),uri=(n:string)=>panel.webview.asWebviewUri(this.api.Uri.joinPath(assets,n));
-    panel.webview.html=`<!DOCTYPE html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${panel.webview.cspSource} 'unsafe-inline'"><link rel="stylesheet" href="${uri("spreadsheet-layout.css")}"></head><body><main id="root"></main><script nonce="${nonce}" src="${uri("spreadsheet-layout.js")}"></script></body></html>`;
+    panel.webview.html=`<!DOCTYPE html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; img-src data:; style-src ${panel.webview.cspSource} 'unsafe-inline'"><link rel="stylesheet" href="${uri("spreadsheet-layout.css")}"></head><body><main id="root"></main><script nonce="${nonce}" src="${uri("spreadsheet-layout.js")}"></script></body></html>`;
   }
   private request(view:Panel,method:string,args:Record<string,unknown>={}){this.check(view);return view.tree.request(view.entry.project,"metadata/"+method,{objectId:view.id,...args});}
   private async publish(view:Panel,type:string,extra:Record<string,unknown>={}){if(this.valid(view))await view.panel.webview.postMessage({type,name:view.name,language:view.language,...extra});}
@@ -37,7 +38,8 @@ export class SpreadsheetLayoutEditor {
     this.check(view);
     if(!hash(info.snapshot)||typeof info.writable!=="boolean"||!Array.isArray(info.paths)||!info.paths.every(isWirePath)||info.paths.length<3||info.paths.length>4||!isLayout(info.layout))throw new ExplorerError("protocolInvalid");
     view.state={snapshot:info.snapshot,writable:info.writable,paths:info.paths,layout:info.layout};
-    await this.publish(view,"layout",{state:view.state});
+    view.pictureRequests.clear();
+    await this.publish(view,"layout",{state:view.state,pictureEnabled:view.pictureEnabled});
   }
   private async guard(view:Panel){
     this.check(view);const state=view.state;
@@ -67,8 +69,34 @@ export class SpreadsheetLayoutEditor {
     if(result.changed!==true||result.outputSnapshot!==plan.outputSnapshot||result.resultSnapshot!==plan.resultSnapshot)throw new ExplorerError("sourceChanged");
     await this.refresh(view);await this.publish(view,"saved");
   }
+  private async pictures(view:Panel,message:Record<string,unknown>){
+    const state=view.state;
+    if(!state||!view.pictureEnabled||message.snapshot!==state.snapshot||!Array.isArray(message.indices)||message.indices.length>8)return;
+    const available=new Set((state.layout.pictures??[]).filter(p=>p.available).map(p=>p.index));
+    const indices=[...new Set(message.indices.filter((i):i is number=>typeof i==="number"&&Number.isInteger(i)&&available.has(i)&&!view.pictureRequests.has(i)))];
+    if(!indices.length)return;
+    indices.forEach(i=>view.pictureRequests.add(i));
+    const fail=()=>indices.map(index=>({index,status:"unavailable"}));
+    try{
+      const result=await this.request(view,view.external?"externalSpreadsheetPictures":"spreadsheetPictures",{snapshot: state.snapshot,pictureIndices:indices});
+      if(!this.valid(view)||view.state?.snapshot!==state.snapshot)return;
+      const values=result.pictures;
+      if(result.snapshot!==state.snapshot||!Array.isArray(values)||values.length!==indices.length)throw new ExplorerError("protocolInvalid");
+      const pictures=indices.map(index=>{
+        const source=values.find((item:unknown)=>isRecord(item)&&item.index===index);
+        const preview=picturePreview(source);
+        if(preview?.status==="ready"&&preview.mimeType==="image/png")return {index,...preview};
+        return {index,status:preview?.status==="ready"?"unsupported":preview?.status??"invalid"};
+      });
+      await this.publish(view,"pictures",{snapshot:state.snapshot,pictures});
+    }catch{
+      if(this.valid(view)&&view.state?.snapshot===state.snapshot)await this.publish(view,"pictures",{snapshot:state.snapshot,pictures:fail()});
+    }
+  }
   private async receive(view:Panel,message:unknown){
-    if(!this.valid(view)||!isRecord(message)||view.busy)return;
+    if(!this.valid(view)||!isRecord(message))return;
+    if(message.type==="pictures"){await this.pictures(view,message);return;}
+    if(view.busy)return;
     if(!["ready","refresh","apply"].includes(String(message.type)))return;
     if(message.type==="ready"){if(view.ready)return;view.ready=true;}
     view.busy=true;await this.publish(view,"busy");
