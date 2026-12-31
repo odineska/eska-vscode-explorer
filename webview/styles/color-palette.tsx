@@ -1,3 +1,4 @@
+import "./color-palette.css";
 import { hsvToRgb, planePoint, toHex, unit, type Hsv } from "../../src/style-color-model";
 
 type Props = {

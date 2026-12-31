@@ -90,6 +90,17 @@ export type ConnectionState =
       externalTextTemplateImport?: WsImportLimits | undefined;
       externalSpreadsheetTemplateImport?: WsImportLimits | undefined;
       spreadsheetCells?: boolean;
+      spreadsheetLayout?: boolean;
+      spreadsheetPictures?: boolean;
+      spreadsheetFormat?: boolean;
+      spreadsheetCreate?: boolean;
+      spreadsheetInsert?: boolean;
+      spreadsheetStyles?: boolean;
+      spreadsheetGeometry?: boolean;
+      spreadsheetRegions?: boolean;
+      spreadsheetDrawings?: boolean;
+      spreadsheetReferences?: boolean;
+      spreadsheetDiagnostics?: boolean;
       roleRightsEditor?: boolean;
       roleRestrictionsRead?: boolean;
       roleDirectRelations?: boolean;
@@ -346,6 +357,17 @@ export class Connection {
             reportSpreadsheetCellEditing: projectCapabilities?.reportSpreadsheetCellEditing === true,
             documentSpreadsheetCellEditing: projectCapabilities?.documentSpreadsheetCellEditing === true,
             spreadsheetCells: projectCapabilities?.spreadsheetCells === true,
+            spreadsheetLayout: minor >= 144 && projectCapabilities?.spreadsheetLayout === true,
+            spreadsheetPictures: minor >= 145 && projectCapabilities?.spreadsheetPictures === true,
+            spreadsheetFormat: minor >= 146 && projectCapabilities?.spreadsheetFormat === true,
+            spreadsheetCreate: minor >= 147 && projectCapabilities?.spreadsheetCreate === true,
+            spreadsheetInsert: minor >= 148 && projectCapabilities?.spreadsheetInsert === true,
+            spreadsheetStyles: minor >= 149 && projectCapabilities?.spreadsheetStyles === true,
+            spreadsheetGeometry: minor >= 150 && projectCapabilities?.spreadsheetGeometry === true,
+            spreadsheetRegions: minor >= 151 && projectCapabilities?.spreadsheetRegions === true,
+            spreadsheetDrawings: minor >= 152 && projectCapabilities?.spreadsheetDrawings === true,
+            spreadsheetReferences: minor >= 153 && projectCapabilities?.spreadsheetReferences === true,
+            spreadsheetDiagnostics: minor >=154 && projectCapabilities?.spreadsheetDiagnostics === true,
             spreadsheetCellEditing: projectCapabilities?.spreadsheetCellEditing === true,
             spreadsheetTemplateCreate: projectCapabilities?.spreadsheetTemplateCreate === true,
             documentTextTemplateCreate: projectCapabilities?.documentTextTemplateCreate === true,

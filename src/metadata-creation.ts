@@ -4,14 +4,14 @@ import { isDeepStrictEqual } from "node:util";
 import { ExplorerError, isRecord, MAX_RESPONSE, projectEnabled, type WirePath } from "./protocol.js";
 import { withProjectTreeProgress } from "./view-progress.js";
 import { typeChoiceGroup } from "./property-type-group.js";
-import { ApplyReview } from "./apply-review.js";
+import { ApplyReview, type ReviewList } from "./apply-review.js";
 import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
-import { accumulationRegister, attributePrimitiveOffer, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleReferenceOffer,
+import { accumulationRegister, attributePrimitiveOffer, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleReferenceOffer, characteristicValueReference,
   type Caption, type CreateRequest, type CreateType, type CreationSchema, type CreationPlan, type CreationOption, type CreationKind,
-  type NumberQualifiers, type SameFamilyReferenceCombination } from "./metadata-creation-protocol.js";
+  type NumberQualifiers, type ReferenceCombination, type ReferenceStringCombination, type ReferenceNumberCombination } from "./metadata-creation-protocol.js";
 
 type CreationLocation = ReturnType<typeof objectCreationLocation>;
 
@@ -68,8 +68,48 @@ function singleType(owner: string, kind: CreationKind | undefined): boolean {
     || kind === "attribute" && accumulationRegister(owner);
 }
 
-function groupReferences(schema: CreationSchema, group: SameFamilyReferenceCombination) {
-  return schema.references.filter(reference => reference.kind === group.kind && !reference.singleOnly);
+function groupKinds(group: ReferenceCombination): string[] {
+  return "kinds" in group ? group.kinds : [group.kind];
+}
+
+function groupReferences(schema: CreationSchema, group: ReferenceCombination) {
+  const kinds = groupKinds(group);
+  return schema.references.filter(reference => kinds.includes(reference.kind) && !reference.singleOnly);
+}
+
+function validCombination(group: ReferenceCombination, kinds: string[]): boolean {
+  const required = groupKinds(group);
+  return kinds.length >= group.minMembers && kinds.length <= group.maxMembers
+    && kinds.every(kind => required.includes(kind)) && required.every(kind => kinds.includes(kind));
+}
+
+function combinations(schema: CreationSchema): ReferenceCombination[] {
+  const caps = schema.capabilities;
+  return [...(caps.sameFamilyReferenceCombinations ?? []), ...(caps.mixedReferenceCombinations ?? [])];
+}
+
+function referencePrimitiveTargets(schema: CreationSchema, pair: { kinds: string[] }) {
+  return schema.references.filter(ref => !ref.singleOnly && pair.kinds.includes(ref.kind));
+}
+
+function validReferenceString(schema: CreationSchema, types: CreateType[]): boolean {
+  const pair = schema.capabilities.referenceStringCombination;
+  if (!pair || types.length !== 2) return false;
+  const reference = types.find(type => type.kind === "reference");
+  const string = types.find(type => type.kind === "string");
+  return !!reference && !!string && !string.fixed && string.length >= pair.minLength
+    && string.length <= pair.maxLength
+    && referencePrimitiveTargets(schema, pair).some(ref => ref.object === reference.object);
+}
+
+function validReferenceNumber(schema: CreationSchema, types: CreateType[]): boolean {
+  const pair = schema.capabilities.referenceNumberCombination;
+  if (!pair || types.length !== 2) return false;
+  const reference = types.find(type => type.kind === "reference");
+  const number = types.find(type => type.kind === "number");
+  return !!reference && !!number && number.digits >= pair.minDigits && number.digits <= pair.maxDigits
+    && number.fractionDigits <= number.digits && pair.allowedSigns.includes(number.nonNegative)
+    && referencePrimitiveTargets(schema, pair).some(ref => ref.object === reference.object);
 }
 
 /** Match the wizard's offered choices without substituting new defaults for the draft. */
@@ -83,21 +123,24 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
   if (!schema.writable) return "propertyLocked";
   if (request.name.length > limits.nameUtf16Max) return "creationNameLength";
   if (request.synonyms.some(s => !schema.languages.some(language => language.code === s.language))) return "creationDraftLanguage";
-  if (types.length > 1 && singleType(request.owner, kind)) {
-    const family = caps.sameFamilyReferenceCombinations?.some(group =>
-      types.length >= group.minMembers && types.length <= group.maxMembers && types.every(type => type.kind === "reference"
-        && references.some(ref => ref.object === type.object && ref.kind === group.kind)));
-    if (!family) return "creationDraftType";
+  const referenceString = validReferenceString(schema, types);
+  const referenceNumber = validReferenceNumber(schema, types);
+  if (types.length > 1 && singleType(request.owner, kind) && !referenceString && !referenceNumber) {
+    const kinds = types.map(type => type.kind === "reference"
+      ? references.find(ref => ref.object === type.object && !ref.singleOnly)?.kind ?? "" : "");
+    if (new Set(types.map(type => type.kind === "reference" ? type.object : "")).size !== types.length
+      || !combinations(schema).some(group => validCombination(group, kinds))) return "creationDraftType";
   }
   // Check every reference before offering a retry so a missing target still takes precedence.
   let singleOnly = false;
   for (const type of types) {
-    if (type.kind === "reference") {
-      const reference = references.find(ref => ref.object === type.object);
+    if (type.kind === "reference" || type.kind === "characteristicValue") {
+      const reference = references.find(ref => ref.object === type.object && characteristicValueReference(ref) === (type.kind === "characteristicValue"));
       if (!reference) return "creationDraftReference";
       singleOnly ||= reference.singleOnly === true;
       continue;
     }
+    if (referenceString && type.kind === "string" || referenceNumber && type.kind === "number") continue;
     if (!caps.primitiveTypes.some(item => item.default.kind === type.kind && (!item.singleOnly || types.length === 1)))
       return "creationDraftType";
     if (type.kind === "date" && !caps.dateFractions.some(item => item.value === type.fractions)) return "creationDraftDate";
@@ -214,7 +257,7 @@ export class MetadataCreation implements vscode.Disposable {
       const showDraft = (issue: MessageKey) => {
         const notice = message(language, issue, String(schema.capabilities.limits.nameUtf16Max));
         const action = issue === "creationDraftConflict" || issue === "creationDraftDirty" ? message(language, "creationRecheck") : null;
-        return this.review.show(review.title, notice + "\n\n" + review.draftDetail, action, cancel);
+        return this.review.show(review.title, notice + "\n\n" + review.draftDetail, action, cancel, undefined, undefined, review.list);
       };
       for (let recheck = false; ; recheck = true) {
         committing = false;
@@ -236,7 +279,7 @@ export class MetadataCreation implements vscode.Disposable {
           const preview = await this.checkedPreview(project.info.sourcePath, plan);
           prompt.check();
           const detail = recheck ? message(language, "creationDraftReady") + "\n\n" + review.detail : review.detail;
-          if (!await this.confirm(review.title, detail, preview, language)) return;
+          if (!await this.confirm(review.title, detail, preview, language, review.list)) return;
           prompt.check();
           const result = await withProjectTreeProgress(this.api.window, async () => {
             prompt.check();
@@ -273,9 +316,13 @@ export class MetadataCreation implements vscode.Disposable {
     const kind = schema.kindOptions.find(option => option.value === request.kind)?.caption[language];
     const title = kind ? `${kind}: ${request.name}` : request.name;
     const labels = schema.capabilities.fieldCaptions;
+    const referenceLabels = request.types.length > 16 ? new Map<string, string>() : undefined;
+    if (referenceLabels) for (const reference of schema.references) {
+      if (!referenceLabels.has(reference.object)) referenceLabels.set(reference.object, reference.caption[language]);
+    }
     const types = request.types.map(type => {
-      const name = type.kind === "reference"
-        ? schema.references.find(item => item.object === type.object)?.caption[language]
+      const name = type.kind === "reference" || type.kind === "characteristicValue"
+        ? (referenceLabels ? referenceLabels.get(type.object) : schema.references.find(item => item.object === type.object && characteristicValueReference(item) === (type.kind === "characteristicValue"))?.caption[language])
         : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
       if (!name) throw new ExplorerError("protocolInvalid");
       if (type.kind === "number") return `${name} (${numberCaption(schema.capabilities, type, language)})`;
@@ -286,19 +333,21 @@ export class MetadataCreation implements vscode.Disposable {
       return `${name} (${mode.caption[language]}, ${labels.length![language]} ${type.length})`;
     });
     const owner = message(language, "creationOwner", ownerLabel);
+    const list = types.length > 16 ? { label: message(language, "creationSelectedTypes", String(types.length)), items: types } : undefined;
     const fields = [
-      types.length && `${labels.type![language]}: ${types.join(", ")}`,
+      types.length && !list && `${labels.type![language]}: ${types.join(", ")}`,
       ...request.synonyms.map(value => `${labels.synonym![language]} (${value.language}): ${value.content}`),
       request.comment && `${labels.comment![language]}: ${request.comment}`,
     ].filter(Boolean);
     return {
       title,
+      list,
       detail: [owner, message(language, "creationReviewNotice"), ...fields].join("\n"),
       draftDetail: [owner, ...fields].join("\n"),
     };
   }
 
-  private async confirm(title: string, detail: string, preview: { before: string; after: string }, language: Language): Promise<boolean> {
+  private async confirm(title: string, detail: string, preview: { before: string; after: string }, language: Language, list?: ReviewList): Promise<boolean> {
     const key = ++this.serial, opening: Thenable<unknown>[] = [];
     const before = this.api.Uri.from({ scheme: SCHEME, path: `/${key}/before.xml` });
     const after = this.api.Uri.from({ scheme: SCHEME, path: `/${key}/after.xml` });
@@ -307,7 +356,7 @@ export class MetadataCreation implements vscode.Disposable {
       return await this.review.show(title, detail, message(language, "creationApply"), message(language, "projectActionCancel"), undefined, {
         title: message(language, "creationReviewTitle"), label: message(language, "creationCompareXml"),
         open: () => { opening.push(this.api.commands.executeCommand("vscode.diff", before, after, title, { preview: true }).then(undefined, () => undefined)); },
-      });
+      }, list);
     } finally {
       await Promise.all(opening);
       await this.closeReview([before, after]);
@@ -333,7 +382,7 @@ export class MetadataCreation implements vscode.Disposable {
 
   private async types(schema: CreationSchema, prompt: Prompt, retry = false): Promise<CreateType[]> {
     const caps = schema.capabilities;
-    type Item = vscode.QuickPickItem & ({ value: CreateType; singleOnly?: boolean } | { group: SameFamilyReferenceCombination });
+    type Item = vscode.QuickPickItem & ({ value: CreateType; singleOnly?: boolean } | { group: ReferenceCombination } | { stringPair: ReferenceStringCombination } | { numberPair: ReferenceNumberCombination });
     type Row = Item | { kind: vscode.QuickPickItemKind.Separator; label: string };
     const accumulation = accumulationRegister(schema.owner);
     const attribute = accumulation && schema.kinds[0] === "attribute";
@@ -344,12 +393,25 @@ export class MetadataCreation implements vscode.Disposable {
       ...(attribute && value.default.kind === "date" ? { description: dateCaption(caps, value.default, prompt.language) } : {}),
       ...(attribute && value.default.kind === "number" ? { description: numberCaption(caps, value.default, prompt.language) } : {}),
     }));
-    for (const group of caps.sameFamilyReferenceCombinations ?? []) {
-      const count = groupReferences(schema, group).length;
-      if (count >= group.minMembers) items.push({
+    for (const group of combinations(schema)) {
+      const refs = groupReferences(schema, group);
+      const count = refs.length;
+      if (count >= group.minMembers && groupKinds(group).every(kind => refs.some(ref => ref.kind === kind))) items.push({
         label: message(prompt.language, "creationCompositeReference", this.caption(group.caption, prompt.language)),
         description: `(${count})`, group,
       });
+    }
+    const pair = caps.referenceStringCombination;
+    if (pair) {
+      const count = referencePrimitiveTargets(schema, pair).length;
+      if (count) items.push({ label: message(prompt.language, "creationCompositeReference", this.caption(pair.caption, prompt.language)),
+        description: `(${count})`, stringPair: pair });
+    }
+    const numberPair = caps.referenceNumberCombination;
+    if (numberPair) {
+      const count = referencePrimitiveTargets(schema, numberPair).length;
+      if (count) items.push({ label: message(prompt.language, "creationCompositeReference", this.caption(numberPair.caption, prompt.language)),
+        description: `(${count})`, numberPair });
     }
     let previous: string | undefined;
     for (const ref of schema.references) {
@@ -369,7 +431,7 @@ export class MetadataCreation implements vscode.Disposable {
         canPickMany: !single, ignoreFocusOut: true, matchOnDescription: true,
       }, prompt.token);
       prompt.check();
-      picked = (Array.isArray(pick) ? pick : pick ? [pick] : []).filter((row): row is Item => "value" in row || "group" in row);
+      picked = (Array.isArray(pick) ? pick : pick ? [pick] : []).filter((row): row is Item => "value" in row || "group" in row || "stringPair" in row || "numberPair" in row);
       if (!picked.length) throw new ExplorerError("cancelled");
       // Each accepted attribute row includes all its fixed qualifiers.
       if (attribute) {
@@ -382,6 +444,8 @@ export class MetadataCreation implements vscode.Disposable {
     const result: CreateType[] = [];
     for (const selected of picked) {
       if ("group" in selected) return this.compositeReferences(schema, selected.group, prompt);
+      if ("stringPair" in selected) return this.referenceString(schema, selected.stringPair, prompt);
+      if ("numberPair" in selected) return this.referenceNumber(schema, selected.numberPair, prompt);
       const type = { ...selected.value };
       const label = (key: string): string => `${selected.label}: ${this.caption(caps.fieldCaptions[key]!, prompt.language)}`;
       if (type.kind === "string") {
@@ -415,23 +479,55 @@ export class MetadataCreation implements vscode.Disposable {
     const label = this.caption(value.caption, prompt.language);
     return { label, ...(value.singleOnly ? { singleOnly: true } : {}),
       ...(value.kind === "DefinedType" || label.endsWith(value.name) ? {} : { description: value.name }),
-      value: { kind: "reference", object: value.object } as CreateType };
+      value: { kind: characteristicValueReference(value) ? "characteristicValue" : "reference", object: value.object } as CreateType };
   }
 
-  private async compositeReferences(schema: CreationSchema, group: SameFamilyReferenceCombination, prompt: Prompt): Promise<CreateType[]> {
+  private async pickPrimitiveReference(schema: CreationSchema, pair: { kinds: string[] }, title: string, prompt: Prompt): Promise<CreateType> {
+    const items = referencePrimitiveTargets(schema, pair).map(ref => this.referenceItem(ref, prompt));
+    const picked = await this.api.window.showQuickPick(items, { title, ignoreFocusOut: true, matchOnDescription: true }, prompt.token);
+    prompt.check();
+    if (!picked) throw new ExplorerError("cancelled");
+    return picked.value;
+  }
+
+  private async referenceString(schema: CreationSchema, pair: ReferenceStringCombination, prompt: Prompt): Promise<CreateType[]> {
+    const title = message(prompt.language, "creationCompositeReference", this.caption(pair.caption, prompt.language));
+    const reference = await this.pickPrimitiveReference(schema, pair, title, prompt);
+    const length = await this.number(`${title}: ${this.caption(schema.capabilities.fieldCaptions.length!, prompt.language)}`,
+      pair.defaultLength, pair.minLength, pair.maxLength, prompt);
+    return [reference, { kind: "string", length, fixed: false }];
+  }
+
+  private async referenceNumber(schema: CreationSchema, pair: ReferenceNumberCombination, prompt: Prompt): Promise<CreateType[]> {
+    const title = message(prompt.language, "creationCompositeReference", this.caption(pair.caption, prompt.language));
+    const reference = await this.pickPrimitiveReference(schema, pair, title, prompt);
+    const label = (key: string) => `${title}: ${this.caption(schema.capabilities.fieldCaptions[key]!, prompt.language)}`;
+    const digits = await this.number(label("digits"), pair.default.digits, pair.minDigits, pair.maxDigits, prompt);
+    const fractionDigits = await this.number(label("fractionDigits"), Math.min(pair.default.fractionDigits, digits), 0, digits, prompt);
+    const signs = schema.capabilities.allowedSign.filter(option => pair.allowedSigns.includes(option.value));
+    const nonNegative = signs.length === 1 ? signs[0]!.value
+      : await this.option(signs, label("nonNegative"), prompt, pair.default.nonNegative);
+    return [reference, { kind: "number", digits, fractionDigits, nonNegative }];
+  }
+
+  private async compositeReferences(schema: CreationSchema, group: ReferenceCombination, prompt: Prompt): Promise<CreateType[]> {
     const title = message(prompt.language, "creationCompositeReference", this.caption(group.caption, prompt.language));
     const range = message(prompt.language, "creationCompositeRange", String(group.minMembers), String(group.maxMembers));
+    const mixed = "kinds" in group;
+    const hint = mixed ? message(prompt.language, "creationMixedReferenceRange", range) : range;
     const items = groupReferences(schema, group)
-      .map(reference => ({ label: reference.name, value: { kind: "reference", object: reference.object } as CreateType, picked: false }));
+      .map(reference => ({ ...(mixed ? this.referenceItem(reference, prompt) : { label: reference.name,
+        value: { kind: "reference", object: reference.object } as CreateType }),
+        family: reference.kind, picked: false }));
     for (;;) {
-      const picked = await this.api.window.showQuickPick(items, { title, placeHolder: range,
+      const picked = await this.api.window.showQuickPick(items, { title, placeHolder: hint,
         canPickMany: true, ignoreFocusOut: true, matchOnDescription: true }, prompt.token);
       prompt.check();
       if (!picked) throw new ExplorerError("cancelled");
-      if (picked.length >= group.minMembers && picked.length <= group.maxMembers) return picked.map(item => item.value);
+      if (validCombination(group, picked.map(item => item.family))) return picked.map(item => item.value);
       const selected = new Set(picked.map(item => item.value));
       for (const item of items) item.picked = selected.has(item.value);
-      void this.api.window.showWarningMessage(range);
+      void this.api.window.showWarningMessage(hint);
     }
   }
 

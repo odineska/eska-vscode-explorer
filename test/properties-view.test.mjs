@@ -39,7 +39,7 @@ function fixture(t) {
   };
   let currentTree = tree;
   const tabs = new adapter.exports.PropertyTabs({ extensionUri: "/extension" }, () => "ru-RU", () => currentTree,
-    async (_entry, choice) => { opened.push(choice.label); });
+    async (_entry, choice) => { opened.push(choice.label); }, async entry => { opened.push(entry.node.id); });
   t.after(() => tabs.dispose());
   /** Link actual node identities so ancestor invalidations can be tested independently of labels. */
   function entry(name, parent) {
@@ -999,4 +999,42 @@ test('explicit removal of an available type writes once and publishes one comple
   await saving;
   assert.equal(f.states.length,before+1,'successful save publishes one final card update');
   assert.equal(f.states.at(-1).editing.busy,false);
+});
+
+test("module reference opens only the exact module node with the displayed role and current revision", async t => {
+  const f = fixture(t);
+  const owner = "web-service:First";
+  f.sibling.node.id = { kind: "object", objectId: owner };
+  f.sibling.node.metadataKind = "web-service";
+  const module = { project: f.root.project, node: { id: { kind: "module", owner, role: "module" } } };
+  const other = { project: f.root.project, node: { id: { kind: "module", owner: "web-service:Second", role: "module" } } };
+  f.root.project.info.root = f.root.node.id;
+  f.tree.root = async () => f.root;
+  f.tree.children = async entry => entry === f.root ? [f.object, f.sibling] : [other, module];
+  const value = linkedResponse();
+  value.properties[0].presentation = { ...value.properties[0].presentation, kind: "module-reference",
+    metadataKind: "web-service", target: owner, moduleRole: "module" };
+  const opening = f.tabs.show(f.tree, f.object);
+  f.requests[0].resolve(value);
+  await opening;
+  const [tab] = f.tabs.tabs.values();
+  const click = (target, moduleRole, revision = tab.state.revision) =>
+    tab.receive({ type: "openReference", target, moduleRole, revision });
+  await click(owner, undefined);
+  await click(owner, "manager");
+  await click("web-service:Second", "module");
+  await click(owner, "module", tab.state.revision - 1);
+  assert.equal(f.requests.length, 1);
+  const valid = click(owner, "module");
+  assert.equal(f.requests[1].method, "metadata/reveal");
+  f.requests[1].resolve({ ancestry: [f.root.node.id, f.sibling.node.id], generation: "1" });
+  await valid;
+  assert.deepEqual(f.opened, [module.node.id]);
+  const late = click(owner, "module");
+  f.change([f.sibling]);
+  f.requests[2].resolve({ ancestry: [f.root.node.id, f.sibling.node.id], generation: "1" });
+  await late;
+  assert.deepEqual(f.opened, [module.node.id]);
+  f.requests[3].resolve(value);
+  await settle();
 });

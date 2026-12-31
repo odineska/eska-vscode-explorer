@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { creationCapability, creationSchema, creationPlan, creationPreview } from '../out/metadata-creation-protocol.js';
+import { creationCapability, creationRange, creationSchema, creationPlan, creationPreview } from '../out/metadata-creation-protocol.js';
 import { MetadataCreation, typedCreationKind, creationRoute, creationSchemaParams } from '../out/metadata-creation.js';
 import { message } from '../out/messages.js';
 import { MetadataTree, parseNode } from '../out/tree.js';
@@ -57,6 +57,20 @@ for (const locale of ['ru-RU', 'en-US']) test(`creation schema negotiates option
   for (const mutate of [value => { value.owner = 'other'; }, value => { value.capabilities.allowedLength = []; }, value => { value.capabilities.primitiveTypes[0].default.kind = 'xml'; }, value => { value.capabilities.fieldCaptions.name[locale] = null; }]) {
     const value = schema(); mutate(value); assert.throws(() => creationSchema(value, owner), { code: 'protocolInvalid' });
   }
+});
+
+test('exact unlimited variable string is a valid zero-only range independent of fixed length', () => {
+  const value = schema();
+  value.capabilities.primitiveTypes = [{ key: { namespace: 'xs', name: 'string' }, default: { kind: 'string', length: 0, fixed: false }, caption: primitiveCaptions.string }];
+  Object.assign(value.capabilities.limits, { stringLengthMin: 0, stringLengthMax: 0, stringFixedLengthMin: 64, stringFixedLengthMax: 64 });
+  const parsed = creationSchema(value, owner);
+  assert.deepEqual(creationRange(parsed.capabilities.limits, 'stringLength'), { min: 0, max: 0 });
+  assert.deepEqual(creationRange(parsed.capabilities.limits, 'stringFixedLength'), { min: 64, max: 64 });
+  for (const [key, limits] of [
+    ['stringLength', { stringLengthMin: 1, stringLengthMax: 0 }],
+    ['stringFixedLength', { stringFixedLengthMin: 0, stringFixedLengthMax: 0 }],
+    ['numberDigits', { numberDigitsMin: 0, numberDigitsMax: 0 }],
+  ]) assert.throws(() => creationRange(limits, key), { code: 'protocolInvalid' });
 });
 
 test('preview renders backend byte replacements without disturbing BOM, CRLF or non-BMP characters', () => {
@@ -143,6 +157,32 @@ function harness(root, options = {}) {
       async showQuickPick(items, settings) {
         assert.equal(working, false);
         calls.push('pick'); picks.push(items); pickPrompts.push(settings);
+        if (options.register && options.referenceNumberGroup) {
+          if (items.some(item => item.numberPair)) return items.find(item => item.numberPair);
+          if (items.every(item => typeof item.value === 'boolean')) return options.cancel === 'number' ? undefined : items.find(item => item.value === options.nonNegative);
+          assert.ok(items.every(item => item.value?.kind === 'reference'));
+          assert.ok(items.every(item => item.value.object !== 'document:C' && item.value.object !== 'standalone' && item.value.object !== 'enum:E'));
+          if (options.cancel === 'group') return undefined;
+          return items.find(item => item.value.object === 'catalog:A');
+        }
+        if (options.register && options.referenceStringGroup) {
+          if (items.some(item => item.stringPair)) return items.find(item => item.stringPair);
+          assert.equal(settings.canPickMany, undefined);
+          assert.ok(items.every(item => item.value?.kind === 'reference'));
+          assert.ok(items.every(item => item.value.object !== 'document:C' && item.value.object !== 'standalone'));
+          if (options.cancel === 'group') return undefined;
+          return items.find(item => item.value.object === (options.referenceObject ?? 'enum:E'));
+        }
+        if (options.register && options.mixedGroup) {
+          if (!settings.canPickMany) return items.find(item => item.group?.kinds);
+          assert.ok(items.every(item => item.value.object !== 'standalone'));
+          assert.ok(items.every(item => item.value.kind === 'reference'));
+          assert.ok(items.some(item => item.label === 'Документ C'));
+          if (options.cancel === 'group') return undefined;
+          if (groupPicks++ === 0) return items.filter(item => item.family === 'Catalog').slice(0,2);
+          assert.equal(items[0].picked,true);
+          return [items.find(item => item.family === 'Catalog'), items.find(item => item.family === 'Document')];
+        }
         if (options.register && options.compositeGroup) {
           if (!settings.canPickMany) return items.find(item => item.group);
           assert.equal(items.length,3);
@@ -241,7 +281,18 @@ function harness(root, options = {}) {
         value.capabilities.sameFamilyReferenceCombinations=[{kind:'Catalog',minMembers:2,maxMembers:4,caption:caption('Справочник')}];
         value.references=[...value.references,{object:'catalog:A',kind:'Catalog',name:'A',caption:caption('Справочник A')},{object:'catalog:B',kind:'Catalog',name:'B',caption:caption('Справочник B')},{object:'document:C',kind:'Document',name:'C',caption:caption('Документ C')}];
       }
-      if (options.compositeGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
+      if (options.mixedGroup) value.capabilities.mixedReferenceCombinations=[{kinds:['Catalog','Document'],minMembers:2,maxMembers:5,caption:caption('Справочники и документы')}];
+      if (options.referenceNumberGroup) {
+        value.capabilities.referenceNumberCombination={kinds:['Catalog'],minDigits:1,maxDigits:38,allowedSigns:[false,true],default:{digits:15,fractionDigits:5,nonNegative:false},caption:caption('Справочник и число','Catalog and number')};
+        value.references.push({object:'enum:E',kind:'Enum',name:'E',caption:caption('Перечисление E','Enum E')});
+        value.capabilities.primitiveTypes.push({key:{},default:{kind:'number',digits:10,fractionDigits:0,nonNegative:true},caption:primitiveCaptions.number});
+      }
+      if (options.referenceStringGroup) {
+        value.capabilities.referenceStringCombination={kinds:['Catalog','Enum'],minLength:1,maxLength:255,defaultLength:50,caption:caption('Ссылка и строка','Reference and string')};
+        value.references.push({object:'enum:E',kind:'Enum',name:'E',caption:caption('Перечисление E','Enum E')});
+        value.capabilities.primitiveTypes.push({key:{},default:{kind:'string',length:50,fixed:false},caption:primitiveCaptions.string});
+      }
+      if (options.compositeGroup || options.mixedGroup || options.referenceStringGroup || options.referenceNumberGroup) value.references.push({ ...value.references[0], object: 'standalone', singleOnly: true });
       if (options.duplicateCaptions) value.references.push({ ...value.references[0], object: 'other-reference' });
       if (options.referenceDescriptions) value.references.push({ ...value.references[0], object: 'fallback-reference', name: 'ДругиеТовары', caption: caption('Другой синоним') });
       if (options.primitiveTypes) value.capabilities.primitiveTypes = options.primitiveTypes.map(type => ({
@@ -1561,6 +1612,119 @@ test('composite reference capability is optional and rejects invalid shapes', ()
   }
 });
 
+test('large Document dimension capability only accepts the bounded register dimension wire shape', () => {
+  const value=schema();
+  const id='information-register:Large';
+  value.owner=id; value.kinds=['dimension']; value.kindOptions=[option('dimension')];
+  value.capabilities.sameFamilyReferenceCombinations=[{kind:'Document',minMembers:2,maxMembers:143,caption:caption('Document')}];
+  assert.equal(creationSchema(value,id).capabilities.sameFamilyReferenceCombinations[0].maxMembers,143);
+  value.capabilities.sameFamilyReferenceCombinations[0].maxMembers=144;
+  assert.throws(()=>creationSchema(value,id),{code:'protocolInvalid'});
+  value.capabilities.sameFamilyReferenceCombinations[0].maxMembers=143;
+  value.kinds=['resource'];
+  assert.throws(()=>creationSchema(value,id),{code:'protocolInvalid'});
+  value.kinds=['dimension'];value.capabilities.sameFamilyReferenceCombinations[0].kind='Catalog';
+  assert.throws(()=>creationSchema(value,id),{code:'protocolInvalid'});
+});
+
+test('mixed group is optional and rejects insufficient or duplicate families', () => {
+  const value=schema();
+  assert.equal(creationSchema(value,owner).capabilities.mixedReferenceCombinations,undefined);
+  const valid={kinds:['Catalog','Document'],minMembers:2,maxMembers:5,caption:caption('Catalog and Document')};
+  value.capabilities.mixedReferenceCombinations=[valid];
+  assert.deepEqual(creationSchema(value,owner).capabilities.mixedReferenceCombinations,[valid]);
+  for(const invalid of [[{...valid,kinds:['Catalog']}],[{...valid,kinds:['Catalog','Catalog']}],
+    [{...valid,minMembers:1}],[{...valid,maxMembers:65}],[valid,{...valid,kinds:['Document','Catalog']}]]) {
+    value.capabilities.mixedReferenceCombinations=invalid;
+    assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
+  }
+});
+test('mixed group retries a same-family selection and previews both families', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,mixedGroup:true}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object');
+  assert.deepEqual(value.requests[0].types,[{kind:'reference',object:'opaque-reference'},{kind:'reference',object:'document:C'}]);
+  assert.equal(value.calls.filter(call=>call==='metadata/create').length,1);
+  assert.ok(value.messages.some(text=>/2.*5/.test(text)));
+});
+test('mixed group cancel never previews or writes', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,mixedGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),undefined);
+  assert.equal(value.requests.length,0);
+  assert.equal(value.calls.includes('metadata/create'),false);
+});
+
+test('reference and bounded string capability is optional and validates profile', () => {
+  const value=schema();
+  assert.equal(creationSchema(value,owner).capabilities.referenceStringCombination,undefined);
+  const valid={kinds:['Catalog','Enum'],minLength:1,maxLength:255,defaultLength:50,caption:caption('Reference and string')};
+  value.capabilities.referenceStringCombination=valid;
+  assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'},'missing string caption');
+  value.capabilities.primitiveTypes.push({key:{},default:{kind:'string',length:50,fixed:false},caption:primitiveCaptions.string});
+  assert.deepEqual(creationSchema(value,owner).capabilities.referenceStringCombination,valid);
+  for(const invalid of [{...valid,kinds:[]},{...valid,kinds:['Enum','Enum']},{...valid,minLength:0},
+    {...valid,maxLength:0},{...valid,defaultLength:256},{...valid,defaultLength:0}]) {
+    value.capabilities.referenceStringCombination=invalid;
+    assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
+  }
+});
+for(const [locale,object,length] of [['ru-RU','catalog:A',1],['en-US','enum:E',255]]) test(`reference and string wizard: ${locale}`,async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,referenceStringGroup:true,referenceObject:object,locale,inputs:['НовыйРеквизит',String(length),'','']});
+  deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object',JSON.stringify({calls:value.calls,messages:value.messages,requests:value.requests,reviews:value.reviews}));
+  assert.deepEqual(value.requests[0].types,[{kind:'reference',object},{kind:'string',length,fixed:false}]);
+  assert.equal(value.inputPrompts[1].value,'50');
+  assert.ok(value.inputPrompts[1].validateInput('0'));
+  assert.ok(value.inputPrompts[1].validateInput('256'));
+  assert.equal(value.inputPrompts[1].validateInput('255'),undefined);
+  assert.equal(value.calls.filter(call=>call==='metadata/create').length,1);
+});
+test('reference and string picker cancel never previews or writes', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,referenceStringGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),undefined);
+  assert.equal(value.requests.length,0);
+  assert.equal(value.calls.includes('metadata/create'),false);
+});
+
+test('reference and number schema requires valid range, sign and captions', () => {
+  const value=schema();
+  assert.equal(creationSchema(value,owner).capabilities.referenceNumberCombination,undefined);
+  const valid={kinds:['Catalog'],minDigits:1,maxDigits:38,allowedSigns:[false,true],default:{digits:15,fractionDigits:5,nonNegative:false},caption:caption('Catalog and number')};
+  value.capabilities.referenceNumberCombination=valid;
+  assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'},'missing numeric caption');
+  value.capabilities.primitiveTypes.push({key:{},default:{kind:'number',digits:10,fractionDigits:0,nonNegative:true},caption:primitiveCaptions.number});
+  assert.deepEqual(creationSchema(value,owner).capabilities.referenceNumberCombination,valid);
+  for(const invalid of [{...valid,kinds:[]},{...valid,kinds:['Catalog','Catalog']},{...valid,minDigits:0},
+    {...valid,maxDigits:0},{...valid,allowedSigns:[]},{...valid,allowedSigns:[true]},
+    {...valid,default:{digits:3,fractionDigits:4,nonNegative:false}}]) {
+    value.capabilities.referenceNumberCombination=invalid;
+    assert.throws(()=>creationSchema(value,owner),{code:'protocolInvalid'});
+  }
+});
+for(const [locale,digits,fraction,sign] of [['ru-RU',15,5,false],['en-US',38,38,true]]) test(`reference and number wizard: ${locale}`,async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,kind:'resource',referenceNumberGroup:true,nonNegative:sign,locale,inputs:['НовыйРеквизит',String(digits),String(fraction),'','']});
+  deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),'opaque-new-object',JSON.stringify({calls:value.calls,messages:value.messages,requests:value.requests}));
+  assert.deepEqual(value.requests[0].types,[{kind:'reference',object:'catalog:A'},{kind:'number',digits,fractionDigits:fraction,nonNegative:sign}]);
+  assert.equal(value.inputPrompts[1].value,'15');
+  assert.equal(value.inputPrompts[2].value,String(Math.min(5,digits)));
+  assert.ok(value.inputPrompts[1].validateInput('0'));
+  assert.ok(value.inputPrompts[1].validateInput('39'));
+  assert.ok(value.inputPrompts[2].validateInput(String(digits+1)));
+  assert.equal(value.inputPrompts[2].validateInput(String(digits)),undefined);
+  assert.equal(value.calls.filter(call=>call==='metadata/create').length,1);
+});
+test('reference and number picker cancel never previews or writes', async t => {
+  const root=await fixture(t); await writeFile(join(root,'owner.xml'),original);
+  const value=harness(root,{register:true,kind:'resource',referenceNumberGroup:true,cancel:'group'}); deferCleanup(t,()=>value.creation.dispose());
+  assert.equal(await value.run(),undefined); assert.equal(value.requests.length,0);
+  assert.equal(value.calls.includes('metadata/create'),false);
+});
+
 test('native core scalar types are accepted in advertised choices and preview plans', () => {
   for (const [kind, name] of [['uuid', 'UUID'], ['valueStorage', 'ValueStorage']]) {
     const value = schema();
@@ -1802,4 +1966,42 @@ for (const locale of ['ru-RU', 'en-US']) test(`cancelled date review never creat
   assert.equal(value.reviews.length, 1);
   assert.equal(value.calls.includes('metadata/create'), false);
   assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
+});
+
+const characteristicTarget = 'chart-of-characteristic-types:Properties';
+const characteristicCaption = caption('Значение характеристики: Properties', 'Characteristic value: Properties');
+function characteristicResourceSchema() {
+  const wire = schema();
+  Object.assign(wire, { owner: 'information-register:Codes', kinds: ['resource'], kindOptions: [option('resource')] });
+  wire.references.push({
+    object: characteristicTarget, kind: 'ChartOfCharacteristicTypes', name: 'Properties',
+    key: { namespace: 'http://v8.1c.ru/8.1/data/enterprise/current-config', name: 'Characteristic.Properties' },
+    caption: characteristicCaption, singleOnly: true,
+  });
+  return wire;
+}
+
+test('a characteristic value choice must use its canonical domain and single-only identity', () => {
+  const wire = characteristicResourceSchema();
+  assert.ok(creationSchema(wire, wire.owner));
+  for (const change of [
+    ref => { ref.singleOnly = false; },
+    ref => { ref.kind = 'Catalog'; },
+    ref => { ref.object = 'chart-of-characteristic-types:Other'; },
+    ref => { ref.key.namespace = 'unknown'; },
+    ref => { ref.key.name = 'Characteristic.Other'; },
+  ]) {
+    const invalid = characteristicResourceSchema();
+    change(invalid.references.at(-1));
+    assert.throws(() => creationSchema(invalid, invalid.owner), { code: 'protocolInvalid' });
+  }
+});
+
+for (const locale of ['ru-RU', 'en-US']) test(`characteristic value wizard sends the domain, not a chart reference: ${locale}`, async t => {
+  const value = await draftWizard(t, { registerSchema: characteristicResourceSchema(), initialKind: 'resource', locale,
+    referenceObject: characteristicTarget });
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.requests[0].types, [{ kind: 'characteristicValue', object: characteristicTarget }]);
+  assert.deepEqual(value.writes[0].prepared.request, value.requests[0]);
+  assert.ok(value.reviews[0].includes(characteristicCaption[locale]));
 });

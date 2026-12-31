@@ -19,6 +19,8 @@
 !out/properties-editing.js
 !out/style-colors.js
 !out/style-colors.css
+!out/spreadsheet-layout.js
+!out/spreadsheet-layout.css
 !out/form-preview.js
 !out/THIRD-PARTY-NOTICES.txt
 !resources/analyzer-notices/*

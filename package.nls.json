@@ -17,6 +17,7 @@
   "createDocumentTextTemplate": "Create document text template from file",
   "createDocumentBinaryTemplate": "Create document binary template from file",
   "createDocumentSpreadsheetTemplate": "Create document spreadsheet template from XML",
+  "createBlankSpreadsheetTemplate": "Create blank spreadsheet template",
   "createSpreadsheetTemplate": "Create a common spreadsheet template from XML",
   "replaceSpreadsheetTemplate": "Replace spreadsheet template XML",
   "createReportDcsTemplate": "Create report data composition schema template from file",

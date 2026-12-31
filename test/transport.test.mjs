@@ -55,7 +55,7 @@ test("framing rejects duplicate lengths, overflow, invalid UTF-8, BOM and trunca
 test("handshake, Cyrillic paths and orderly shutdown use real process pipes", async (t) => {
   const peer = child(t);
   const result = await peer.request("initialize", hello);
-  assert.deepEqual(result.apiVersion, { major: 1, minor: 138 });
+  assert.deepEqual(result.apiVersion, API_VERSION);
   const opened = parseWorkspace(await peer.request("workspace/open", { start: { value: "/проект", encoding: "utf-8" } }));
   assert.equal(opened.projects[0].generation, "9007199254740993");
   await peer.stop();
@@ -186,7 +186,7 @@ test("API 1.17 fallback stays on the same process", async t => {
   assert.equal(children.length, 1);
 });
 
-for (const minor of [138, 137, 136, 135, 134]) {
+for (const minor of [154, 153, 152, 151, 150, 149, 148, 147, 146, 145, 144, 143, 142, 141, 140, 139, 138, 137, 136, 135, 134]) {
   test(`API 1.${minor} negotiates on the same project process`, async t => {
     const { value, children, starts, versions } = connection(t, `api${minor}`);
     await value.connect(target);
@@ -199,7 +199,7 @@ for (const minor of [138, 137, 136, 135, 134]) {
 }
 
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;
@@ -207,6 +207,17 @@ test("advertised capabilities respect their negotiated version and backend gates
     assert.deepEqual(versions, minor === API_VERSION.minor ? [minor] : [API_VERSION.minor, minor]);
     assert.equal(state.supportPolicy, true);
     assert.equal(state.registerFieldDiscovery, minor >= 135);
+    assert.equal(state.spreadsheetLayout, minor >= 144);
+    assert.equal(state.spreadsheetPictures, minor >= 145);
+    assert.equal(state.spreadsheetFormat, minor >= 146);
+    assert.equal(state.spreadsheetCreate, minor >= 147);
+    assert.equal(state.spreadsheetInsert, minor >= 148);
+    assert.equal(state.spreadsheetStyles, minor >= 149);
+    assert.equal(state.spreadsheetGeometry, minor >= 150);
+    assert.equal(state.spreadsheetRegions, minor >= 151);
+    assert.equal(state.spreadsheetDrawings, minor >= 152);
+    assert.equal(state.spreadsheetReferences, minor >= 153);
+    assert.equal(state.spreadsheetDiagnostics, minor >=154);
     assert.equal(state.sourceLabels, true);
     assert.equal(state.standardAttributes, true);
     assert.equal(state.roleRightsEditor, true);
@@ -228,6 +239,15 @@ test("advertised capabilities respect their negotiated version and backend gates
   assert.equal(state.kind, "ready", JSON.stringify(state));
   assert.equal(state.supportPolicy, true);
   assert.equal(state.registerFieldDiscovery, false);
+  assert.equal(state.spreadsheetLayout, false);
+  assert.equal(state.spreadsheetPictures, false);
+  assert.equal(state.spreadsheetFormat, false);
+  assert.equal(state.spreadsheetCreate, false);
+  assert.equal(state.spreadsheetInsert, false);
+  assert.equal(state.spreadsheetStyles, false);
+  assert.equal(state.spreadsheetGeometry, false);
+  assert.equal(state.spreadsheetRegions, false);
+  assert.equal(state.spreadsheetDrawings, false);
   assert.equal(state.sourceLabels, false);
   assert.equal(state.roleRightsEditor, false);
   assert.equal(state.extensionRoleRights, false);
@@ -251,6 +271,9 @@ test("handshake never coerces version, capability flags or import limits", async
   assert.equal(value.state.kind, "ready", JSON.stringify(value.state));
   assert.equal(value.state.styleColorOverrides, false);
   assert.equal(value.state.registerFieldDiscovery, false);
+  assert.equal(value.state.spreadsheetLayout, false);
+  assert.equal(value.state.spreadsheetPictures, false);
+  assert.equal(value.state.spreadsheetFormat, false);
   assert.equal(value.state.documentFormWizard, false);
   assert.equal(value.state.wsImport, undefined);
 
