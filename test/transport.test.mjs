@@ -199,7 +199,7 @@ for (const minor of [154, 153, 152, 151, 150, 149, 148, 147, 146, 145, 144, 143,
 }
 
 test("advertised capabilities respect their negotiated version and backend gates", async t => {
-  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157]) {
+  for (const minor of [112, 113, 114, 115, 116, 117, 118, 119, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158]) {
     const { value, versions } = connection(t, `capabilities-${minor}`);
     await value.connect(target);
     const state = value.state;
@@ -221,6 +221,7 @@ test("advertised capabilities respect their negotiated version and backend gates
     assert.equal(state.spreadsheetReplaceText, minor >=155);
     assert.equal(state.spreadsheetPaintFormat, minor >=156);
     assert.equal(state.spreadsheetHistory, minor >=157);
+    assert.equal(state.spreadsheetRenameLayout, minor >=158);
     assert.equal(state.sourceLabels, true);
     assert.equal(state.standardAttributes, true);
     assert.equal(state.roleRightsEditor, true);
@@ -254,6 +255,7 @@ test("advertised capabilities respect their negotiated version and backend gates
   assert.equal(state.spreadsheetReplaceText, false);
   assert.equal(state.spreadsheetPaintFormat, false);
   assert.equal(state.spreadsheetHistory, false);
+  assert.equal(state.spreadsheetRenameLayout, false);
   assert.equal(state.sourceLabels, false);
   assert.equal(state.roleRightsEditor, false);
   assert.equal(state.extensionRoleRights, false);
@@ -283,6 +285,7 @@ test("handshake never coerces version, capability flags or import limits", async
   assert.equal(value.state.spreadsheetReplaceText, false);
   assert.equal(value.state.spreadsheetPaintFormat, false);
   assert.equal(value.state.spreadsheetHistory, false);
+  assert.equal(value.state.spreadsheetRenameLayout, false);
   assert.equal(value.state.documentFormWizard, false);
   assert.equal(value.state.wsImport, undefined);
 

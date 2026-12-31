@@ -392,7 +392,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       const tree = this.tree, state = this.connection.state, entry = selected ?? this.view.selection[0];
       if (!tree || state.kind !== "ready" || !state.spreadsheetLayout || !entry || !("node" in entry) || !tree.projects.includes(entry.project)
         || !this.canViewSpreadsheetLayout(entry)) return;
-      return this.spreadsheetLayoutEditor.run(tree, entry, () => this.tree === tree && !this.disposed, this.treeLanguage, state.spreadsheetPictures === true, state.spreadsheetFormat === true, state.spreadsheetInsert === true, state.spreadsheetStyles === true,state.spreadsheetGeometry === true,state.spreadsheetRegions === true,state.spreadsheetDrawings === true,state.spreadsheetReferences === true,state.spreadsheetDiagnostics === true, state.spreadsheetReplaceText === true,state.spreadsheetPaintFormat === true,state.spreadsheetHistory === true);
+      return this.spreadsheetLayoutEditor.run(tree, entry, () => this.tree === tree && !this.disposed, this.treeLanguage, state.spreadsheetPictures === true, state.spreadsheetFormat === true, state.spreadsheetInsert === true, state.spreadsheetStyles === true,state.spreadsheetGeometry === true,state.spreadsheetRegions === true,state.spreadsheetDrawings === true,state.spreadsheetReferences === true,state.spreadsheetDiagnostics === true, state.spreadsheetReplaceText === true,state.spreadsheetPaintFormat === true,state.spreadsheetHistory === true,state.spreadsheetRenameLayout === true);
     }));
     this.disposables.push(vscode.commands.registerCommand("eska.explorer.editSpreadsheetCell", (selected?: Element) => {
       const tree = this.tree, state = this.connection.state, entry = selected ?? this.view.selection[0];
@@ -1443,7 +1443,7 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
         const type = propertyChoices(properties, this.treeLanguage).find(choice => choice.key.name === "TemplateType"
           && choice.key.namespace === "http://v8.1c.ru/8.3/MDClasses")?.value;
         if (type?.kind === "text" && type.text === "SpreadsheetDocument") {
-          await this.spreadsheetLayoutEditor.run(tree, entry, () => this.tree === tree && !this.disposed, this.treeLanguage, state.spreadsheetPictures === true, state.spreadsheetFormat === true, state.spreadsheetInsert === true, state.spreadsheetStyles === true,state.spreadsheetGeometry === true,state.spreadsheetRegions === true,state.spreadsheetDrawings === true,state.spreadsheetReferences === true,state.spreadsheetDiagnostics === true, state.spreadsheetReplaceText === true,state.spreadsheetPaintFormat === true,state.spreadsheetHistory === true);
+          await this.spreadsheetLayoutEditor.run(tree, entry, () => this.tree === tree && !this.disposed, this.treeLanguage, state.spreadsheetPictures === true, state.spreadsheetFormat === true, state.spreadsheetInsert === true, state.spreadsheetStyles === true,state.spreadsheetGeometry === true,state.spreadsheetRegions === true,state.spreadsheetDrawings === true,state.spreadsheetReferences === true,state.spreadsheetDiagnostics === true, state.spreadsheetReplaceText === true,state.spreadsheetPaintFormat === true,state.spreadsheetHistory === true,state.spreadsheetRenameLayout === true);
           return;
         }
       }
