@@ -100,6 +100,7 @@ export type ConnectionState =
       spreadsheetRegions?: boolean;
       spreadsheetDrawings?: boolean;
       spreadsheetReferences?: boolean;
+      spreadsheetDiagnostics?: boolean;
       roleRightsEditor?: boolean;
       roleRestrictionsRead?: boolean;
       roleDirectRelations?: boolean;
@@ -366,6 +367,7 @@ export class Connection {
             spreadsheetRegions: minor >= 151 && projectCapabilities?.spreadsheetRegions === true,
             spreadsheetDrawings: minor >= 152 && projectCapabilities?.spreadsheetDrawings === true,
             spreadsheetReferences: minor >= 153 && projectCapabilities?.spreadsheetReferences === true,
+            spreadsheetDiagnostics: minor >=154 && projectCapabilities?.spreadsheetDiagnostics === true,
             spreadsheetCellEditing: projectCapabilities?.spreadsheetCellEditing === true,
             spreadsheetTemplateCreate: projectCapabilities?.spreadsheetTemplateCreate === true,
             documentTextTemplateCreate: projectCapabilities?.documentTextTemplateCreate === true,
