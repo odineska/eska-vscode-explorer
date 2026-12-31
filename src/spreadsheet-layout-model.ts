@@ -1,5 +1,5 @@
 /** The IDE owns format interpretation and write admission. This module presents its sparse projection. */
-export type Cell = { column: number; format: number | null; texts: Record<string, string>; parameter: string | null; value: string | null; editableLanguages: string[]; formatEditable?:boolean };
+export type Cell = { column: number; format: number | null; texts: Record<string, string>; parameter: string | null; detailParameter?: string | null; value: string | null; editableLanguages: string[]; formatEditable?:boolean };
 export type Row = { index: number; format: number | null; columnsId: string | null; cells: Cell[] };
 export type ColumnSet = { id: string | null; size: number; defaultFormat: number | null; columns: [number, number][] };
 export type Format = { width: number | null; height: number | null; font: number | null; backColor: string | null; textColor: string | null; borderColor: string | null;
@@ -13,7 +13,7 @@ export type Drawing = { id:number; kind:string; format:number|null; beginRow:num
   beginColumn:number; beginColumnOffset:number; endColumn:number; endColumnOffset:number; columnsId:string|null; zOrder:number; pictureIndex:number|null; pictureSize:string|null; detailParameter:string|null; parameter?:string|null; value?:string|null; texts:Record<string,string> };
 export type EmbeddedPicture = {index:number;available:boolean;reference:boolean};
 export type DrawingRect = {x:number;y:number;endX:number;endY:number;left:number;top:number;width:number;height:number};
-export type Layout = { rowCount: number; columnCount: number; defaultFormat: number | null; defaultLanguage: string | null; columnSets: ColumnSet[]; formats: Format[]; fonts: Font[]; lines: Line[]; rows: Row[];
+export type Layout = { rowCount: number; columnCount: number; documentHeight?:number|null; virtualRows?:number|null; defaultFormat: number | null; defaultLanguage: string | null; columnSets: ColumnSet[]; formats: Format[]; fonts: Font[]; lines: Line[]; rows: Row[];
   merges: Merge[]; areas: Area[]; languages: string[]; drawingCount: number; pictureCount: number; drawings?: Drawing[]; pictures?: EmbeddedPicture[] };
 export type FormatPatch = { backColor?: string; textColor?: string; horizontalAlignment?: "Left"|"Center"|"Right" };
 export const formatFields=["backColor","textColor","horizontalAlignment"] as const;
@@ -41,6 +41,8 @@ function format(value: unknown): boolean {
 }
 export function isLayout(value: unknown): value is Layout {
   if (!obj(value) || !idx(value.rowCount, 100_000) || !idx(value.columnCount, 4096)
+    || value.documentHeight!==undefined&&!nullableIndex(value.documentHeight)
+    || value.virtualRows!==undefined&&!nullableIndex(value.virtualRows)
     || !nullableIndex(value.defaultFormat) || !nullableString(value.defaultLanguage) || !strings(value.languages) || !value.languages.every(lang)
     || !bounded(value.columnSets, 4096) || !bounded(value.rows, 100_000) || !bounded(value.formats, 50_000) || !value.formats.every(format)
     || !bounded(value.fonts, 20_000) || !bounded(value.lines, 20_000) || !bounded(value.merges, 50_000) || !bounded(value.areas, 50_000)
@@ -63,7 +65,7 @@ export function isLayout(value: unknown): value is Layout {
     for (const cell of row.cells) {
       if (!obj(cell) || !idx(cell.column, columnCount - 1) || cell.column <= col || !nullableIndex(cell.format)
         || !obj(cell.texts) || !Object.entries(cell.texts).every(([k,v]) => lang(k) && typeof v === "string")
-        || !nullableString(cell.parameter) || !nullableString(cell.value) || !strings(cell.editableLanguages) || cell.formatEditable!==undefined&&typeof cell.formatEditable!=="boolean"
+        || !nullableString(cell.parameter) || cell.detailParameter!==undefined&&!nullableString(cell.detailParameter) || !nullableString(cell.value) || !strings(cell.editableLanguages) || cell.formatEditable!==undefined&&typeof cell.formatEditable!=="boolean"
         || !cell.editableLanguages.every(k => lang(k) && typeof (cell.texts as Record<string, unknown>)[k] === "string")) return false;
       col = cell.column;
     }

@@ -18,11 +18,12 @@ function formattedLayout(committed){
 }
 
 async function setup(mode){
-  const formatting=mode.startsWith("format");
+  const formatting=mode.startsWith("format"), insertion=mode.startsWith("insert");
+  const newCells=[{row:0,column:0,content:{kind:"text",text:"New"}},{row:0,column:1,content:{kind:"parameter",name:"Item"}}];
   const calls=[],messages=[];
-  let handler,finish,committed=false,reads=0,writes=0;
-  const panel={onDidDispose(){},reveal(){},webview:{cspSource:"test",asWebviewUri:u=>u.fsPath,onDidReceiveMessage:h=>{handler=h;},postMessage:async msg=>{messages.push(msg);if(msg.type==="idle")finish?.();return true;}}};
-  const api={workspace:{isTrusted:true,textDocuments:[]},Uri:{joinPath:(u,n)=>uri(resolve(u.fsPath,n)),file:uri},ViewColumn:{Active:1},window:{createWebviewPanel:()=>panel}};
+  let handler,finish,clipFinish,committed=false,reads=0,writes=0,clipboardReads=0;
+  const panel={onDidDispose(){},reveal(){},webview:{cspSource:"test",asWebviewUri:u=>u.fsPath,onDidReceiveMessage:h=>{handler=h;},postMessage:async msg=>{messages.push(msg);if(msg.type==="idle")finish?.();if(msg.type==="clipboard")clipFinish?.(msg);return true;}}};
+  const api={env:{clipboard:{readText:async()=>{clipboardReads++;return "A\tB";}}},workspace:{isTrusted:true,textDocuments:[]},Uri:{joinPath:(u,n)=>uri(resolve(u.fsPath,n)),file:uri},ViewColumn:{Active:1},window:{createWebviewPanel:()=>panel}};
   const project={info:{type:"configuration",sourcePath:wire(resolve(tmpdir(),"eska-template-mock"))},key:"mock"};
   const entry={project,node:{metadataKind:"common-template",id:{kind:"object",objectId:"common-template:Sheet"},label:{kind:"name",text:"Sheet"}}};
   const tree={request:async (scope,method,args)=>{
@@ -31,7 +32,15 @@ async function setup(mode){
       case "metadata/spreadsheetLayout":
         reads++;
         if(reads===2&&mode==="refreshFails")throw new Error("read unavailable");
+        if(insertion){const l=layout("");l.documentHeight=1;l.virtualRows=1;l.columnCount=3;l.columnSets=[{id:null,size:3,defaultFormat:null,columns:[]}];l.rows[0].cells=committed?[{column:0,format:null,texts:{ru:"New"},parameter:null,value:null,editableLanguages:["ru"]},{column:1,format:null,texts:{},parameter:"Item",value:null,editableLanguages:[]}]:[];return {snapshot:committed?after:before,writable:true,formatWritable:true,insertWritable:mode!=="insertDisabled",paths,layout:l};}
         return {snapshot:committed?after:before,writable:true,formatWritable:formatting,paths,layout:formatting?formattedLayout(committed):layout(committed?"New":"Old")};
+      case "metadata/spreadsheetInsertPreview":
+        assert.deepEqual(args.cells,newCells);
+        return {changed:true,snapshot:before,inserted:2,cells:[{row:0,column:0},{row:0,column:mode==="insertMismatch"?2:1}],outputSnapshot:output,resultSnapshot:after,paths:[paths[2]]};
+      case "metadata/spreadsheetInsertApply":
+        writes++;assert.equal(args.outputSnapshot,output);assert.deepEqual(args.cells,newCells);committed=true;
+        if(mode==="insertLost")throw new Error("response lost");
+        return {changed:true,outputSnapshot:output,resultSnapshot:after};
       case "metadata/spreadsheetFormatPreview":
         assert.deepEqual(args.patch,{backColor:"#DCEBFA",horizontalAlignment:"Right"});
         return {changed:true,snapshot:before,before:{backColor:null,textColor:null,horizontalAlignment:"Left"},after:{backColor:"#DCEBFA",textColor:null,horizontalAlignment:mode==="formatMismatch"?"Center":"Right"},outputSnapshot:output,resultSnapshot:after,paths:[paths[2]]};
@@ -51,12 +60,14 @@ async function setup(mode){
     }
   }};
   const editor=new SpreadsheetLayoutEditor(api,()=>false,uri(resolve(tmpdir(),"eska-extension")));
-  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting);
+  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting||insertion,insertion);
   const receive=msg=>new Promise(resolve=>{finish=resolve;handler(msg);});
   await receive({type:"ready"});
   const apply=()=>receive({type:"apply",snapshot:before,address:{row:0,column:0,language:"ru"},text:"New"});
   const applyFormat=()=>receive({type:"applyFormat",snapshot:before,address:{row:0,column:0},patch:{backColor:"#DCEBFA",horizontalAlignment:"Right"}});
-  return {messages,calls,receive,apply,applyFormat,writes:()=>writes};
+  const insert=()=>receive({type:"insertCells",snapshot:before,cells:newCells});
+  const clipboard=(snapshot=before)=>new Promise(resolve=>{clipFinish=resolve;handler({type:"pasteClipboard",snapshot,row:0,column:0});});
+  return {messages,calls,receive,apply,applyFormat,insert,clipboard,clipboardReads:()=>clipboardReads,writes:()=>writes};
 }
 
 test("confirmed Apply with failed reread leaves Refresh available and never repeats the write",async ()=>{
@@ -103,4 +114,24 @@ test("mismatched formatting preview cannot write",async ()=>{
   const f=await setup("formatMismatch");
   await f.applyFormat();
   assert.equal(f.writes(),0);assert.ok(f.messages.some(m=>m.type==="error"));
+});
+
+test("new cells use one exact batch preview and reconcile a lost receipt without retry",async()=>{
+  for(const mode of ["insert","insertLost"]){
+    const f=await setup(mode);await f.insert();assert.equal(f.writes(),1);
+    assert.deepEqual(f.calls,["metadata/spreadsheetLayout","metadata/spreadsheetInsertPreview","metadata/spreadsheetInsertApply","metadata/spreadsheetLayout"]);
+    assert.ok(f.messages.some(m=>m.type==="saved"));await f.insert();assert.equal(f.writes(),1);
+  }
+});
+test("unavailable new cells or mismatched coordinates cannot publish",async()=>{
+  for(const mode of ["insertDisabled","insertMismatch"]){
+    const f=await setup(mode);await f.insert();assert.equal(f.writes(),0);assert.ok(f.messages.some(m=>m.type==="error"));
+  }
+});
+
+test("clipboard content is read only on an explicit current paste action and never writes automatically",async()=>{
+  const f=await setup("insert");assert.equal(f.clipboardReads(),0);
+  const message=await f.clipboard();assert.equal(message.text,"A\tB");
+  assert.equal(message.snapshot,before);assert.equal(message.row,0);assert.equal(message.column,0);
+  assert.equal(f.clipboardReads(),1);assert.equal(f.writes(),0);
 });

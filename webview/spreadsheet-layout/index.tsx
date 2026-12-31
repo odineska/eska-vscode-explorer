@@ -1,13 +1,14 @@
 import { createSignal, createMemo, createEffect, For, Show } from "solid-js";
 import { render, type JSX } from "@solidjs/web";
 import { type Cell, type Layout, type Merge, type Drawing, type FormatPatch, type FormatField, SheetGeometry, cellText, offsetIndex } from "../../src/spreadsheet-layout-model";
+import { canInsertAt, cellKey, isNewCells, pastedNewCells, type NewCell, type NewContent } from "../../src/spreadsheet-insert-model";
 import "./style.css";
 import { ColorPalette } from "../styles/color-palette";
 import { parseHex, rgbToHsv, hsvToRgb, toHex, type Hsv } from "../../src/style-color-model";
 
 declare function acquireVsCodeApi(): {postMessage(message:unknown):void};
 const api=acquireVsCodeApi();
-type State={snapshot:string;writable:boolean;formatWritable:boolean;layout:Layout};
+type State={snapshot:string;writable:boolean;formatWritable:boolean;insertWritable:boolean;layout:Layout};
 type Point={row:number;column:number};
 const [state,setState]=createSignal<State>();
 const [name,setName]=createSignal("");
@@ -18,12 +19,18 @@ const [busy,setBusy]=createSignal(true);
 const [notice,setNotice]=createSignal("loading");
 const [point,setPoint]=createSignal<Point>({row:0,column:0});
 const [draft,setDraft]=createSignal<string|null>(null);
+const [newKind,setNewKind]=createSignal<NewContent["kind"]>("text");
+const [detail,setDetail]=createSignal("");
+const [batchDraft,setBatchDraft]=createSignal<NewCell[]|null>(null);
+const [moveAfter,setMoveAfter]=createSignal<Point>();
+const batchMap=createMemo(()=>new Map((batchDraft()??[]).map(cell=>[cellKey(cell.row,cell.column),cell])));
 const [formatDraft,setFormatDraft]=createSignal<FormatPatch>({});
 const [picker,setPicker]=createSignal<"backColor"|"textColor"|null>(null);
 const [scroll,setScroll]=createSignal({x:0,y:0,w:900,h:600});
 const [search,setSearch]=createSignal("");
 const [matchIndex,setMatchIndex]=createSignal(0);
 const [sidebar,setSidebar]=createSignal<"areas"|"parameters">("areas");
+const [expandedParameter,setExpandedParameter]=createSignal<string>();
 const [showDrawings,setShowDrawings]=createSignal(true);
 const [showGrid,setShowGrid]=createSignal(true);
 const [pictureEnabled,setPictureEnabled]=createSignal(false);
@@ -36,18 +43,50 @@ const sheet=createMemo(()=>state()?.layout);
 const geometry=createMemo(()=>{const m=sheet();return m?new SheetGeometry(m,zoom()/100):undefined;});
 const selected=createMemo(()=>geometry()?.cell(point().row,point().column));
 const selectedText=createMemo(()=>cellText(selected(),locale()));
-const editable=createMemo(()=>!!state()?.writable&&!!selected()?.editableLanguages.includes(locale()));
+const insertable=createMemo(()=>!!state()?.writable&&!!state()?.insertWritable&&locale()==="ru"&&canInsertAt(geometry(),point().row,point().column));
+const editable=createMemo(()=>!!state()?.writable&&!batchDraft()&&(!!selected()?.editableLanguages.includes(locale())||insertable()&&newKind()!=="styleOnly"));
 const textChanged=createMemo(()=>draft()!==null&&draft()!==selectedText());
 const formatChanged=createMemo(()=>Object.keys(formatDraft()).length>0);
-const changed=createMemo(()=>textChanged()||formatChanged());
-const formatEditable=createMemo(()=>!!state()?.writable&&!!state()?.formatWritable&&selected()?.formatEditable===true);
+const changed=createMemo(()=>textChanged()||formatChanged()||!!batchDraft()||insertable()&&newKind()==="parameter"&&!!detail());
+const formatEditable=createMemo(()=>!!state()?.writable&&!batchDraft()&&(!!state()?.formatWritable&&selected()?.formatEditable===true||insertable()));
 const selectedFormat=createMemo(()=>geometry()?.format(selected()?.format));
-function resetDraft(){setDraft(null);setFormatDraft({});setPicker(null);}
+function resetDraft(){setDraft(null);setFormatDraft({});setPicker(null);setNewKind("text");setDetail("");setBatchDraft(null);}
 function setFormat<K extends FormatField>(key:K,value:NonNullable<FormatPatch[K]>){
-  if(!formatEditable()||busy()||textChanged())return;
+  if(!formatEditable()||busy()||!insertable()&&textChanged())return;
   const next={...formatDraft()};
   if(value===selectedFormat()?.[key])delete next[key];else next[key]=value;
   setFormatDraft(next);
+}
+const newCell=createMemo<NewCell|undefined>(()=>{
+  if(!insertable()||batchDraft()||!changed())return undefined;
+  const value=draft()??"",kind=newKind();
+  let content:NewContent;
+  if(kind==="parameter"){
+    const name=value.trim(),description=detail().trim(),identifier=/^[\p{L}_][\p{L}\p{N}_]*$/u;
+    if(!identifier.test(name)||description&&!identifier.test(description))return undefined;
+    content={kind:"parameter",name,...(description?{detailParameter:description}:{})};
+  }else if(kind==="styleOnly"||(!value&&formatChanged())){
+    if(!formatChanged())return undefined;content={kind:"styleOnly"};
+  }else if(kind==="template"||kind==="text"){content={kind,text:value};}
+  else return undefined;
+  const cell:NewCell={...point(),content,...(formatChanged()?{patch:formatDraft()}:{})};
+  return isNewCells([cell])?cell:undefined;
+});
+const canApply=createMemo(()=>!!state()?.writable&&changed()&&!busy()&&(!!batchDraft()||insertable()?!!batchDraft()||!!newCell():formatChanged()?formatEditable():editable()));
+const canPaste=()=>!!state()?.insertWritable&&!!state()?.writable&&!busy()&&!changed()&&!!geometry()&&locale()==="ru";
+function stagePaste(input:string){
+  if(!canPaste())return;
+  const result=pastedNewCells(input,geometry()!,point());
+  if("reason" in result){setNotice("paste_"+result.reason);return;}
+  setBatchDraft(result.cells);setNotice("pasteDraft");
+}
+function paste(event:ClipboardEvent){
+  if(!canPaste())return;
+  const input=event.clipboardData?.getData("text/plain");if(input===undefined)return;
+  event.preventDefault();stagePaste(input);
+}
+function pasteClipboard(){
+  if(canPaste())api.postMessage({type:"pasteClipboard",snapshot:state()!.snapshot,...point()});
 }
 function colorRecord(key:"backColor"|"textColor"){return formatDraft()[key]??selectedFormat()?.[key];}
 function colorValue(key:"backColor"|"textColor"){return colorRecord(key)??(key==="backColor"?"#FFFFFF":"#222222");}
@@ -116,12 +155,17 @@ function drawingElement(d:Drawing){
   </Show>;
 }
 const params=createMemo(()=>{
-  const result=new Map<string,Point>();for(const row of sheet()?.rows??[])for(const cell of row.cells)if(cell.parameter&&!result.has(cell.parameter))result.set(cell.parameter,{row:row.index,column:cell.column});
+  const result=new Map<string,Point[]>();
+  const add=(label:string|null|undefined,p:Point)=>{if(!label)return;const entries=result.get(label)??[];entries.push(p);result.set(label,entries);};
+  for(const row of sheet()?.rows??[])for(const cell of row.cells){
+    const p={row:row.index,column:cell.column};add(cell.parameter,p);add(cell.detailParameter,p);
+  }
+  for(const drawing of sheet()?.drawings??[]){const p={row:drawing.beginRow,column:drawing.beginColumn};add(drawing.parameter,p);add(drawing.detailParameter,p);}
   return [...result].sort(([a],[b])=>a.localeCompare(b));
 });
 const matches=createMemo(()=>{
   const q=search().trim().toLocaleLowerCase();if(!q)return [];
-  const result:Point[]=[];for(const row of sheet()?.rows??[])for(const cell of row.cells)if(cellText(cell,locale()).toLocaleLowerCase().includes(q)){result.push({row:row.index,column:cell.column});if(result.length>=1000)return result;}
+  const result:Point[]=[];for(const row of sheet()?.rows??[])for(const cell of row.cells)if(cellText(cell,locale()).toLocaleLowerCase().includes(q)||cell.detailParameter?.toLocaleLowerCase().includes(q)){result.push({row:row.index,column:cell.column});if(result.length>=1000)return result;}
   return result;
 });
 function find(delta:number){const a=matches();if(!a.length||changed())return;const i=(matchIndex()+delta+a.length)%a.length;setMatchIndex(i);const p=a[i]!;select(p.row,p.column,true);}
@@ -148,34 +192,41 @@ function colorStyle(g:SheetGeometry,row:number,column:number,cell:Cell|undefined
     "border-left":line(f?.leftBorder??f?.border),"border-right":line(f?.rightBorder??f?.border),
     "border-top":line(f?.topBorder??f?.border),"border-bottom":line(f?.bottomBorder??f?.border)};
 }
-function editFocus(){if(editable()&&!formatChanged()){formula?.focus();formula?.select();}}
+function editFocus(){if(editable()&&(!formatChanged()||insertable())){formula?.focus();formula?.select();}}
 function cellElement(row:number,column:number,merge?:Merge){
   const g=()=>geometry()!,cell=()=>g().cell(row,column),endRow=merge?.endRow??row,endCol=merge?.endColumn??column;
   const active=createMemo(()=>point().row===row&&point().column===column);
-  const label=()=>active()&&draft()!==null?draft()!:cellText(cell(),locale());
+  const pasted=()=>batchMap().get(cellKey(row,column));
+  const label=()=>{const newValue=pasted()?.content;return newValue&&(newValue.kind==="text"||newValue.kind==="template")?newValue.text:active()&&draft()!==null?draft()!:cellText(cell(),locale());};
   const style=createMemo(()=>{const sheet=g(),offsets=sheet.forRow(row);return {
     left:px(LABEL+offsets[column]!),top:px(HEADER+sheet.rowOffsets[row]!),width:px(offsets[endCol+1]!-offsets[column]!),height:px(sheet.rowOffsets[endRow+1]!-sheet.rowOffsets[row]!),...colorStyle(sheet,row,column,cell(),active()?formatDraft():undefined)};});
   const overflow=createMemo(()=>!merge&&label()?g().overflowRight(row,column,locale()):0);
   const wide=()=>overflow()>g().forRow(row)[column+1]!-g().forRow(row)[column]!;
-  return <button type="button" tabindex={-1} class={"sheet-cell"+(cell()?.parameter?" parameter-cell":"")+(active()?" selected":"")+(merge?" merged":"")+(wide()?" overflow-text":"")}
+  return <button type="button" tabindex={-1} class={"sheet-cell"+(cell()?.parameter||active()&&insertable()&&newKind()==="parameter"?" parameter-cell":"")+(pasted()?" pasted-cell":"")+(active()?" selected":"")+(merge?" merged":"")+(wide()?" overflow-text":"")}
     data-row={row} data-column={column} title={title({row,column})+" · "+label()} aria-label={title({row,column})+" "+label()}
     style={style()} onClick={()=>{select(row,column);viewport?.focus();}} onDblClick={editFocus}><span style={wide()?{"max-width":px(overflow()-4),width:px(overflow()-4)}:undefined}>{label()}</span></button>;
 }
 function gridKeys(e:KeyboardEvent){
   const p=point(),keys:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1],Tab:[0,e.shiftKey?-1:1]};
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="v"&&state()?.insertWritable){e.preventDefault();pasteClipboard();return;}
   if(keys[e.key]){e.preventDefault();const [dy,dx]=keys[e.key]!;const m=geometry()?.merge(p.row,p.column);select(dy>0&&m?m.endRow+1:p.row+dy,dx>0&&m?m.endColumn+1:p.column+dx,true);}
   else if(e.key==="Enter"||e.key==="F2"){e.preventDefault();editFocus();}
   else if(e.key==="Escape"){cancel();}
+  else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&editable()&&!busy()&&(!formatChanged()||insertable())){
+    e.preventDefault();setDraft(e.key);formula?.focus();requestAnimationFrame(()=>formula?.setSelectionRange(e.key.length,e.key.length));
+  }
 }
 function apply(){
-  if(!state()||!changed()||busy())return;
-  if(formatChanged()&&formatEditable())api.postMessage({type:"applyFormat",snapshot:state()!.snapshot,address:point(),patch:formatDraft()});
+  if(!state()||!canApply())return;
+  const pending=batchDraft()??(newCell()?[newCell()!]:null);
+  if(pending)api.postMessage({type:"insertCells",snapshot:state()!.snapshot,cells:pending});
+  else if(formatChanged()&&formatEditable())api.postMessage({type:"applyFormat",snapshot:state()!.snapshot,address:point(),patch:formatDraft()});
   else if(textChanged()&&editable())api.postMessage({type:"apply",snapshot:state()!.snapshot,address:{...point(),language:locale()},text:draft()});
   else return;
   setBusy(true);setPicker(null);
 }
-function cancel(){resetDraft();setNotice("ready");viewport?.focus();}
-const notices:Record<string,[string,string]>={loading:["Загрузка макета…","Loading template…"],ready:["",""],saved:["Изменение сохранено","Change saved"],savedRefresh:["Изменение сохранено. Обновите макет перед следующей правкой","Change saved. Refresh before the next edit"],writeUnconfirmed:["Запись не подтверждена. Обновите и проверьте макет","Write not confirmed. Refresh and check the template"],draft:["Примените или отмените изменение ячейки","Apply or discard the cell change"],large:["Макет превышает поддерживаемый предел просмотра или содержит неподдерживаемую структуру","Template exceeds the supported view limit or has an unsupported structure"],dirty:["Сохраните открытые исходники макета перед изменением","Save open source files before editing"],readOnly:["Ячейка или исходник доступны только для чтения","Cell or source is read-only"],stale:["Макет изменился. Обновите просмотр перед редактированием","Template changed. Refresh before editing"],failed:["Не удалось прочитать макет","Could not read template"],writeFailed:["Запись не подтверждена. Проверьте макет после обновления","Write not confirmed. Refresh and check template"]};
+function cancel(){resetDraft();setMoveAfter(undefined);setNotice("ready");viewport?.focus();}
+const notices:Record<string,[string,string]>={loading:["Загрузка макета…","Loading template…"],ready:["",""],saved:["Изменение сохранено","Change saved"],savedRefresh:["Изменение сохранено. Обновите макет перед следующей правкой","Change saved. Refresh before the next edit"],writeUnconfirmed:["Запись не подтверждена. Обновите и проверьте макет","Write not confirmed. Refresh and check the template"],draft:["Примените или отмените изменение ячейки","Apply or discard the cell change"],large:["Макет превышает поддерживаемый предел просмотра или содержит неподдерживаемую структуру","Template exceeds the supported view limit or has an unsupported structure"],dirty:["Сохраните открытые исходники макета перед изменением","Save open source files before editing"],readOnly:["Ячейка или исходник доступны только для чтения","Cell or source is read-only"],stale:["Макет изменился. Обновите просмотр перед редактированием","Template changed. Refresh before editing"],failed:["Не удалось прочитать макет","Could not read template"],writeFailed:["Запись не подтверждена. Проверьте макет после обновления","Write not confirmed. Refresh and check template"],paste_invalid:["Слишком большой или неверный диапазон вставки","Paste range is too large or invalid"],paste_occupied:["Вставка возможна только в свободные ячейки внутри листа","Paste requires empty cells inside the sheet"],paste_band:["Вставляйте по одному набору колонок","Paste within one column layout at a time"],paste_empty:["В буфере нет текста","No text to paste"],pasteDraft:["Проверьте диапазон перед применением","Review the pasted range before applying"]};
 window.addEventListener("message",event=>{
   const msg=event.data;if(!msg||typeof msg!=="object")return;
   if(typeof msg.name==="string")setName(msg.name);if(msg.language)setLanguage(msg.language);
@@ -183,14 +234,15 @@ window.addEventListener("message",event=>{
   else if(msg.type==="pictures"&&msg.snapshot===state()?.snapshot&&Array.isArray(msg.pictures)){
     const next=new Map(pictureData());for(const image of msg.pictures){pendingPictures.delete(image.index);next.set(image.index,image);}setPictureData(next);
   }
+  else if(msg.type==="clipboard"&&msg.snapshot===state()?.snapshot&&msg.row===point().row&&msg.column===point().column&&typeof msg.text==="string")stagePaste(msg.text);
   else if(msg.type==="busy")setBusy(true);
   else if(msg.type==="idle")setBusy(false);
   else if(msg.type==="submitted"){const old=state();if(old)setState({...old,writable:false});resetDraft();setNotice(msg.notice);}
-  else if(msg.type==="saved"){resetDraft();setNotice("saved");}
-  else if(msg.type==="error")setNotice(msg.notice);
+  else if(msg.type==="saved"){const target=moveAfter();resetDraft();setMoveAfter(undefined);setNotice("saved");if(target){select(target.row,target.column,true);viewport?.focus();}}
+  else if(msg.type==="error"){setMoveAfter(undefined);setNotice(msg.notice);}
 });
 function FormatControls(){
-  const blocked=()=>busy()||!formatEditable()||textChanged();
+  const blocked=()=>busy()||!formatEditable()||!insertable()&&textChanged();
   const selectedAlignment=()=>formatDraft().horizontalAlignment??selectedFormat()?.horizontalAlignment;
   const pickerColor=()=>picker()&&parseHex(colorValue(picker()!))||[255,255,255] as [number,number,number];
   const hsv=createMemo(()=>rgbToHsv(pickerColor()));
@@ -216,14 +268,23 @@ function App(){return <div class="layout-editor">
     <button type="button" class="icon-button fit-width" title={t("По ширине макета","Fit template width")} aria-label={t("По ширине макета","Fit template width")} onClick={()=>{const g=geometry();if(g&&g.maxWidth)setZoom(Math.max(50,Math.min(200,Math.floor((scroll().w-LABEL)/g.maxWidth*zoom()))));}}>↔</button>
     <button type="button" class={"icon-button"+(showGrid()?" pressed":"")} title={t("Линии сетки","Gridlines")} aria-label={t("Линии сетки","Gridlines")} aria-pressed={showGrid()?"true":"false"} onClick={()=>setShowGrid(!showGrid())}>#</button>
     <button type="button" class={"icon-button"+(showDrawings()?" pressed":"")} title={t("Рисунки","Drawings")} aria-label={t("Рисунки","Drawings")} aria-pressed={showDrawings()?"true":"false"} onClick={()=>setShowDrawings(!showDrawings())}>▧</button>
+    <Show when={state()?.insertWritable}><button type="button" class="icon-button" title={t("Вставить из буфера","Paste from clipboard")} aria-label={t("Вставить из буфера","Paste from clipboard")} disabled={!canPaste()} onClick={pasteClipboard}><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"><path d="M5 3H3v12h10V3h-2M5 1h6v4H5zM5 8h6M5 11h6"/></svg></button></Show>
     <label class="driver" title={t("Язык текста","Text language")}><span>{t("Язык","Language")}</span><select value={locale()} disabled={changed()} onChange={e=>setLocale(e.currentTarget.value)}><For each={sheet()?.languages??[]} >{l=><option value={l}>{l.toUpperCase()}</option>}</For></select></label>
     <label class="driver zoom"><button type="button" title={t("Уменьшить","Zoom out")} disabled={zoom()<=50} onClick={()=>setZoom(Math.max(50,zoom()-10))}>−</button><span>{zoom()}%</span><button type="button" title={t("Увеличить","Zoom in")} disabled={zoom()>=200} onClick={()=>setZoom(Math.min(200,zoom()+10))}>+</button></label>
     <div class="search"><input aria-label={t("Поиск по содержимому","Search content")} placeholder={t("Найти в макете…","Find in template…")} value={search()} onInput={e=>{setSearch(e.currentTarget.value);setMatchIndex(-1);}} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();find(e.shiftKey?-1:1);}}}/><span>{matches().length?matches().length:""}</span><button type="button" title={t("Следующее совпадение","Next match")} disabled={!matches().length} onClick={()=>find(1)}>↓</button></div>
   </header>
   <Show when={state()} fallback={<div class="empty" role="status">{notices[notice()]?.[language()==="ru-RU"?0:1]??notices.failed![0]}<button type="button" disabled={busy()} onClick={()=>api.postMessage({type:"refresh"})}>{t("Повторить","Retry")}</button></div>}>
-    <div class="formula-bar"><span class="address">{title(point())}</span><span class="type-tag">{selected()?.parameter?t("Параметр","Parameter"):editable()?t("Текст","Text"):t("Только чтение","Read-only")}</span><textarea ref={el=>formula=el} rows="1" aria-label={t("Содержимое ячейки","Cell contents")} disabled={busy()} readonly={!editable()||formatChanged()} value={draft()??selectedText()} onInput={e=>setDraft(e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();apply();}else if(e.key==="Escape")cancel();}}/></div>
+    <div class="formula-bar"><span class="address">{title(point())}</span>
+      <Show when={insertable()} fallback={<span class="type-tag">{selected()?.parameter?t("Параметр","Parameter"):editable()?t("Текст","Text"):t("Только чтение","Read-only")}</span>}>
+        <select class="type-select" aria-label={t("Заполнение ячейки","Cell fill type")} disabled={busy()||!!batchDraft()} value={newKind()} onChange={e=>{const kind=e.currentTarget.value as NewContent["kind"];setNewKind(kind);if(kind==="styleOnly")setDraft(null);if(kind!=="parameter")setDetail("");}}>
+          <option value="text">{t("Текст","Text")}</option><option value="parameter">{t("Параметр","Parameter")}</option><option value="template">{t("Шаблон","Template")}</option><option value="styleOnly">{t("Без текста","Style only")}</option>
+        </select>
+      </Show>
+      <textarea ref={el=>formula=el} rows="1" aria-label={t("Содержимое ячейки","Cell contents")} disabled={busy()} readonly={!editable()||!insertable()&&formatChanged()} value={draft()??selectedText()} onInput={e=>setDraft(e.currentTarget.value)}
+        onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey||insertable()&&!e.altKey&&!e.shiftKey)){e.preventDefault();if(insertable()&&canApply())setMoveAfter({row:point().row+1,column:point().column});apply();}else if(e.key==="Tab"&&insertable()&&canApply()){e.preventDefault();setMoveAfter({row:point().row,column:point().column+(e.shiftKey?-1:1)});apply();}else if(e.key==="Escape")cancel();}}/>
+    </div>
     <div class="body">
-      <div class="viewport" ref={attachViewport} tabindex={0} onScroll={scrolled} onKeyDown={gridKeys} role="grid" aria-rowcount={sheet()?.rowCount} aria-colcount={sheet()?.columnCount} aria-label={t("Макет печатной формы","Print template grid")}>
+      <div class="viewport" ref={attachViewport} tabindex={0} onScroll={scrolled} onKeyDown={gridKeys} onPaste={paste} role="grid" aria-rowcount={sheet()?.rowCount} aria-colcount={sheet()?.columnCount} aria-label={t("Макет печатной формы","Print template grid")}>
         <Show when={geometry()}>{g=><div class={"sheet"+(showGrid()?"":" no-grid")} style={{width:px(LABEL+g().maxWidth),height:px(HEADER+(g().rowOffsets.at(-1)??0))}}>
           <div class="column-head" style={{top:px(scroll().y),width:px(g().maxWidth+LABEL)}}><For each={visibleCols(point().row)}>{column=><div class={"column-label"+(column===point().column?" active":"")} style={{left:px(LABEL+g().forRow(point().row)[column]!),width:px(g().forRow(point().row)[column+1]!-g().forRow(point().row)[column]!)}}>{column+1}</div>}</For></div>
           <div class="corner" style={{left:px(scroll().x),top:px(scroll().y)}}>R/C</div>
@@ -234,12 +295,12 @@ function App(){return <div class="layout-editor">
       </div>
       <aside class="sidebar">
         <nav><button type="button" class={sidebar()==="areas"?"active":""} onClick={()=>setSidebar("areas")}>{t("Области","Areas")} <span>{sheet()?.areas.length??0}</span></button><button type="button" class={sidebar()==="parameters"?"active":""} onClick={()=>setSidebar("parameters")}>{t("Параметры","Parameters")} <span>{params().length}</span></button></nav>
-        <div class="side-list"><Show when={sidebar()==="areas"} fallback={<For each={params()}>{([label,p])=><button class="side-row" type="button" onClick={()=>select(p.row,p.column,true)}><span class="parameter-dot">ƒ</span><span>{label}</span><small>{title(p)}</small></button>}</For>}><For each={sheet()?.areas??[]}>{area=><button class="side-row" type="button" onClick={()=>{const p=geometry()?.areaStart(area,point().row);if(p)select(p.row,p.column,true);}}><span class="area-dot">▦</span><span>{area.name}</span><small>{area.beginRow>=0?`R${area.beginRow+1}–${area.endRow+1}`:`C${area.beginColumn+1}–${area.endColumn+1}`}</small></button>}</For></Show></div>
-        <div class="cell-info"><strong>{t("Свойства ячейки","Cell properties")}</strong><dl><dt>{t("Адрес","Address")}</dt><dd>{title(point())}</dd><dt>{t("Формат","Format")}</dt><dd>{selected()?.format??"—"}</dd><dt>{t("Набор колонок","Column layout")}</dt><dd>{geometry()?.rows.get(point().row)?.columnsId?t("Отдельный","Separate"):t("Основной","Main")}</dd></dl><Show when={state()?.formatWritable}><FormatControls/></Show><Show when={!!sheet()?.drawingCount}><small>{t("Рисунки:","Drawings:")} {sheet()?.drawings?.length??0}/{sheet()?.drawingCount}. {t("Пустые и ссылочные изображения показаны рамкой.","Empty and referenced pictures are shown as placeholders.")}</small></Show></div>
+        <div class="side-list"><Show when={sidebar()==="areas"} fallback={<For each={params()}>{([label,places])=><><button class="side-row" type="button" title={label} onClick={()=>{const p=places[0];if(p)select(p.row,p.column,true);if(places.length>1)setExpandedParameter(expandedParameter()===label?undefined:label);}}><span class="parameter-dot">{places.length>1?(expandedParameter()===label?"▾":"▸"):"ƒ"}</span><span>{label}</span><small>{places.length>1?places.length:title(places[0]!)}</small></button><Show when={expandedParameter()===label&&places.length>1}><For each={places}>{p=><button class="side-row parameter-location" type="button" onClick={()=>select(p.row,p.column,true)}><span>↳</span><span>{title(p)}</span></button>}</For></Show></>}</For>}><For each={sheet()?.areas??[]}>{area=><button class="side-row" type="button" onClick={()=>{const p=geometry()?.areaStart(area,point().row);if(p)select(p.row,p.column,true);}}><span class="area-dot">▦</span><span>{area.name}</span><small>{area.beginRow>=0?`R${area.beginRow+1}–${area.endRow+1}`:`C${area.beginColumn+1}–${area.endColumn+1}`}</small></button>}</For></Show></div>
+        <div class="cell-info"><strong>{t("Свойства ячейки","Cell properties")}</strong><dl><dt>{t("Адрес","Address")}</dt><dd>{title(point())}</dd><dt>{t("Формат","Format")}</dt><dd>{selected()?.format??"—"}</dd><dt>{t("Набор колонок","Column layout")}</dt><dd>{geometry()?.rows.get(point().row)?.columnsId?t("Отдельный","Separate"):t("Основной","Main")}</dd><Show when={selected()?.detailParameter}><dt>{t("Расшифровка","Detail parameter")}</dt><dd title={selected()?.detailParameter??""}>{selected()?.detailParameter}</dd></Show></dl><Show when={insertable()&&newKind()==="parameter"&&!batchDraft()}><label class="detail-field">{t("Расшифровка","Detail parameter")}<input aria-label={t("Расшифровка","Detail parameter")} disabled={busy()} value={detail()} onInput={e=>setDetail(e.currentTarget.value)}/></label></Show><Show when={state()?.formatWritable||insertable()}><FormatControls/></Show><Show when={!!sheet()?.drawingCount}><small>{t("Рисунки:","Drawings:")} {sheet()?.drawings?.length??0}/{sheet()?.drawingCount}. {t("Пустые и ссылочные изображения показаны рамкой.","Empty and referenced pictures are shown as placeholders.")}</small></Show></div>
       </aside>
     </div>
-    <footer><div class="status" role="status"><Show when={busy()}><span class="spinner"/></Show>{notices[notice()]?.[language()==="ru-RU"?0:1]??""}<span>{sheet()?.rowCount??0} × {sheet()?.columnCount??0} · {t("Схема макета, не результат печати","Template, not a generated print result")}</span></div>
-      <button class="secondary" disabled={!changed()||busy()} onClick={cancel}>{t("Отмена","Cancel")}</button><button class="primary" disabled={!changed()||!(formatChanged()?formatEditable():editable())||busy()} onClick={apply}>{t("Применить","Apply")}</button>
+    <footer><div class="status" role="status"><Show when={busy()}><span class="spinner"/></Show>{notices[notice()]?.[language()==="ru-RU"?0:1]??""}<Show when={batchDraft()}><span class="batch-count">{batchDraft()!.length} {t("ячеек","cells")}</span></Show><span>{sheet()?.rowCount??0} × {sheet()?.columnCount??0} · {t("Схема макета, не результат печати","Template, not a generated print result")}</span></div>
+      <button class="secondary" disabled={!changed()||busy()} onClick={cancel}>{t("Отмена","Cancel")}</button><button class="primary" disabled={!canApply()} onClick={apply}>{t("Применить","Apply")}</button>
     </footer>
   </Show>
 </div>}
