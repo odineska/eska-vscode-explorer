@@ -8,7 +8,7 @@ export interface NumberQualifiers { digits: number; fractionDigits: number; nonN
 export type CreateType = { kind: "string"; length: number; fixed: boolean }
   | ({ kind: "number" } & NumberQualifiers)
   | { kind: "boolean" } | { kind: "uuid" } | { kind: "valueStorage" } | { kind: "date"; fractions: "date" | "time" | "dateTime" }
-  | { kind: "reference"; object: string };
+  | { kind: "reference"; object: string } | { kind: "characteristicValue"; object: string };
 export interface CreateRequest {
   owner: string; snapshot: string; kind: CreationKind; name: string;
   synonyms: { language: string; content: string }[]; comment: string; types: CreateType[];
@@ -90,7 +90,7 @@ export function createType(value: unknown): value is CreateType {
     case "number": return numberQualifiers(value);
     case "boolean": case "uuid": case "valueStorage": return true;
     case "date": return dateFractions(value.fractions);
-    case "reference": return text(value.object);
+    case "reference": case "characteristicValue": return text(value.object);
     default: return false;
   }
 }
@@ -114,6 +114,13 @@ function requiredProperties(schema: unknown, ...keys: string[]) {
 export function enumReference(ref: CreationReference): boolean {
   return ref.kind === "Enum" && ref.object === `enum:${ref.name}`
     && ref.key?.name === `EnumRef.${ref.name}` && ref.key.namespace === "http://v8.1c.ru/8.1/data/enterprise/current-config";
+}
+
+/** Characteristic is the chart's value domain; its wire type cannot alias a reference. */
+export function characteristicValueReference(ref: CreationReference): boolean {
+  return ref.kind === "ChartOfCharacteristicTypes" && ref.object === `chart-of-characteristic-types:${ref.name}`
+    && ref.key?.name === `Characteristic.${ref.name}`
+    && ref.key.namespace === "http://v8.1c.ru/8.1/data/enterprise/current-config" && ref.singleOnly === true;
 }
 
 /** Bind a single type to this explicit field, owner and snapshot before inspecting its shape. */
@@ -219,7 +226,9 @@ export function creationSchema(value: unknown, owner: string): CreationSchema {
     || !options(caps.allowedSign, boolean, needs("number"))
     || !Array.isArray(value.references) || !value.references.every(reference => isRecord(reference) && text(reference.object)
       && text(reference.kind) && text(reference.name) && caption(reference.caption)
-      && (reference.singleOnly === undefined || boolean(reference.singleOnly)))
+      && (reference.singleOnly === undefined || boolean(reference.singleOnly))
+      && (!isRecord(reference.key) || typeof reference.key.name !== "string" || !reference.key.name.startsWith("Characteristic.")
+        || characteristicValueReference(reference as unknown as CreationReference)))
     || !Array.isArray(value.languages) || !value.languages.every(language => isRecord(language) && text(language.object) && text(language.code) && text(language.name))) invalid();
   const groups = caps.sameFamilyReferenceCombinations;
   const offeredKinds = value.kinds;

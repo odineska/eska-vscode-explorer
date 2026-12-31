@@ -1967,3 +1967,41 @@ for (const locale of ['ru-RU', 'en-US']) test(`cancelled date review never creat
   assert.equal(value.calls.includes('metadata/create'), false);
   assert.deepEqual(await readFile(join(root, 'owner.xml')), original);
 });
+
+const characteristicTarget = 'chart-of-characteristic-types:Properties';
+const characteristicCaption = caption('Значение характеристики: Properties', 'Characteristic value: Properties');
+function characteristicResourceSchema() {
+  const wire = schema();
+  Object.assign(wire, { owner: 'information-register:Codes', kinds: ['resource'], kindOptions: [option('resource')] });
+  wire.references.push({
+    object: characteristicTarget, kind: 'ChartOfCharacteristicTypes', name: 'Properties',
+    key: { namespace: 'http://v8.1c.ru/8.1/data/enterprise/current-config', name: 'Characteristic.Properties' },
+    caption: characteristicCaption, singleOnly: true,
+  });
+  return wire;
+}
+
+test('a characteristic value choice must use its canonical domain and single-only identity', () => {
+  const wire = characteristicResourceSchema();
+  assert.ok(creationSchema(wire, wire.owner));
+  for (const change of [
+    ref => { ref.singleOnly = false; },
+    ref => { ref.kind = 'Catalog'; },
+    ref => { ref.object = 'chart-of-characteristic-types:Other'; },
+    ref => { ref.key.namespace = 'unknown'; },
+    ref => { ref.key.name = 'Characteristic.Other'; },
+  ]) {
+    const invalid = characteristicResourceSchema();
+    change(invalid.references.at(-1));
+    assert.throws(() => creationSchema(invalid, invalid.owner), { code: 'protocolInvalid' });
+  }
+});
+
+for (const locale of ['ru-RU', 'en-US']) test(`characteristic value wizard sends the domain, not a chart reference: ${locale}`, async t => {
+  const value = await draftWizard(t, { registerSchema: characteristicResourceSchema(), initialKind: 'resource', locale,
+    referenceObject: characteristicTarget });
+  assert.equal(await value.run(), 'opaque-new-object');
+  assert.deepEqual(value.requests[0].types, [{ kind: 'characteristicValue', object: characteristicTarget }]);
+  assert.deepEqual(value.writes[0].prepared.request, value.requests[0]);
+  assert.ok(value.reviews[0].includes(characteristicCaption[locale]));
+});

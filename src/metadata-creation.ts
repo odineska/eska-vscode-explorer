@@ -9,7 +9,7 @@ import { existingSource, hasDirtySource } from "./source.js";
 import { message, type MessageKey } from "./messages.js";
 import type { MetadataTree, TreeEntry } from "./tree.js";
 import type { objectCreationLocation } from "./metadata-objects.js";
-import { accumulationRegister, attributePrimitiveOffer, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleReferenceOffer,
+import { accumulationRegister, attributePrimitiveOffer, creationRange, creationSchema, creationPlan, creationPreview, enumReference, singleReferenceOffer, characteristicValueReference,
   type Caption, type CreateRequest, type CreateType, type CreationSchema, type CreationPlan, type CreationOption, type CreationKind,
   type NumberQualifiers, type ReferenceCombination, type ReferenceStringCombination, type ReferenceNumberCombination } from "./metadata-creation-protocol.js";
 
@@ -134,8 +134,8 @@ function draftIssue(schema: CreationSchema, request: CreateRequest): MessageKey 
   // Check every reference before offering a retry so a missing target still takes precedence.
   let singleOnly = false;
   for (const type of types) {
-    if (type.kind === "reference") {
-      const reference = references.find(ref => ref.object === type.object);
+    if (type.kind === "reference" || type.kind === "characteristicValue") {
+      const reference = references.find(ref => ref.object === type.object && characteristicValueReference(ref) === (type.kind === "characteristicValue"));
       if (!reference) return "creationDraftReference";
       singleOnly ||= reference.singleOnly === true;
       continue;
@@ -321,8 +321,8 @@ export class MetadataCreation implements vscode.Disposable {
       if (!referenceLabels.has(reference.object)) referenceLabels.set(reference.object, reference.caption[language]);
     }
     const types = request.types.map(type => {
-      const name = type.kind === "reference"
-        ? (referenceLabels ? referenceLabels.get(type.object) : schema.references.find(item => item.object === type.object)?.caption[language])
+      const name = type.kind === "reference" || type.kind === "characteristicValue"
+        ? (referenceLabels ? referenceLabels.get(type.object) : schema.references.find(item => item.object === type.object && characteristicValueReference(item) === (type.kind === "characteristicValue"))?.caption[language])
         : schema.capabilities.primitiveTypes.find(item => item.default.kind === type.kind)?.caption[language];
       if (!name) throw new ExplorerError("protocolInvalid");
       if (type.kind === "number") return `${name} (${numberCaption(schema.capabilities, type, language)})`;
@@ -479,7 +479,7 @@ export class MetadataCreation implements vscode.Disposable {
     const label = this.caption(value.caption, prompt.language);
     return { label, ...(value.singleOnly ? { singleOnly: true } : {}),
       ...(value.kind === "DefinedType" || label.endsWith(value.name) ? {} : { description: value.name }),
-      value: { kind: "reference", object: value.object } as CreateType };
+      value: { kind: characteristicValueReference(value) ? "characteristicValue" : "reference", object: value.object } as CreateType };
   }
 
   private async pickPrimitiveReference(schema: CreationSchema, pair: { kinds: string[] }, title: string, prompt: Prompt): Promise<CreateType> {
