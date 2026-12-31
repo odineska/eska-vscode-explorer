@@ -95,6 +95,7 @@ export type ConnectionState =
       spreadsheetFormat?: boolean;
       spreadsheetCreate?: boolean;
       spreadsheetInsert?: boolean;
+      spreadsheetStyles?: boolean;
       roleRightsEditor?: boolean;
       roleRestrictionsRead?: boolean;
       roleDirectRelations?: boolean;
@@ -356,6 +357,7 @@ export class Connection {
             spreadsheetFormat: minor >= 146 && projectCapabilities?.spreadsheetFormat === true,
             spreadsheetCreate: minor >= 147 && projectCapabilities?.spreadsheetCreate === true,
             spreadsheetInsert: minor >= 148 && projectCapabilities?.spreadsheetInsert === true,
+            spreadsheetStyles: minor >= 149 && projectCapabilities?.spreadsheetStyles === true,
             spreadsheetCellEditing: projectCapabilities?.spreadsheetCellEditing === true,
             spreadsheetTemplateCreate: projectCapabilities?.spreadsheetTemplateCreate === true,
             documentTextTemplateCreate: projectCapabilities?.documentTextTemplateCreate === true,

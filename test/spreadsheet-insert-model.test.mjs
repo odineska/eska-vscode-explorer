@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SheetGeometry } from "../out/spreadsheet-layout-model.js";
-import { canInsertAt,isNewCells,parseSpreadsheetTsv,pastedNewCells } from "../out/spreadsheet-insert-model.js";
+import { canInsertAt,isNewCells,parseSpreadsheetTsv,pastedNewCells,styleRange } from "../out/spreadsheet-insert-model.js";
 const id="0f728c31-e204-4a0d-847f-8a0e2ddef56b";
 const cell=(column)=>({column,format:null,texts:{ru:"existing"},parameter:null,value:null,editableLanguages:["ru"]});
 const fixture=()=>new SheetGeometry({rowCount:4,columnCount:4,documentHeight:4,virtualRows:4,defaultFormat:null,defaultLanguage:"ru",columnSets:[{id:null,size:4,defaultFormat:null,columns:[]},{id,size:2,defaultFormat:null,columns:[]}],formats:[],fonts:[],lines:[],rows:[{index:2,format:null,columnsId:id,cells:[]},{index:3,format:null,columnsId:null,cells:[cell(0)]}],merges:[{row:1,column:0,endRow:1,endColumn:1,columnsId:null}],areas:[],languages:["ru"],drawingCount:0,pictureCount:0},1);
@@ -26,4 +26,13 @@ test("typed cell batches reject duplicates and invalid style references or absen
   assert.equal(isNewCells([{...cell,formatIndex:1}]),false);
   assert.equal(isNewCells([{row:1,column:2,content:{kind:"styleOnly"}}]),false);
   assert.equal(isNewCells([{row:1,column:2,content:{kind:"parameter",name:"Товар",detailParameter:"Номенклатура"}}]),true);
+});
+
+test("style ranges accept disjoint compact addresses and reject overwrite, covered merge, wrong fill and oversize",()=>{
+  const g=fixture();g.layout.formats.push({fillType:"Text"},{fillType:"Parameter"});
+  assert.deepEqual(styleRange("R1C1:R1C3; R3C2; R1C2",g,1).map(c=>[c.row,c.column,c.formatIndex]),[[0,0,1],[0,1,1],[0,2,1],[2,1,1]]);
+  for(const range of ["R2C1:R2C2","R4C1","R3C3","R1C1:R99999C2","R0C1","R1C3:R1C1"])assert.equal(styleRange(range,g,1),undefined);
+  assert.equal(styleRange("R1C1",g,2),undefined);
+  assert.equal(styleRange("R1C1",g,0)[0].formatIndex,0);
+  assert.equal(isNewCells([{row:0,column:0,content:{kind:"text",text:"x"},formatIndex:0}]),false);
 });

@@ -6,7 +6,7 @@ export type Format = { width: number | null; height: number | null; font: number
   horizontalAlignment: string | null; verticalAlignment: string | null; textPlacement: string | null; fillType: string | null;
   border: number | null; leftBorder: number | null; rightBorder: number | null; topBorder: number | null; bottomBorder: number | null; drawingBorder?: number | null; drawingHaveLeftBorder?: boolean|null; drawingHaveTopBorder?: boolean|null; drawingHaveRightBorder?: boolean|null; drawingHaveBottomBorder?: boolean|null; hidden: boolean | null; indent: number | null };
 export type Font = { name: string | null; height: number | null; decorations: ("bold" | "italic" | "underline" | "strikeout")[] };
-export type Line = { width: number | null; style: string | null };
+export type Line = { kind?: "cell"|"drawing"|null; width: number | null; style: string | null };
 export type Merge = { row: number; column: number; endRow: number; endColumn: number; columnsId: string | null };
 export type Area = { name: string; kind: string; columnsId: string | null; beginRow: number; endRow: number; beginColumn: number; endColumn: number };
 export type Drawing = { id:number; kind:string; format:number|null; beginRow:number; beginRowOffset:number; endRow:number; endRowOffset:number;
@@ -181,9 +181,9 @@ export class SheetGeometry {
     let map=this.cellMaps.get(row);if(!map){map=new Map(source.cells.map(c=>[c.column,c]));this.cellMaps.set(row,map);}
     return map.get(col);
   }
-  style(row: number,col: number,cell?: Cell): Format | undefined {
+  style(row: number,col: number,cell?: Cell,overrideFormat?:number): Format | undefined {
     const r=this.rows.get(row), id=r?.columnsId ?? null;
-    const chain=[this.layout.defaultFormat,this.sets.get(null)?.defaultFormat,this.columnFormats.get(null)?.get(col),this.sets.get(id)?.defaultFormat,this.columnFormats.get(id)?.get(col),r?.format,cell?.format];
+    const chain=[this.layout.defaultFormat,this.sets.get(null)?.defaultFormat,this.columnFormats.get(null)?.get(col),this.sets.get(id)?.defaultFormat,this.columnFormats.get(id)?.get(col),r?.format,overrideFormat??cell?.format];
     let style: Partial<Format> | undefined;
     for(const i of chain) { const f=this.format(i); if(f) { style??={}; for(const key of Object.keys(f) as (keyof Format)[]) if(f[key]!==null) (style as Record<string,unknown>)[key]=f[key]; } }
     return style as Format | undefined;

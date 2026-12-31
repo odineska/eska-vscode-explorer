@@ -18,7 +18,8 @@ function formattedLayout(committed){
 }
 
 async function setup(mode){
-  const formatting=mode.startsWith("format"), insertion=mode.startsWith("insert");
+  const formatting=mode.startsWith("format"), insertion=mode.startsWith("insert"), styling=mode.startsWith("styles");
+  const styles={fonts:[],lines:[],formats:[{key:"style",spec:{horizontalAlignment:"Right"}}]};
   const newCells=[{row:0,column:0,content:{kind:"text",text:"New"}},{row:0,column:1,content:{kind:"parameter",name:"Item"}}];
   const calls=[],messages=[];
   let handler,finish,clipFinish,committed=false,reads=0,writes=0,clipboardReads=0;
@@ -33,7 +34,14 @@ async function setup(mode){
         reads++;
         if(reads===2&&mode==="refreshFails")throw new Error("read unavailable");
         if(insertion){const l=layout("");l.documentHeight=1;l.virtualRows=1;l.columnCount=3;l.columnSets=[{id:null,size:3,defaultFormat:null,columns:[]}];l.rows[0].cells=committed?[{column:0,format:null,texts:{ru:"New"},parameter:null,value:null,editableLanguages:["ru"]},{column:1,format:null,texts:{},parameter:"Item",value:null,editableLanguages:[]}]:[];return {snapshot:committed?after:before,writable:true,formatWritable:true,insertWritable:mode!=="insertDisabled",paths,layout:l};}
-        return {snapshot:committed?after:before,writable:true,formatWritable:formatting,paths,layout:formatting?formattedLayout(committed):layout(committed?"New":"Old")};
+        return {snapshot:committed?after:before,writable:true,formatWritable:formatting,styleWritable:styling&&mode!=="stylesDisabled",paths,layout:formatting?formattedLayout(committed):layout(committed?"New":"Old")};
+      case "metadata/spreadsheetStylesPreview":
+        assert.deepEqual(args.styles,styles);
+        return {changed:mode!=="stylesNoop",snapshot:before,outputSnapshot:output,resultSnapshot:mode==="stylesNoop"?before:after,paths:mode==="stylesNoop"?[]:[paths[2]],fontIds:{},lineIds:{},formatIds:{[mode==="stylesMismatch"?"wrong":"style"]:1},addedFonts:0,addedLines:0,addedFormats:mode==="stylesNoop"?0:1};
+      case "metadata/spreadsheetStylesApply":
+        writes++;assert.equal(args.outputSnapshot,output);committed=true;
+        if(mode==="stylesLost")throw new Error("response lost");
+        return {changed:true,outputSnapshot:output,resultSnapshot:after};
       case "metadata/spreadsheetInsertPreview":
         assert.deepEqual(args.cells,newCells);
         return {changed:true,snapshot:before,inserted:2,cells:[{row:0,column:0},{row:0,column:mode==="insertMismatch"?2:1}],outputSnapshot:output,resultSnapshot:after,paths:[paths[2]]};
@@ -60,14 +68,15 @@ async function setup(mode){
     }
   }};
   const editor=new SpreadsheetLayoutEditor(api,()=>false,uri(resolve(tmpdir(),"eska-extension")));
-  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting||insertion,insertion);
+  await editor.run(tree,entry,()=>true,"ru-RU",true,formatting||insertion,insertion,styling);
   const receive=msg=>new Promise(resolve=>{finish=resolve;handler(msg);});
   await receive({type:"ready"});
   const apply=()=>receive({type:"apply",snapshot:before,address:{row:0,column:0,language:"ru"},text:"New"});
   const applyFormat=()=>receive({type:"applyFormat",snapshot:before,address:{row:0,column:0},patch:{backColor:"#DCEBFA",horizontalAlignment:"Right"}});
+  const define=()=>receive({type:"defineStyles",snapshot:before,styles});
   const insert=()=>receive({type:"insertCells",snapshot:before,cells:newCells});
   const clipboard=(snapshot=before)=>new Promise(resolve=>{clipFinish=resolve;handler({type:"pasteClipboard",snapshot,row:0,column:0});});
-  return {messages,calls,receive,apply,applyFormat,insert,clipboard,clipboardReads:()=>clipboardReads,writes:()=>writes};
+  return {messages,calls,receive,apply,applyFormat,insert,define,clipboard,clipboardReads:()=>clipboardReads,writes:()=>writes};
 }
 
 test("confirmed Apply with failed reread leaves Refresh available and never repeats the write",async ()=>{
@@ -134,4 +143,11 @@ test("clipboard content is read only on an explicit current paste action and nev
   const message=await f.clipboard();assert.equal(message.text,"A\tB");
   assert.equal(message.snapshot,before);assert.equal(message.row,0);assert.equal(message.column,0);
   assert.equal(f.clipboardReads(),1);assert.equal(f.writes(),0);
+});
+
+test("style definitions admit reviewed exact IDs, reconcile lost receipts, and never write duplicate or rejected plans",async()=>{
+  for(const mode of ["styles","stylesLost","stylesNoop","stylesMismatch","stylesDisabled"]){
+    const f=await setup(mode);await f.define();assert.equal(f.writes(),mode==="styles"||mode==="stylesLost"?1:0);
+    assert.equal(f.messages.some(m=>m.type==="styleDefined"),mode==="styles"||mode==="stylesLost"||mode==="stylesNoop");
+  }
 });

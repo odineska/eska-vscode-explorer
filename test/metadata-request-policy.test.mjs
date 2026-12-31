@@ -21,3 +21,11 @@ test("stateful uploads never retry and only apply invalidates source authorizati
     assert.equal(changesSourceAuthorization(method), false, method);
   }
 });
+
+test("spreadsheet style preview is structural and only Apply changes source authorization without retry",()=>{
+  const preview="metadata/spreadsheetStylesPreview", apply="metadata/spreadsheetStylesApply";
+  assert.ok(isStructuralMetadataRequest(preview));
+  assert.equal(changesSourceAuthorization(preview),false);
+  assert.equal(isUnrepeatableMetadataRequest(preview),false);
+  assert.ok(isStructuralMetadataRequest(apply)&&changesSourceAuthorization(apply)&&isUnrepeatableMetadataRequest(apply));
+});

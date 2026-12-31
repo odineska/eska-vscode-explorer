@@ -22,7 +22,7 @@ export function isNewCells(value:unknown):value is NewCell[] {
   for(const cell of value){
     if(!record(cell)||!index(cell.row,99_999)||!index(cell.column,4095)||!record(cell.content)
       ||Object.keys(cell).some(k=>!["row","column","content","formatIndex","patch"].includes(k))
-      ||cell.formatIndex!==undefined&&(!index(cell.formatIndex,50_000)||cell.formatIndex===0)
+      ||cell.formatIndex!==undefined&&(!index(cell.formatIndex,50_000)||cell.formatIndex===0&&cell.content.kind!=="styleOnly")
       ||cell.patch!==undefined&&!isFormatPatch(cell.patch)||cell.formatIndex!==undefined&&cell.patch!==undefined)return false;
     const key=cellKey(cell.row,cell.column);if(seen.has(key))return false;seen.add(key);
     const c=cell.content;
@@ -93,4 +93,24 @@ export function pastedNewCells(input:string,g:SheetGeometry,start:{row:number;co
   }
   if(!cells.length)return {reason:"empty"};
   return isNewCells(cells)?{cells}:{reason:"invalid"};
+}
+
+/** A compact human-entered list of one-based R/C cells or rectangular ranges.
+ * Never expand beyond the atomic insert limit and never overwrite a cell. */
+export function styleRange(input:string,g:SheetGeometry,formatIndex:number):NewCell[]|undefined {
+  if(input.length>16384||!Number.isInteger(formatIndex)||formatIndex<0||formatIndex>g.layout.formats.length)return undefined;
+  const format=g.layout.formats[formatIndex-1];
+  if(format?.fillType!=null&&format.fillType!=="Text")return undefined;
+  const cells:NewCell[]=[],seen=new Set<number>();
+  for(const token of input.trim().split(/[,;\s]+/)){
+    const m=/^R(\d+)C(\d+)(?::R(\d+)C(\d+))?$/i.exec(token);if(!m)return undefined;
+    const r=Number(m[1])-1,c=Number(m[2])-1,endR=m[3]?Number(m[3])-1:r,endC=m[4]?Number(m[4])-1:c;
+    if(!index(r,99999)||!index(c,4095)||!index(endR,99999)||!index(endC,4095)||endR<r||endC<c||(endR-r+1)*(endC-c+1)>insertLimit)return undefined;
+    for(let y=r;y<=endR;y++)for(let x=c;x<=endC;x++){
+      const k=cellKey(y,x);if(seen.has(k))continue;
+      if(!canInsertAt(g,y,x)||cells.length>=insertLimit)return undefined;
+      seen.add(k);cells.push({row:y,column:x,content:{kind:"styleOnly"},formatIndex});
+    }
+  }
+  return isNewCells(cells)?cells:undefined;
 }
