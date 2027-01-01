@@ -124,7 +124,7 @@ test("constructor reveal is idempotent when the panel is already active", async 
 });
 
 test("constructor ready reads one catalog with or without packages and negotiates compact updates", async () => {
-  for (const packages of [false, true]) for (const fieldSynonyms of [false, true]) {
+  for (const packages of [false, true]) for (const fieldSynonyms of [false, true]) for (const constructorFormatting of [false, true]) {
     const { QueryDesigner } = nativeAdapters({ env: { language: "ru" } })("designer");
     const designer = Object.assign(Object.create(QueryDesigner.prototype), { text: key => key });
     const messages = [], catalogs = [];
@@ -133,7 +133,7 @@ test("constructor ready reads one catalog with or without packages and negotiate
       async catalog(query) { catalogs.push(query); return { tables: [] }; },
       async locate() { return { statement: 0 }; },
       async action() { core.model = { ...core.model, revision: "2" }; } };
-    const view = { binding: { current: true, core }, busy: false, statement: 0, locationSerial: 0, browsed: new Map(),
+    const view = { binding: { current: true, core, source: { constructorFormatting } }, busy: false, statement: 0, locationSerial: 0, browsed: new Map(),
       panel: { webview: { async postMessage(message) { messages.push(message); return delivered; } } } };
     const ready = { type: "ready", incremental: true };
     await designer.receive(view, ready);
@@ -145,6 +145,7 @@ test("constructor ready reads one catalog with or without packages and negotiate
     assert.equal(messages[0].type, "model");
     assert.ok(messages[0].labels && messages[0].metadata);
     assert.equal(messages[0].fieldLanguage, "ru");
+    assert.equal(messages[0].features.constructorFormatting, constructorFormatting);
     await designer.receive(view, { type: "locate", revision: "1", target: {}, navigate: false });
     assert.equal(JSON.stringify(messages[1]), '{"type":"busy"}');
     assert.equal(messages[2].type, "modelUpdate");

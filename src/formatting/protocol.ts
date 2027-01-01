@@ -5,8 +5,8 @@ import { withQueryText, type QueryTextInput } from "../query/text-transfer.js";
 
 export const FORMAT_API_VERSION = { major: 1, minor: 33 } as const;
 
-export type FormatMethod = "format/document" | "format/settingsPreview" | "format/query" | "format/bufferBegin" | "format/bufferAppend" | "format/bufferClose";
-export interface FormatLimits { maxTextBytes: number; maxInlineBytes: number; settingsPreview?: boolean }
+export type FormatMethod = "format/document" | "format/settingsPreview" | "format/query" | "format/constructorQuery" | "format/bufferBegin" | "format/bufferAppend" | "format/bufferClose";
+export interface FormatLimits { maxTextBytes: number; maxInlineBytes: number; settingsPreview?: boolean; constructorDraft?: boolean }
 export interface FormatEndpoint {
   readonly limits: FormatLimits;
   request(method: FormatMethod, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
@@ -23,7 +23,7 @@ export function formatCapabilities(hello: unknown): FormatLimits | undefined {
     || value.planOnly !== true || value.writesOwner !== false || value.document !== true || value.range !== true || value.queryDraft !== true
     || value.formatOnSave !== "opt_in" || !Array.isArray(value.languages) || !value.languages.includes("bsl") || !value.languages.includes("sdbl")
     || !unsigned(value.maxTextBytes) || value.maxTextBytes === 0 || !unsigned(value.maxInlineBytes) || value.maxInlineBytes === 0) invalid();
-  return { maxTextBytes: Math.min(value.maxTextBytes, 4_194_304), maxInlineBytes: Math.min(value.maxInlineBytes, 131_072), ...(value.settingsPreview === true ? { settingsPreview: true } : {}) };
+  return { maxTextBytes: Math.min(value.maxTextBytes, 4_194_304), maxInlineBytes: Math.min(value.maxInlineBytes, 131_072), ...(value.settingsPreview === true ? { settingsPreview: true } : {}), ...(hello.apiVersion.minor >= 162 && value.constructorDraft === true ? { constructorDraft: true } : {}) };
 }
 
 /** Reuse the existing bounded UTF-8 transfer; allocation replies precede cancellation and cleanup. */
@@ -34,7 +34,7 @@ export function withFormatText<T>(endpoint: FormatEndpoint, text: string, use: (
 }
 
 /** Validate the exact snapshot before converting UTF-8 byte boundaries into native UTF-16 offsets. */
-export function formatEdits(value: unknown, text: string, version: number): NativeFormatEdit[] {
+export function formatEdits(value: unknown, text: string, version: number | string): NativeFormatEdit[] {
   const bytes = Buffer.from(text, "utf8");
   if (bytes.toString("utf8") !== text || !isRecord(value) || value.schemaVersion !== 1 || value.version !== String(version)
     || !isRecord(value.plan) || value.plan.schema_version !== 1 || !isSnapshot(value.plan.source_sha256)

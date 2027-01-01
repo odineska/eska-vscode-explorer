@@ -902,9 +902,9 @@ export function createDesignerController(api, root, changed) {
     if(editing?.textBuffer)for(const child of root.querySelectorAll(':scope > *'))if(!child.classList.contains('text-editor'))child.inert=true;
     if(state.preview||state.diff){
       const dialog=element('section',undefined,'action-preview');dialog.setAttribute('aria-label',l.previewChanges);dialog.append(element('h2',state.preview?l.previewChanges:l.diff));
-      const panes=element('div',undefined,'preview-diff');for(const [label,value,range]of [[l.beforeChanges,state.diff?.original??state.model.text,state.diff?.change?.beforeUtf16],[l.afterChanges,state.preview?.text??state.model.text,state.diff?.change?.afterUtf16]]){const pane=element('div'),pre=element('pre');pre.tabIndex=0;markedText(pre,value,range);pane.append(element('h3',label),pre);panes.append(pane);}dialog.append(panes);
-      if(state.preview)dialog.append(button(l.acceptChanges,()=>{pendingEdit=editing?structuredClone(editing):undefined;editing=undefined;post({type:'applyPreview'});},null,'preview-accept'));
-      const close=()=>post({type:state.preview?'cancelPreview':'cancelDiff'});dialog.append(button(l.close,close,null,state.preview?'preview-cancel':'diff-close'));mountDialog(root,dialog,close);
+      const panes=element('div',undefined,'preview-diff');for(const [label,value,range]of [[l.beforeChanges,state.diff?.original??state.model.text,state.diff?.change?.beforeUtf16],[l.afterChanges,state.preview?.text??state.model.text,state.diff?.change?.afterUtf16]]){const pane=element('div'),pre=element('pre');pre.tabIndex=0;syntaxText(pre,value,range);pane.append(element('h3',label),pre);panes.append(pane);}dialog.append(panes);
+      const close=()=>post({type:state.preview?'cancelPreview':'cancelDiff'});dialog.append(button(state.preview?l.dismiss:l.parameterClose,close,null,state.preview?'preview-cancel':'diff-close'));
+      if(state.preview)dialog.append(button(l.acceptChanges,()=>{pendingEdit=editing?structuredClone(editing):undefined;editing=undefined;post({type:'applyPreview'});},null,'preview-accept'));mountDialog(root,dialog,close);
     }
 
     for (const dialog of root.querySelectorAll(':scope > .expression, :scope > .text-editor, :scope > .action-preview')) dialog.classList.add('eska-dialog');

@@ -88,11 +88,14 @@ body.vscode-high-contrast [role=separator], body.vscode-high-contrast-light [rol
 .union-matrix td, .union-matrix th { border: 1px solid var(--vscode-panel-border); padding: 2px 4px; min-width: 100px; max-width: 260px; }
 .union-matrix button { display: block; width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .union-matrix tr[aria-selected=true] { background: var(--vscode-list-inactiveSelectionBackground); }
-.action-preview { position: fixed; inset: 24px; z-index: 20; background: var(--vscode-editor-background); border-color: var(--vscode-focusBorder); display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; overflow: auto; }
+.action-preview { position: fixed; inset: 24px; z-index: 20; background: var(--vscode-editor-background); border-color: var(--vscode-focusBorder); display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px; overflow: hidden; padding: 12px; }
 .action-preview h2, .action-preview .preview-diff { grid-column: 1 / -1; }
-.preview-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; flex: 1 1 100%; min-height: 0; }
-.preview-diff > div { min-width: 0; overflow: auto; }
-.preview-diff pre { white-space: pre; max-height: 65vh; overflow: auto; }
+.preview-diff { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; width: 100%; min-height: 0; }
+.preview-diff > div { display:flex;flex-direction:column;min-width:0;min-height:0;border:1px solid var(--eska-border);overflow:hidden; }
+.preview-diff h3{margin:0;padding:8px;border-bottom:1px solid var(--eska-border);font-size:12px;background:var(--vscode-sideBar-background,var(--vscode-editor-background));}
+.preview-diff pre { flex:1;min-height:0;margin:0;padding:8px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;overflow:auto;font:var(--vscode-editor-font-size,13px)/1.5 var(--vscode-editor-font-family,monospace); }
+.action-preview .preview-cancel{grid-area:3/2}.action-preview .diff-close,.action-preview .preview-accept{grid-area:3/3}.action-preview .preview-accept{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border-color:transparent}
+@media(max-width:760px){.preview-diff{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}}
 
 .package-tree { padding-left: 18px; margin: 2px 0 6px; list-style: none; }
 .package-tree button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
@@ -323,8 +326,8 @@ main#root { display: block; padding: 0; }
 .workspace-source-tag{background:var(--vscode-list-inactiveSelectionBackground,var(--vscode-editorWidget-background));color:var(--vscode-foreground)}
 .unified .query-preview>*:not(pre){flex:0 0 auto}
 .workspace-data .temporary-definition,.workspace-data .all-fields{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%;text-align:left}
-.workspace-detach svg,.companion-dock svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
-.workspace-detach,.companion-dock{min-width:28px;height:26px;padding:3px}
+.workspace-format svg,.workspace-detach svg,.companion-dock svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+.workspace-format,.workspace-detach,.companion-dock{min-width:28px;height:26px;padding:3px}
 .query-companion{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}
 .query-companion .companion-toolbar{flex:none;margin:0;padding:6px;align-items:center}
 .query-companion .companion-text{flex:1;min-height:0;min-width:0;margin:0;padding:12px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:var(--vscode-editor-font-size,13px)/1.55 var(--vscode-editor-font-family,monospace)}

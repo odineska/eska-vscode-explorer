@@ -1,7 +1,7 @@
-import { withFormatText, type FormatEndpoint } from "../formatting/protocol.js";
+import { withFormatText, formatEdits, type FormatEndpoint } from "../formatting/protocol.js";
 import { withQueryText, type QueryTextInput } from "./text-transfer.js";
 import { sourceCommentState, type SourceCommentState } from "./comments.js";
-import { QueryConstructor, type ConstructorMethod } from "./constructors.js";
+import { QueryConstructor, type ConstructorMethod, type ConstructorModel } from "./constructors.js";
 import { ExplorerError, isRecord, isToken } from "../protocol.js";
 import { querySnapshot, type QueryDocument } from "./client.js";
 import { QueryLanguageProjection } from "./projections.js";
@@ -30,6 +30,8 @@ export class QuerySessions {
     if (!endpoint) throw new ExplorerError("incompatible");
     return { limits: endpoint.limits, request: (method, params, signal) => endpoint.request(method, { ...this.context(), ...params }, signal) };
   }
+
+  get constructorFormatting(): boolean { return this.endpoint.formatting?.limits.constructorDraft === true; }
 
   /** The language adapter can use only an explicitly negotiated immutable projection contract. */
   get projectionLimits() { return this.endpoint.sessions?.capabilities.projections; }
@@ -128,6 +130,23 @@ export class QuerySourceSession {
       }, signal), signal);
       return { record: this.current.record, plan };
     }).then(result => result.plan);
+  }
+
+  get constructorFormatting(): boolean { return this.client.constructorFormatting; }
+
+  /** Format the exact exclusive model; no text upload, checkpoint, or native edit. */
+  async formatConstructor(model: Readonly<ConstructorModel>, formatter: string, signal: AbortSignal): Promise<string> {
+    const endpoint=this.client.formattingEndpoint();
+    if(!endpoint.limits.constructorDraft||!model.writable)throw new ExplorerError("incompatible");
+    const plan=await endpoint.request("format/constructorQuery",{
+      querySessionId:this.current.querySessionId,constructorId:model.id,revision:model.revision,version:model.revision,userReadOnly:false,
+      formatter:{value:formatter,encoding:"utf-8"},
+    },signal);
+    const edits=formatEdits(plan,model.text,model.revision);
+    if(!edits.length)return model.text;
+    const pieces:string[]=[];let start=0;
+    for(const edit of edits){pieces.push(model.text.slice(start,edit.start),edit.text);start=edit.end;}
+    pieces.push(model.text.slice(start));return pieces.join("");
   }
 
   /** The same source session acquires the canonical draft lock and exposes its portable visual model. */

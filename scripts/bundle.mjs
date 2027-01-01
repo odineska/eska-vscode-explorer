@@ -4,6 +4,7 @@ import solid from "@solidjs/babel-plugin";
 import { readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { packMessages } from "./pack-messages.mjs";
 import { packFontMetrics } from "../webview/forms/font-metrics-packing.mjs";
 
 const raster = JSON.parse(await readFile("resources/forms/native-text/manifest.json", "utf8"));
@@ -16,7 +17,12 @@ const bundleOptions = { bundle: true, metafile: true, legalComments: "inline", m
 const result = await build({ ...bundleOptions, entryPoints: ["src/extension.ts"], outfile: "out/extension.js",
   // Keep function and class names available in extension-host stack traces.
   minifyIdentifiers: true, keepNames: true, charset: "utf8",
-  platform: "node", target: "node22", format: "cjs", external: ["vscode"] });
+  platform: "node", target: "node22", format: "cjs", external: ["vscode"],
+  plugins: [{name:"packed-localization",setup(builder){
+    builder.onLoad({filter:/[\\/]src[\\/]messages\.ts$/},async args=>({
+      contents:packMessages(await readFile(args.path,"utf8")).code,loader:"ts",
+    }));
+  }}] });
 const browserOptions = { ...bundleOptions, outdir: "out", minifyIdentifiers: true, charset: "utf8",
   platform: "browser", target: "chrome140", format: "iife",
   loader: { ".ttf": "file", ".wasm": "file" }, assetNames: "form-fonts/[name]-[hash]",

@@ -23,6 +23,14 @@ test('formatter capability requires API 1.33 and an independent plan-only compon
     const bad = structuredClone(value); broken(bad); assert.throws(() => formatCapabilities(bad));
   }
   assert.equal(formatCapabilities({ capabilities: {} }), undefined);
+  const constructor = structuredClone(value);
+  constructor.capabilities.formatting.constructorDraft = true;
+  constructor.apiVersion.minor = 161;
+  assert.equal(formatCapabilities(constructor).constructorDraft,undefined);
+  constructor.apiVersion.minor = 162;
+  assert.equal(formatCapabilities(constructor).constructorDraft,true);
+  delete constructor.capabilities.formatting.constructorDraft;
+  assert.equal(formatCapabilities(constructor).constructorDraft,undefined);
 });
 
 /** The adapter converts transport coordinates only; it never computes formatting or guesses invalid Unicode boundaries. */
@@ -31,6 +39,7 @@ test('UTF-8 formatter edits map BOM, CRLF, Cyrillic and supplementary Unicode in
   const start = Buffer.byteLength(text.slice(0, prefix));
   assert.deepEqual(formatEdits(reply(text, [{ range: { start, end: start + 1 }, text: ' = ' }]), text, 1), [{ start: prefix, end: prefix + 1, text: ' = ' }]);
   const valid = reply(text, [{ range: { start, end: start + 1 }, text: ' = ' }]);
+  assert.deepEqual(formatEdits(reply(text, [{range:{start,end:start+1},text:' = '}],'9007199254740993'),text,'9007199254740993'),[{start:prefix,end:prefix+1,text:' = '}]);
   for (const broken of [v => v.version = '2', v => v.plan.source_sha256 = '0'.repeat(64),
     v => v.plan.edits[0].range.start = 1, v => v.plan.edits.push(v.plan.edits[0]),
     v => v.plan.formatted_range.end--, v => v.plan.edits[0].text = '\ud800']) {

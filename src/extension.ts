@@ -224,7 +224,10 @@ class Explorer implements vscode.TreeDataProvider<Element>, vscode.Disposable {
       uri => this.support.settleWorkspaceReadonlyRule(uri));
     this.formatting = new FormattingService(String(context.extension.packageJSON.version), this.queries, this.tooling, (text, level) => this.output[level ?? "info"](text));
     this.language.attachQueries(new QueryLanguage(this.queries, value => this.output.warn(value)));
-    this.queryDesigner = new QueryDesigner(context, this.queries, value => this.output.warn(value));
+    this.queryDesigner = new QueryDesigner(context, this.queries, value => this.output.warn(value), async (uri,signal)=>{
+      const configured=vscode.workspace.getConfiguration("eska.explorer",uri).get("formatterExecutable","eska-fmt");
+      return (await this.tooling.ensureFormatter(signal,true,configured))?.path;
+    });
     this.formPreview = new FormPreviewService(context, this.connection, () => this.tree, async () => { if (!this.tree) await this.connect(false); return this.tree; },
       () => this.language.selectedApplication, () => this.treeLanguage, path => this.support.resolveUri(path),
       uri => this.support.settleWorkspaceReadonlyRule(uri), value => this.output.warn(value));

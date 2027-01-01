@@ -13,6 +13,7 @@ interface Companion { panel: vscode.WebviewPanel; ready: boolean; moved: boolean
 
 interface View {
   companion?: Companion;
+  uri: vscode.Uri; formatting?: AbortController;
   panel: vscode.WebviewPanel; binding: NativeQueryConstructor; busy: boolean; ending: boolean; failedApply: boolean;
   metadataRevision?: number; metadataValues?: unknown[];
   incremental?: boolean;
@@ -34,7 +35,8 @@ export class QueryDesigner implements vscode.Disposable {
   private disposed = false;
   private readonly changes: vscode.Disposable;
 
-  constructor(private readonly context: vscode.ExtensionContext, private readonly tabs: QueryTabs, private readonly log: (text: string) => void) {
+  constructor(private readonly context: vscode.ExtensionContext, private readonly tabs: QueryTabs, private readonly log: (text: string) => void,
+    private readonly formatter: (uri:vscode.Uri,signal:AbortSignal)=>Promise<string|undefined>) {
     this.changes = tabs.onDidChangeLanguage(uri => {
       for (const [key, view] of this.views) if (!view.ending && (!uri || uri.toString() === key)) {
         void this.publish(view).catch(error => this.log(`constructor_state ${String(error)}`));
@@ -58,14 +60,15 @@ export class QueryDesigner implements vscode.Disposable {
     const roots = [vscode.Uri.joinPath(this.context.extensionUri, "resources", "shared"), vscode.Uri.joinPath(this.context.extensionUri, "out")];
     const panel = vscode.window.createWebviewPanel("eska.queryConstructor", this.text("constructorTitle"), vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: roots });
-    const view: View = { panel, binding, busy: false, ending: false, failedApply: false, statement: 0, locationSerial:0, browsed: new Map() }; this.views.set(uri.toString(), view);
+    const view: View = { uri, panel, binding, busy: false, ending: false, failedApply: false, statement: 0, locationSerial:0, browsed: new Map() }; this.views.set(uri.toString(), view);
     binding.onReveal(() => { if (!view.ending && !this.disposed && !panel.active) panel.reveal(); });
     panel.webview.html = this.html(panel.webview);
-    panel.webview.onDidReceiveMessage(value => { void this.receive(view, value).catch(error => this.failure(view, error)); });
+    panel.webview.onDidReceiveMessage(value => { void this.receive(view, value).catch(error => {if(!view.ending)return this.failure(view,error);}); });
     panel.onDidDispose(() => {
       this.views.delete(uri.toString());
+      const ending=view.ending;view.ending=true;view.formatting?.abort();
       const companion=view.companion;delete view.companion;companion?.panel.dispose();
-      if (!view.ending) void binding.cancel().catch(error => this.log(`constructor_close ${String(error)}`));
+      if (!ending) void binding.cancel().catch(error => this.log(`constructor_close ${String(error)}`));
     });
   }
 
@@ -100,7 +103,7 @@ export class QueryDesigner implements vscode.Disposable {
     if(['cancelPreview','cancelDiff','closeComments','closeParameters'].includes(String(value.type))){if(value.type==='cancelPreview')delete view.preview;else if(value.type==='cancelDiff')delete view.diff;else if(value.type==='closeParameters')delete view.parameterView;else delete view.comments;await this.publish(view);return;}
     if (!view.binding.current || view.failedApply) throw new ExplorerError("sourceChanged");
     const revision=view.binding.core.model.revision;
-    if(['action','preview','apply','locate','textDiff','comments','queryParameters','joinFields'].includes(String(value.type))&&value.revision!==revision)throw new ExplorerError('obsolete');
+    if(['action','preview','apply','locate','textDiff','comments','queryParameters','joinFields','format'].includes(String(value.type))&&value.revision!==revision)throw new ExplorerError('obsolete');
     if((view.preview||view.diff)&&!['applyPreview','cancelPreview','cancelDiff','cancel'].includes(String(value.type)))return;
     view.busy = true;
     try {
@@ -108,7 +111,20 @@ export class QueryDesigner implements vscode.Disposable {
         if (view.incremental && view.sent?.delivered) await view.panel.webview.postMessage({ type: "busy" });
         else await this.publish(view);
       }
-      if(value.type==='locate'&&isRecord(value.target)){
+      if(value.type==="format"){
+        if(!view.binding.source.constructorFormatting||!view.binding.core.model.writable)return;
+        const controller=new AbortController();view.formatting=controller;
+        try{
+          const model=view.binding.core.model,formatter=await this.formatter(view.uri,controller.signal);
+          if(!formatter||controller.signal.aborted)return;
+          const text=await view.binding.source.formatConstructor(model,formatter,controller.signal);
+          if(controller.signal.aborted)return;
+          if(!view.binding.current||view.binding.core.model.revision!==revision)throw new ExplorerError("obsolete");
+          if(text===model.text){void vscode.window.showInformationMessage(this.text("constructorFormatUnchanged"));return;}
+          const action:ConstructorAction={kind:"setText",text,editorNormalized:true};
+          view.preview={action,model:await view.binding.core.preview(action,revision),baseRevision:revision};
+        }finally{delete view.formatting;}
+      }else if(value.type==='locate'&&isRecord(value.target)){
         const location=await view.binding.core.locate(value.target as unknown as TextTarget);view.location={...location,revision,serial:++view.locationSerial,navigate:value.navigate!==false};
         if(view.location.navigate){view.statement=location.statement;await this.refreshFields(view);}
       }else if(value.type==='textDiff'){view.diff=await view.binding.core.diff();view.diffRevision=revision;
@@ -308,7 +324,7 @@ export class QueryDesigner implements vscode.Disposable {
   /** Availability explanations are presentation; all eligibility comes from the core DTO. */
   private staticPresentation(view: View) {
     const labels: Record<string, string> = {};
-    for (const name of "apply cancel add edit remove up down text expression submit fields sources joins conditions group order statement notice empty inner left right full tablesFields database tables selectedFields fieldSearch resultSearch fieldsSelected addSelectedFields noMatchingFields search find more allFields noTables noFields metadataUnavailable metadataFailed alias aggregate noAggregate sum count minimum maximum average leftField rightField rightValue comparison ascending descending direction rawExpression visualEditor groupFields aggregateFields noRows comparisonLike comparisonIn comparisonInHierarchy limitedContext categoryCatalog categoryDocument categoryEnum categoryInformationRegister categoryAccumulationRegister categoryAccountingRegister categoryCalculationRegister categoryChartOfAccounts categoryChartOfCharacteristicTypes categoryChartOfCalculationTypes categoryExchangePlan categoryBusinessProcess categoryTask categoryDocumentJournal unions totals totalGroups overall autoTotals nested editNested backParent branch unionAll unionDistinct addUnion unionMismatch parameters noParameters hierarchy onlyHierarchy noHierarchy periods noPeriods periodBegin periodEnd second minute hour day week tenDays month quarter halfYear year parameterPeriod parameterBeginPeriod parameterEndPeriod parameterPeriodicity parameterComplementMethod parameterCondition parameterAccountCondition parameterExtraDimensions parameterCorrespondingAccountCondition parameterCorrespondingExtraDimensions parameterDebitAccountCondition parameterDebitExtraDimensions parameterCreditAccountCondition parameterCreditExtraDimensions parameterOrder parameterTop parameterMainDimensions parameterBaseDimensions parameterSlices leftTable rightTable joinKind ok query dismiss previous next indexes textTools editText diff showInText findInModel previousFragment nextFragment textLimit settings distinct allowed top autoOrder forUpdate lockSources lockAllHint openDefinition scopePath alignUnion previewChanges acceptChanges beforeChanges afterChanges editPredicate booleanAll booleanAny booleanNot between isNull conditionKind rangeBegin rangeEnd moveHaving moveWhere insertField fieldTarget fieldInsertMode fieldInsertAtCursor fieldReplaceExpression fieldMatches joinAliasForFields loadJoinFields sliceLastFilterHint copy selection selectAll comments workspace workspaceData workspacePackage workspacePackageSettings workspaceResult workspaceAggregate workspaceGraph workspaceList workspaceNoJoins workspaceBound workspaceAllMetadata workspaceOperator workspaceSourcesJoins workspaceAdditional workspaceSections workspaceApply workspaceDiagnostics workspaceNoIssues detachPreview dockPreview queryParameters parameterClose parameterBack parameterPreviousPage parameterNextPage parameterOccurrences noQueryParameters addSourceField working opened toggleCatalog toggleTable sections resizePanes resizeText addSection dcs dcsSelect dcsWhere dcsOptionalSource dcsParameter dcsVirtualFilter dcsOpaque dcsChildren dcsEnabled dcsNotice totalSection addTotalSection having packages temporaryTable destination setDestination addStatement destroyTable packageIssue index categoryTemporaryTable".split(" ")) {
+    for (const name of "apply cancel add edit remove up down text expression submit fields sources joins conditions group order statement notice empty inner left right full tablesFields database tables selectedFields fieldSearch resultSearch fieldsSelected addSelectedFields noMatchingFields search find more allFields noTables noFields metadataUnavailable metadataFailed alias aggregate noAggregate sum count minimum maximum average leftField rightField rightValue comparison ascending descending direction rawExpression visualEditor groupFields aggregateFields noRows comparisonLike comparisonIn comparisonInHierarchy limitedContext categoryCatalog categoryDocument categoryEnum categoryInformationRegister categoryAccumulationRegister categoryAccountingRegister categoryCalculationRegister categoryChartOfAccounts categoryChartOfCharacteristicTypes categoryChartOfCalculationTypes categoryExchangePlan categoryBusinessProcess categoryTask categoryDocumentJournal unions totals totalGroups overall autoTotals nested editNested backParent branch unionAll unionDistinct addUnion unionMismatch parameters noParameters hierarchy onlyHierarchy noHierarchy periods noPeriods periodBegin periodEnd second minute hour day week tenDays month quarter halfYear year parameterPeriod parameterBeginPeriod parameterEndPeriod parameterPeriodicity parameterComplementMethod parameterCondition parameterAccountCondition parameterExtraDimensions parameterCorrespondingAccountCondition parameterCorrespondingExtraDimensions parameterDebitAccountCondition parameterDebitExtraDimensions parameterCreditAccountCondition parameterCreditExtraDimensions parameterOrder parameterTop parameterMainDimensions parameterBaseDimensions parameterSlices leftTable rightTable joinKind ok query dismiss previous next indexes textTools editText diff showInText findInModel previousFragment nextFragment textLimit settings distinct allowed top autoOrder forUpdate lockSources lockAllHint openDefinition scopePath alignUnion previewChanges acceptChanges beforeChanges afterChanges editPredicate booleanAll booleanAny booleanNot between isNull conditionKind rangeBegin rangeEnd moveHaving moveWhere insertField fieldTarget fieldInsertMode fieldInsertAtCursor fieldReplaceExpression fieldMatches joinAliasForFields loadJoinFields sliceLastFilterHint copy selection selectAll comments workspace workspaceData workspacePackage workspacePackageSettings workspaceResult workspaceAggregate workspaceGraph workspaceList workspaceNoJoins workspaceBound workspaceAllMetadata workspaceOperator workspaceSourcesJoins workspaceAdditional workspaceSections workspaceApply workspaceDiagnostics workspaceNoIssues detachPreview dockPreview formatQuery queryParameters parameterClose parameterBack parameterPreviousPage parameterNextPage parameterOccurrences noQueryParameters addSourceField working opened toggleCatalog toggleTable sections resizePanes resizeText addSection dcs dcsSelect dcsWhere dcsOptionalSource dcsParameter dcsVirtualFilter dcsOpaque dcsChildren dcsEnabled dcsNotice totalSection addTotalSection having packages temporaryTable destination setDestination addStatement destroyTable packageIssue index categoryTemporaryTable".split(" ")) {
       labels[name] = this.text(`constructor${name[0]!.toUpperCase()}${name.slice(1)}` as MessageKey);
     }
     labels.close=this.text("constructorCloseInput");
@@ -317,7 +333,7 @@ export class QueryDesigner implements vscode.Disposable {
     reasons.union_field_count = this.text("constructorUnionMismatch");
     reasons.filtered_order = this.text("constructorFilteredOrder");
     const features = view.binding.core.limits;
-    return { labels, reasons, fieldLanguage: vscode.env.language, maxExpression: features.maxExpression, visual: features.visual === true, features };
+    return { labels, reasons, fieldLanguage: vscode.env.language, maxExpression: features.maxExpression, visual: features.visual === true, features: {...features, constructorFormatting:view.binding.source.constructorFormatting} };
   }
 
   /** Technical reasons stay in diagnostics; query text is never put into an executable error payload. */
@@ -325,7 +341,7 @@ export class QueryDesigner implements vscode.Disposable {
     const reason = error instanceof ExplorerError ? String(error.details?.reason ?? "") : "";
     this.log(`constructor_error ${reason || (error instanceof ExplorerError ? error.code : "io")}`);
     const text = this.text(error instanceof ExplorerError && error.code==="obsolete" ? "constructorModelChanged" : view.failedApply ? "constructorReceiptFailed" : error instanceof ExplorerError && error.code === "sourceChanged" ? "constructorChanged"
-      : reason === "constructor_limit" ? "constructorLimit" : reason === "user_read_only" ? "queryReadonly" : "constructorInvalid");
+      : error instanceof ExplorerError && error.domain === "formatting_failed" ? "formatFailed" : reason === "constructor_limit" ? "constructorLimit" : reason === "user_read_only" ? "queryReadonly" : "constructorInvalid");
     await view.panel.webview.postMessage({ type: "error", text });
   }
 
@@ -353,7 +369,7 @@ export class QueryDesigner implements vscode.Disposable {
     this.disposed = true;
     this.changes.dispose();
     await Promise.allSettled(this.openings.values());
-    await Promise.allSettled([...this.views.values()].map(async view => { view.ending = true; await view.binding.abandon(); view.panel.dispose(); }));
+    await Promise.allSettled([...this.views.values()].map(async view => { view.ending = true; view.formatting?.abort(); await view.binding.abandon(); view.panel.dispose(); }));
     this.views.clear();
   }
 
