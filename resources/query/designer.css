@@ -192,3 +192,5 @@ main#root { display: block; padding: 0; }
 
 /* The catalogue search must stay reachable when hundreds of sources are scrolled. */
 .classic-workspace .database > .search { position: sticky; top: 30px; flex: 0 0 auto; z-index: 2; background: var(--vscode-editor-background); }
+
+.virtual-parameters .slice-last-filter-hint { display:block; margin:4px 0 2px; color:var(--vscode-descriptionForeground); line-height:1.4; }

@@ -1,5 +1,6 @@
 /* This renderer owns presentation only. ESKA supplies metadata, bindings, syntax and every accepted model. */
 import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus,selectJoinedCatalog} from '../../out/query/field-selection.js';
+import { showSliceLastFilterHint } from '../../out/query/virtual-parameters.js';
 import { iconElement } from '../../webview/ui/icons.mjs';
 import { ConstructorLayout } from './layout.mjs';
 import { itemTable } from './items.mjs';
@@ -628,6 +629,10 @@ export function createDesignerController(api, root, changed) {
       node.addEventListener("input", () => { while (value.parameters.length <= index) value.parameters.push(""); value.parameters[index] = node.value; });
       const choices = element("datalist"); choices.id = list;
       for (const choice of parameter.choices ?? []) { const option = element("option"); option.value = name(choice); choices.append(option); } cell.append(choices);
+      if(showSliceLastFilterHint(value.table,detail,parameter)){
+        const hint=element('small',l.sliceLastFilterHint,'slice-last-filter-hint');hint.id=`slice-last-filter-hint-${index}`;
+        node.setAttribute('aria-describedby',hint.id);cell.append(hint);
+      }
     }
     form.append(table);
   }
