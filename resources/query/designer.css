@@ -182,3 +182,10 @@ main#root { display: block; padding: 0; }
 .comment-list { position: fixed; right: 8px; bottom: 52px; z-index: 10; width: min(640px, calc(100% - 16px)); max-height: 40vh; padding: 10px; }
 .comment-list h2 { margin: 0 0 6px; font-size: 1em; }
 .field-search-controls{display:flex;align-items:center;gap:4px;position:sticky;top:25px;z-index:2;background:var(--vscode-editor-background);margin:0 0 5px;padding:3px 0}.field-search-controls input{flex:1;min-width:0;width:100%}.field-selection-status{flex:none;white-space:nowrap;font-size:11px}.field-search-controls button{flex:none}.field-choice[hidden],.field-no-matches[hidden]{display:none!important}.field-choice:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}
+
+.expression-picker-controls { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:4px 8px; align-items:end; margin:6px 0; }
+.expression-picker-controls label { min-width:0; display:flex; flex-direction:column; gap:3px; }
+.expression-picker-controls input,.expression-picker-controls select { min-width:0; width:100%; }
+.expression-match-status { align-self:center; font-size:11px; }
+.expression-choices { max-height:min(28vh,250px); display:flex; flex-direction:column; flex-wrap:nowrap; gap:0; }
+.expression-choices button { flex:none; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
