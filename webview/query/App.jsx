@@ -53,12 +53,37 @@ export function ConstructorApp(props) {
     </Toolbar></Show>;
   }
 
+  function ParameterNavigation(){
+    const value=()=>view().state.parameterView;
+    const read=(offset=0,name)=>controller.post({type:'queryParameters',offset,...(name===undefined?{}:{name})});
+    return <Show when={value()}>
+      <section class="query-parameter-panel" aria-label={labels().queryParameters}>
+        <Toolbar label={labels().queryParameters}>
+          <Show when={value().name!==undefined} fallback={<strong>{labels().queryParameters} ({value().page.total})</strong>}>
+            <Button quiet class="parameter-back" disabled={locked()} onClick={()=>read()}>{labels().parameterBack}</Button>
+            <strong>&amp;{value().name} · {labels().parameterOccurrences}: {value().page.total}</strong>
+          </Show>
+          <Button quiet class="parameter-close" disabled={locked()} onClick={()=>controller.post({type:'closeParameters'})}>{labels().parameterClose}</Button>
+        </Toolbar>
+        <div class="query-parameter-list">
+          <For each={value().page.names}>{item=><Button quiet class="parameter-name" disabled={locked()} onClick={()=>read(0,item.name)}>&amp;{item.name} ({item.count})</Button>}</For>
+          <For each={value().page.occurrences}>{(hit,index)=><Button quiet class="parameter-occurrence" disabled={locked()||hit.statement===null} onClick={()=>controller.post({type:'locate',target:{kind:'range',range:hit.range},navigate:false})}>{value().offset+index()+1}. {view().state.model.text.slice(hit.utf16.start,hit.utf16.end)} · {labels().statement} {hit.statement===null?'—':hit.statement+1}</Button>}</For>
+          <Show when={!value().page.total}><p class="empty">{labels().noQueryParameters}</p></Show>
+        </div>
+        <Show when={value().offset>0||value().page.nextOffset!==null}><Toolbar label={labels().queryParameters}>
+          <Button quiet class="parameter-prev" disabled={locked()||!value().offset} onClick={()=>read(Math.max(0,value().offset-128),value().name)}>{labels().parameterPreviousPage}</Button>
+          <Button quiet class="parameter-next" disabled={locked()||value().page.nextOffset===null} onClick={()=>read(value().page.nextOffset,value().name)}>{labels().parameterNextPage}</Button>
+        </Toolbar></Show>
+      </section>
+    </Show>;
+  }
+
   createEffect(() => ({ current: view(), body: panes() }), ({ current, body }) => {
     if (!current) return;
     const paint = `${current.state.model.revision}:${current.state.location?.serial ?? ''}`;
     if (paint !== lastPaint) {
       if (text) controller.paintText(text);
-      if (fullText) controller.paintText(fullText);
+      if (fullText) { controller.paintText(fullText); if(current.page==='text'&&current.state.parameterView&&current.state.location)queueMicrotask(()=>fullText?.querySelector('mark')?.scrollIntoView({block:'nearest',inline:'nearest'})); }
       lastPaint = paint;
     }
     let pending = true;
@@ -115,9 +140,11 @@ export function ConstructorApp(props) {
             <Toolbar label={labels().textTools}>
               <Button class="edit-query-text" disabled={!view().state.model.writable || !view().state.features.linkedText} onClick={() => controller.editText()}>{labels().editText}</Button>
               <Button class="query-diff" disabled={!view().state.features.linkedText} onClick={() => controller.post({type:'textDiff'})}>{labels().diff}</Button>
+              <Show when={view().state.features.parameterNavigation}><Button class="query-parameters" onClick={()=>controller.post({type:'queryParameters'})}>{labels().queryParameters}</Button></Show>
               <Button class="query-comments" disabled={!view().state.features.linkedText} onClick={() => controller.post({type:'comments'})}>{labels().comments}</Button>
             </Toolbar>
             <TextNavigation target={() => fullText} />
+            <ParameterNavigation />
             <pre ref={node => { fullText = node; queueMicrotask(() => controller.paintText(node)); }} id="query-full-text" tabIndex="0" onDblClick={event => locate(event.currentTarget)} />
           </section>
         </Show>

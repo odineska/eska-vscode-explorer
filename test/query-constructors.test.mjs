@@ -79,6 +79,15 @@ test("advanced constructor capabilities reject partial or older negotiation", ()
   }
 });
 
+/** Parameter inspection is supported only when the exact text-range contract is negotiated. */
+test("parameter navigation requires minor 161 and linked text", () => {
+  const value = {...capability,visualExpressions:true,metadataCatalog:true,linkedText:true,textBuffer:true,maxTextBytes:8388608,textValidation:"structural",parameterNavigation:true};
+  for (const [minor,change] of [[160,{}],[161,{linkedText:undefined,textBuffer:undefined}],[161,{parameterNavigation:false}]]) {
+    assert.throws(()=>constructorCapabilities({apiVersion:{major:1,minor},capabilities:{queryConstructor:{...value,...change}}}),{code:"protocolInvalid"});
+  }
+  assert.equal(constructorCapabilities({apiVersion:{major:1,minor:161},capabilities:{queryConstructor:value}}).parameterNavigation,true);
+});
+
 /** Optional synonyms are a presentation-only extension of the qualified metadata catalog. */
 test("catalog field synonyms require explicit minor 160 negotiation", () => {
   const value = { ...capability, visualExpressions: true, metadataCatalog: true, fieldSynonyms: true };
@@ -296,6 +305,18 @@ for (const locale of ["ru-RU", "en-US"]) {
     const item = constructor.model.statements[0].clauses[0].items[0];
     assert.equal(item.expression, null); assert.equal(item.visual, null); assert.equal(item.unavailable.replace, "expression_too_large");
     await constructor.cancel(); assert.equal(f.source.record.draft, text);
+  });
+  test(`real parameter navigation is read-only and paged with exact UTF-16 ranges (${locale})`, {skip:!executable}, async t=>{
+    const f=await fixture(t,locale), original='SELECT &Дата AS A, "😀 &not" AS B, &дата AS C, &Sum AS D', disk=await readFile(f.files.module);
+    await f.store.saveDraft(f.source.record.id,original);
+    const core=await f.source.openConstructor();
+    if(!core.limits.parameterNavigation){await assert.rejects(core.parameters(),{code:"incompatible"});await core.cancel();return;}
+    const names=await core.parameters(0,1);assert.deepEqual(names.names,[{name:"Sum",count:1}]);assert.equal(names.nextOffset,1);
+    const hits=await core.parameters(0,1,"ДАТА");assert.equal(hits.total,2);assert.equal(hits.nextOffset,1);
+    const next=await core.parameters(1,1,"Дата");assert.equal(next.nextOffset,null);
+    assert.equal(original.slice(next.occurrences[0].utf16.start,next.occurrences[0].utf16.end),"&дата");
+    await assert.rejects(core.parameters(0,129),{code:"protocolInvalid"});
+    assert.equal(core.model.text,original);await core.cancel();assert.equal(f.source.record.draft,original);assert.deepEqual(await readFile(f.files.module),disk);
   });
   test(`real visual metadata selection uses core-qualified fields and keeps source/checkpoint unchanged (${locale})`, { skip: !executable }, async t => {
     const f = await fixture(t, locale), original = f.source.record.draft, disk = await readFile(f.files.module);

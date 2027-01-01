@@ -9,7 +9,7 @@ export const PACKAGE_CLAUSES = [...CLAUSES, "into", "destroy", "index"] as const
 export const HAVING_CLAUSES = [...PACKAGE_CLAUSES, "having"] as const;
 export type ConstructorClauseKind = typeof HAVING_CLAUSES[number];
 export type ConstructorMethod = "query/constructorOpen" | "query/constructorPlan" | "query/constructorModel" | "query/constructorAction" | "query/constructorFinish" | "query/constructorCancel" | "query/constructorCatalog" | "query/constructorPreview" | "query/constructorLocate" | "query/constructorText";
-export interface ConstructorLimits { maxExpression: number; maxModel: number; visual?: boolean; fieldSynonyms?: boolean; virtualTables?: boolean; nestedQueries?: boolean; unions?: boolean; totals?: boolean; packages?: boolean; having?: boolean; totalSections?: boolean; maxTotalSections?: number; dcs?: boolean; bulkItems?: boolean; maxBulkItems?: number; addSourceFields?: boolean; predicates?: boolean; unionMatrix?:boolean; actionPreview?:boolean; packageTree?:boolean; copyStatement?:boolean; modifiers?:boolean;maxTop?:number;maxLockSources?:number; linkedText?:boolean;textBuffer?:boolean;maxTextBytes?:number }
+export interface ConstructorLimits { maxExpression: number; maxModel: number; visual?: boolean; fieldSynonyms?: boolean; parameterNavigation?: boolean; virtualTables?: boolean; nestedQueries?: boolean; unions?: boolean; totals?: boolean; packages?: boolean; having?: boolean; totalSections?: boolean; maxTotalSections?: number; dcs?: boolean; bulkItems?: boolean; maxBulkItems?: number; addSourceFields?: boolean; predicates?: boolean; unionMatrix?:boolean; actionPreview?:boolean; packageTree?:boolean; copyStatement?:boolean; modifiers?:boolean;maxTop?:number;maxLockSources?:number; linkedText?:boolean;textBuffer?:boolean;maxTextBytes?:number }
 export interface ConstructorSelection { statement: number; clause: number; item: number }
 export type Comparison = "equal" | "notEqual" | "less" | "lessOrEqual" | "greater" | "greaterOrEqual" | "like" | "in" | "inHierarchy";
 export type Aggregate = "sum" | "count" | "minimum" | "maximum" | "average" | null;
@@ -39,6 +39,7 @@ export type TextTarget = {kind:'item';selection:ConstructorSelection}|{kind:'off
 export interface TextLocation {statement:number;selection:ConstructorSelection|null;range:ByteRange;utf16:ByteRange}
 export interface TextComment {statement:number|null;selection:ConstructorSelection|null;range:ByteRange;utf16:ByteRange}
 export interface CommentPage {comments:TextComment[];total:number;nextOffset:number|null}
+export interface ParameterPage {names:{name:string;count:number}[];occurrences:TextComment[];total:number;nextOffset:number|null}
 export interface TextDiff {original:string;change:{before:ByteRange;after:ByteRange;beforeUtf16:ByteRange;afterUtf16:ByteRange}|null}
 export type ConstructorAction = {kind:'setText';text:string;editorNormalized:boolean}
   | {kind:'setModifiers';statement:number;modifiers:Modifiers}
@@ -149,6 +150,7 @@ export function constructorCapabilities(hello: unknown): ConstructorLimits | und
   for(const key of ['unionMatrix','actionPreview','packageTree','copyStatement'] as const)if(value[key]!==undefined){if(hello.apiVersion.minor<32||value[key]!==true)invalid();flags[key]=true;}
   if(value.modifiers!==undefined){if(hello.apiVersion.minor<32||value.modifiers!==true||value.maxTop!==4294967295||value.maxLockSources!==64)invalid();flags.modifiers=true;flags.maxTop=value.maxTop;flags.maxLockSources=value.maxLockSources;}
   if(value.linkedText!==undefined||value.textBuffer!==undefined){if(hello.apiVersion.minor<32||value.linkedText!==true||value.textBuffer!==true||value.maxTextBytes!==8388608||value.textValidation!=='structural')invalid();flags.linkedText=true;flags.textBuffer=true;flags.maxTextBytes=value.maxTextBytes;}
+  if(value.parameterNavigation!==undefined){if(hello.apiVersion.minor<161||value.parameterNavigation!==true||!flags.linkedText)invalid();flags.parameterNavigation=true;}
   if(value.fieldSynonyms!==undefined){if(hello.apiVersion.minor<160||value.fieldSynonyms!==true)invalid();flags.fieldSynonyms=true;}
   if(flags.packageTree&&!flags.packages||flags.copyStatement&&(!flags.packageTree||!flags.actionPreview)||flags.unionMatrix&&(!flags.unions||!flags.bulkItems||!flags.actionPreview)||flags.predicates&&!flags.having)invalid();
   const clauses = flags.having ? HAVING_CLAUSES : flags.packages ? PACKAGE_CLAUSES : flags.totals ? CLAUSES : BASE_CLAUSES;
@@ -275,6 +277,20 @@ export class QueryConstructor {
   async comments(offset=0,limit=128,selection:ConstructorSelection|null=null):Promise<CommentPage>{
     const result=await this.textRead('query/constructorText',{view:{kind:'comments',offset,limit,selection}}),page=result.comments;
     if(!isRecord(page)||!unsigned(page.total)||!Array.isArray(page.comments)||page.comments.length>128||!(page.nextOffset===null||unsigned(page.nextOffset)&&page.nextOffset<=page.total)||!page.comments.every(comment=>locationValue(comment,this.current)))invalid();return page as unknown as CommentPage;
+  }
+
+  /** Explicit, revision-bound parameter navigation; the adapter does not derive lexical references. */
+  async parameters(offset=0, limit=128, name?:string):Promise<ParameterPage>{
+    if(!this.limits.parameterNavigation)throw new ExplorerError('incompatible');
+    if(!unsigned(offset)||!unsigned(limit)||limit===0||limit>128||name!==undefined&&(!name||Buffer.byteLength(name)>1024))invalid();
+    const result=await this.textRead('query/constructorText',{view:{kind:'parameters',offset,limit,...(name===undefined?{}:{name})}}),page=result.parameters;
+    if(!isRecord(page)||!unsigned(page.total)||page.total>32768||!Array.isArray(page.names)||!Array.isArray(page.occurrences)
+      ||page.names.length>limit||page.occurrences.length>limit||!page.names.every(item=>isRecord(item)&&typeof item.name==='string'&&!!item.name&&Buffer.byteLength(item.name)<=1024&&unsigned(item.count)&&item.count>0&&item.count<=32768)
+      ||!page.occurrences.every(item=>locationValue(item,this.current)))invalid();
+    const count=name===undefined?page.names.length:page.occurrences.length;
+    if((name===undefined?page.occurrences:page.names).length||offset+count>page.total||count===0&&offset<page.total
+      ||page.nextOffset!==(offset+count<page.total?offset+count:null))invalid();
+    return page as unknown as ParameterPage;
   }
 
   /** Diff compares the constructor opening with the acknowledged current snapshot. */

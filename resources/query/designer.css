@@ -206,3 +206,9 @@ main#root { display: block; padding: 0; }
 .result-search-controls input{min-width:0;flex:1}.result-search-status{flex:none;font-size:11px;white-space:nowrap;color:var(--vscode-descriptionForeground)}
 .result-filtered-table thead{top:calc(2 * var(--eska-control-height) + 10px)}
 .item-table tr[hidden],.result-no-matches[hidden]{display:none!important}
+
+.query-parameter-panel{flex:0 0 auto;min-height:0;border-bottom:1px solid var(--vscode-panel-border);background:var(--vscode-editor-background)}
+.query-parameter-panel .eska-toolbar{gap:8px;display:flex;align-items:center}.query-parameter-panel strong{font-weight:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.query-parameter-panel .parameter-close{margin-left:auto}
+.query-parameter-list{display:flex;flex-wrap:wrap;gap:3px;max-height:150px;overflow:auto;padding:3px 8px}
+.query-parameter-list .parameter-name,.query-parameter-list .parameter-occurrence{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
