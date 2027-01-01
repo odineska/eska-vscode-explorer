@@ -17,7 +17,7 @@ export function createDesignerController(api, root, changed) {
   layout.transfer = transfer;
   const basePages = ["tablesFields", "joins", "group", "conditions"];
   let state, totalSection = 0, totalScope = -1, selected = 0, page = layout.page(0), editing, pendingEdit, search = "", chosenField = "";
-  let locationSerial=-1, catalogTimer, catalogQuery="", fieldFilter="", fieldSelection=[], fieldAnchor, fieldFocus, fieldDrag;
+  let locationSerial=-1, catalogTimer, catalogQuery="", fieldFilter="", resultFilter="", fieldSelection=[], fieldAnchor, fieldFocus, fieldDrag;
   const clearCatalogSearch=()=>{if(catalogTimer!==undefined){clearTimeout(catalogTimer);catalogTimer=undefined;}};
   const expanded = new Set(layout.preferences.expanded), itemSelections = new Map(), cellDrafts = new Map(), matrixSelections = new Map();
 
@@ -50,7 +50,7 @@ export function createDesignerController(api, root, changed) {
   }
 
   /** Scope edges are supplied by ESKA and keep navigation inside this one modal editor. */
-  function navigate(index) { editing = undefined; chosenField = ""; fieldSelection=[];fieldAnchor=fieldFocus=undefined; post({ type: "select", statement: index }); }
+  function navigate(index) { editing = undefined; resultFilter=""; chosenField = ""; fieldSelection=[];fieldAnchor=fieldFocus=undefined; post({ type: "select", statement: index }); }
 
   /** Eligibility reasons are supplied by the backend for this exact model revision. */
   function unavailable(kind) { const owner = statement(kind); return owner?.append.find(option => option.kind === kind)?.unavailable ?? (owner?.unavailable || null); }
@@ -207,7 +207,9 @@ export function createDesignerController(api, root, changed) {
     const key = entries.length ? `${entries[0].selection.statement}:${entries[0].selection.clause}` : '', selection = itemSelections.get(key) ?? { items: [], anchor: -1 };
     return itemTable(entries, { element, button, cells: cellDrafts, reasonLabel: reason => state.reasons[reason] ?? reason, labels: state.labels, selected: selection.items, anchor: selection.anchor,
       writable: state.model.writable && !state.paused, busy: state.busy, simple: page === "tablesFields" && state.features.unions, kind,
-      choose: (items, anchor = selection.anchor, redraw = true) => { itemSelections.set(key, {items, anchor}); if(redraw)render();else layout.grid();const row=entries.find(row=>row.item.index===anchor);if(row&&layout.preferences.previewOpen&&state.features.linkedText)post({type:'locate',target:{kind:'item',selection:row.selection},navigate:false}); },
+      filter: kind==='fields'&&page==='tablesFields'&&(entries.length>=12||resultFilter)?{value:resultFilter,change:value=>{resultFilter=value;}}:undefined,
+      reconcile:(items,anchor)=>itemSelections.set(key,{items,anchor}),
+      choose: (items, anchor = selection.anchor, redraw = true, locate = true) => { itemSelections.set(key, {items, anchor}); if(redraw)render();else layout.grid();const row=entries.find(row=>row.item.index===anchor);if(locate&&row&&layout.preferences.previewOpen&&state.features.linkedText)post({type:'locate',target:{kind:'item',selection:row.selection},navigate:false}); },
       locate: row => post({type:'locate',target:{kind:'item',selection:row.selection},navigate:false}),
       comments: row => post({type:'comments',selection:row.selection}), linkedText:state.features.linkedText,
       run: (operation, items = selection.items) => { if(entries.length)send({kind:'editItems', statement:entries[0].selection.statement, clause:entries[0].selection.clause, items, operation}); },
@@ -797,7 +799,7 @@ export function createDesignerController(api, root, changed) {
     if (!state) return;
     const previous = selected;
     selected = Math.min(state.statement ?? selected, Math.max(0, state.model.statements.length - 1));
-    if (selected !== previous) page = layout.page(selected, state.model.scopes?.[statement()?.scope]?.parent != null ? 'tablesFields' : page);
+    if (selected !== previous) {resultFilter="";page = layout.page(selected, state.model.scopes?.[statement()?.scope]?.parent != null ? 'tablesFields' : page);}
     if (page === 'dcs') page = 'settings';
     if (statement()?.package?.operation === 'destroy') page = 'packages';
     if (!pages().includes(page)) page = 'tablesFields';
@@ -895,7 +897,7 @@ export function createDesignerController(api, root, changed) {
         locationSerial=state.location.serial;layout.preferences.previewOpen=true;const preview=root.querySelector('.query-preview');if(preview)preview.open=true;
         if(state.location.navigate&&state.location.selection){const selection=state.location.selection,kind=state.model.statements[selection.statement].clauses[selection.clause].kind;
           const target={fields:'tablesFields',sources:'tablesFields',joins:'joins',conditions:'conditions',having:'conditions',group:'group',order:'order',totals:'totals',totalGroups:'totals',index:'index',into:'packages',destroy:'packages'}[kind]??'tablesFields';
-          layout.select(state.statement,target);page=target;itemSelections.set(`${selection.statement}:${selection.clause}`,{items:[selection.item],anchor:selection.item});
+          layout.select(state.statement,target);page=target;resultFilter="";itemSelections.set(`${selection.statement}:${selection.clause}`,{items:[selection.item],anchor:selection.item});
         }
       }
       root.setAttribute("aria-busy", String(state.busy));
