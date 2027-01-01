@@ -1,4 +1,5 @@
 /* This renderer owns presentation only. ESKA supplies metadata, bindings, syntax and every accepted model. */
+import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus} from '../../out/query/field-selection.js';
 import { iconElement } from '../../webview/ui/icons.mjs';
 import { ConstructorLayout } from './layout.mjs';
 import { itemTable } from './items.mjs';
@@ -13,11 +14,13 @@ export function createDesignerController(api, root, changed) {
   layout.transfer = transfer;
   const basePages = ["tablesFields", "joins", "group", "conditions"];
   let state, totalSection = 0, totalScope = -1, selected = 0, page = layout.page(0), editing, pendingEdit, search = "", chosenField = "";
-  let locationSerial=-1;
+  let locationSerial=-1, catalogTimer, catalogQuery="", fieldFilter="", fieldSelection=[], fieldAnchor, fieldFocus;
+  const clearCatalogSearch=()=>{if(catalogTimer!==undefined){clearTimeout(catalogTimer);catalogTimer=undefined;}};
   const expanded = new Set(layout.preferences.expanded), itemSelections = new Map(), cellDrafts = new Map(), matrixSelections = new Map();
 
   /** Every intention is bound to the revision actually displayed in this webview. */
   function post(message) {
+    clearCatalogSearch();
     const revision=state?.model.revision;
     if (state) {
       layout.capture(); state={...state,busy:true}; root.setAttribute('aria-busy','true'); render(false);
@@ -44,7 +47,7 @@ export function createDesignerController(api, root, changed) {
   }
 
   /** Scope edges are supplied by ESKA and keep navigation inside this one modal editor. */
-  function navigate(index) { editing = undefined; chosenField = ""; post({ type: "select", statement: index }); }
+  function navigate(index) { editing = undefined; chosenField = ""; fieldSelection=[];fieldAnchor=fieldFocus=undefined; post({ type: "select", statement: index }); }
 
   /** Eligibility reasons are supplied by the backend for this exact model revision. */
   function unavailable(kind) { const owner = statement(kind); return owner?.append.find(option => option.kind === kind)?.unavailable ?? (owner?.unavailable || null); }
@@ -59,7 +62,7 @@ export function createDesignerController(api, root, changed) {
     const child=!!state.preview||!!state.diff||!!editing?.textBuffer,childButton=/^(preview-|text-|diff-)/.test(className??'');
     node.disabled=!!reason||!renderingPane&&(state.busy||state.paused&&!['preview-cancel','text-cancel','diff-close','comments-close'].includes(className)||child&&!childButton);
     if (reason) node.title = `${accessible}: ${state.reasons[reason] ?? reason}`;
-    const revision=state.model.revision;node.addEventListener("click",()=>{if(revision===state.model.revision)action();}); return node;
+    const revision=state.model.revision;node.addEventListener("click",event=>{if(revision===state.model.revision)action(event);}); return node;
   }
 
   /** A user intention cannot supply a session, source path or constructor identity. */
@@ -200,7 +203,7 @@ export function createDesignerController(api, root, changed) {
       const row = [...rows('sources'), ...rows('joins')].find(row => `${row.selection.clause}:${row.selection.item}` === activeSource);
       strip.append(button('‹', () => send({kind:'remove',selection:row.selection}), row?.item.unavailable.remove ?? (!row ? 'single_item' : null), 'transfer-remove-table'));
     } else if (right.dataset.section === 'fields') {
-      strip.append(button('›', () => compose(blank('fields')), !chosenField ? 'single_item' : unavailable('fields'), 'transfer-add-field'));
+      strip.append(button('›', () => addSelectedFields(), fieldSelection.length>512?'model_limit':!fieldSelection.length&&!chosenField?'single_item':unavailable('fields'), 'transfer-add-field'));
       const source = state.metadata.fields.find(source => `${source.clause}:${source.item}` === activeSource);
       if (source?.fields.length) strip.append(button('»', () => send({kind:'appendFields',statement:selected,fields:source.fields.map(name)}), source.fields.length > 512 ? 'model_limit' : unavailable('fields'), 'transfer-add-fields'));
       const entries = rows('fields'), key = entries.length ? `${entries[0].selection.statement}:${entries[0].selection.clause}` : '', items = itemSelections.get(key)?.items ?? [];
@@ -227,9 +230,10 @@ export function createDesignerController(api, root, changed) {
   function database() {
     const l = state.labels, node = panel(l.database, "database"), toolbar = element("form", undefined, "search");
     const input = element("input"); input.name = "catalogSearch"; input.type = "search"; input.value = search; input.placeholder = l.search; input.setAttribute("aria-label", l.search);
-    input.addEventListener("input", () => { search = input.value; });
-    toolbar.append(input, button(l.find, () => post({ type: "catalog", search, offset: 0 })));
-    toolbar.addEventListener("submit", event => { event.preventDefault(); if (!state.busy) post({ type: "catalog", search, offset: 0 }); }); node.append(toolbar);
+    const submit=()=>{clearCatalogSearch();if(state.busy||state.paused||!state.visual)return;catalogQuery=search;post({type:"catalog",search,offset:0});};
+    input.maxLength=256;input.addEventListener("input", () => {search=input.value;clearCatalogSearch();if(search===catalogQuery)return;catalogTimer=setTimeout(()=>{catalogTimer=undefined;if(input.isConnected&&page==='tablesFields'&&!editing&&!state.preview&&!state.diff)submit();},250);});
+    toolbar.append(input,button(l.find,submit));
+    toolbar.addEventListener("submit",event=>{event.preventDefault();submit();}); node.append(toolbar);
     if (!state.visual) { node.append(element("p", l.metadataUnavailable, "notice")); return node; }
     if (state.metadata.failed) node.append(element("p", l.metadataFailed, "error"));
     const catalog = state.metadata.catalog, groups = new Map();
@@ -269,42 +273,75 @@ export function createDesignerController(api, root, changed) {
     }
     if (!catalog?.tables.length && !catalog?.temporaryTables?.length && !state.busy) node.append(element("p", l.noTables, "empty"));
     if (catalog?.nextOffset !== null && catalog?.nextOffset !== undefined) node.append(button(l.more,
-      () => post({ type: "catalog", search, offset: catalog.nextOffset })));
+      () => search!==catalogQuery?submit():post({ type: "catalog", search, offset: catalog.nextOffset })));
     if (catalog?.limitedContext) node.append(element("p", l.limitedContext, "notice"));
     return node;
   }
 
-  /** Source trees share already qualified field choices from the backend. */
+  /** Full qualified names are retained, and Rust applies one atomic appendFields. */
+  function addSelectedFields() {
+    if (state.busy||state.paused||!state.model.writable||unavailable('fields')) return;
+    const fields=fieldSelection.length?fieldSelection:chosenField?[chosenField]:[];
+    if (fields.length&&fields.length<=512)send({kind:'appendFields',statement:selected,fields:[...fields]});
+  }
+
+  /** Field filtering and selection are local presentation; the server supplies every field identity. */
   function sourceFields(choose) {
-    const l = state.labels, node = panel(l.tables, "source-fields");
-    for (const source of state.metadata.fields) {
-      const tree = element("details", undefined, "source-tree"); tree.open = source.loaded;
-      tree.dataset.source = source.alias;
-      tree.addEventListener("toggle", () => { if (tree.open && !source.loaded && !state.busy) post({ type: "fields", table: source.table, alias: source.alias, clause: source.clause, item: source.item }); });
-      tree.append(element("summary", source.alias), element("small", source.table));
-      if(state.features.packageTree&&source.temporaryDefinition!==null&&source.temporaryDefinition!==undefined)tree.append(button(l.openDefinition,()=>navigate(source.temporaryDefinition),null,'temporary-definition'));
-      if (choose === "fields" && source.fields.length) {
-        tree.append(button(l.allFields, () => send({ kind: "appendFields", statement: selected, fields: source.fields.map(name) }),
-          source.fields.length > 512 ? "model_limit" : unavailable("fields"), "all-fields"));
-      }
-      for (const field of source.fields) {
-        const value = name(field), pick = button(value, () => { chosenField = value;
-          for (const other of root.querySelectorAll(".field-choice")) other.setAttribute("aria-selected", String(other === pick));
-          layout.grid();
-        }, unavailable(choose === "fields" ? "fields" : choose), "field-choice eska-tree-item");
-        pick.setAttribute("aria-selected", String(chosenField === value));
-        pick.addEventListener("dblclick", () => {
-          if (pick.disabled) return;
-          chosenField = value;
-          if (choose === "fields" || choose === "group") compose(blank(choose, value));
-          else begin({ kind: "append", statement: selected, clause: choose }, blank(choose, value));
-        }); tree.append(pick);
-      }
-      if (!source.found || !source.fields.length) tree.append(element("p", l.noFields, "empty"));
-      node.append(tree);
+    const l=state.labels,node=panel(l.tables,"source-fields"),multi=choose==='fields';
+    const filter=element('div',undefined,'field-search-controls'),input=element('input');input.type='search';input.name='fieldFilter';input.maxLength=256;input.value=fieldFilter;input.placeholder=l.fieldSearch;input.setAttribute('aria-label',l.fieldSearch);
+    filter.append(input);const status=element('small','','field-selection-status');status.setAttribute('aria-live','polite');
+    const add=multi?button('+',addSelectedFields,'single_item','add-selected-source-fields'):undefined;
+    if(add){add.setAttribute('aria-label',l.addSelectedFields);add.title=l.addSelectedFields;filter.append(status,add);}node.append(filter);
+    const records=[], groups=[];
+    const empty=element('p',l.noMatchingFields,'empty field-no-matches');empty.hidden=true;
+    const visibleRecords=()=>records.filter(record=>!record.pick.hidden&&record.tree.open&&!record.pick.disabled);
+    const values=()=>visibleRecords().map(record=>record.value);
+    function renderSelection(refreshTransfer=true){
+      const selectedSet=new Set(multi?fieldSelection:chosenField?[chosenField]:[]),visible=visibleRecords();
+      if(!visible.some(record=>record.value===fieldFocus))fieldFocus=visible[0]?.value;
+      for(const record of records){const selected=selectedSet.has(record.value),tab=record.value===fieldFocus&&!record.pick.hidden&&record.tree.open?0:-1;if(record.pick.getAttribute('aria-selected')!==String(selected))record.pick.setAttribute('aria-selected',String(selected));if(record.pick.tabIndex!==tab)record.pick.tabIndex=tab;}
+      if(add){status.textContent=`${l.fieldsSelected}: ${fieldSelection.length}`;add.disabled=state.busy||state.paused||!state.model.writable||!fieldSelection.length||fieldSelection.length>512||!!unavailable('fields');}
+      if(refreshTransfer)layout.grid();
     }
-    if (!state.metadata.fields.length) node.append(element("p", l.noFields, "empty"));
-    return node;
+    function chooseField(record,event){
+      fieldFocus=record.value;
+      if(multi){fieldSelection=selectSourceFields(fieldSelection,fieldAnchor,record.value,values(),event.shiftKey,event.ctrlKey||event.metaKey);if(!event.shiftKey)fieldAnchor=record.value;chosenField=fieldSelection.at(-1)??'';}
+      else chosenField=record.value;
+      renderSelection();
+    }
+    function focusField(value,extend=false){const record=visibleRecords().find(record=>record.value===value);if(!record)return;fieldFocus=value;if(extend&&multi){fieldSelection=selectSourceFields(fieldSelection,fieldAnchor,value,values(),true,false);chosenField=fieldSelection.at(-1)??'';}else if(multi){fieldSelection=[value];fieldAnchor=value;chosenField=value;}else chosenField=value;renderSelection();record.pick.focus();record.pick.scrollIntoView({block:'nearest'});}
+    function applyFilter(refreshTransfer=true,revealMatches=true){
+      const terms=fieldSearchTerms(fieldFilter);let matching=0;
+      for(const group of groups){let any=false;for(const record of group.records){const shown=fieldMatches(record.folded,terms);if(record.pick.hidden===shown)record.pick.hidden=!shown;if(shown){any=true;matching++;}}
+        if(revealMatches&&terms.length&&any&&!group.tree.open)group.tree.open=true;
+      }
+      empty.hidden=!terms.length||matching>0;
+      if(multi){const next=visibleFieldSelection(fieldSelection,values());if(next.length!==fieldSelection.length){fieldSelection=next;chosenField=fieldSelection.at(-1)??'';}if(fieldAnchor&&!values().includes(fieldAnchor))fieldAnchor=undefined;if(!fieldSelection.length&&chosenField&&!values().includes(chosenField))chosenField='';}
+      else if(chosenField&&!values().includes(chosenField))chosenField='';
+      renderSelection(refreshTransfer);
+    }
+    input.addEventListener('input',()=>{fieldFilter=input.value;applyFilter();});input.addEventListener('keydown',event=>{if(event.key==='ArrowDown'||event.key==='Enter'){const first=visibleRecords()[0];if(first){event.preventDefault();focusField(first.value);}}else if(event.key==='Escape'&&input.value){event.preventDefault();event.stopPropagation();input.value=fieldFilter='';applyFilter();}});
+    for(const source of state.metadata.fields){
+      const tree=element('details',undefined,'source-tree');tree.open=source.loaded;tree.dataset.source=source.alias;
+      const group={tree,records:[]};groups.push(group);
+      tree.addEventListener('toggle',()=>{if(tree.open&&!source.loaded&&!state.busy)post({type:'fields',table:source.table,alias:source.alias,clause:source.clause,item:source.item});else if(tree.isConnected)applyFilter(true,false);});
+      tree.append(element('summary',source.alias),element('small',source.table));
+      if(state.features.packageTree&&source.temporaryDefinition!==null&&source.temporaryDefinition!==undefined)tree.append(button(l.openDefinition,()=>navigate(source.temporaryDefinition),null,'temporary-definition'));
+      if(multi&&source.fields.length)tree.append(button(l.allFields,()=>send({kind:'appendFields',statement:selected,fields:source.fields.map(name)}),source.fields.length>512?'model_limit':unavailable('fields'),'all-fields'));
+      for(const field of source.fields){
+        const value=name(field),record={value,folded:value.toLocaleLowerCase(),tree,pick:undefined};
+        const pick=button(value,event=>chooseField(record,event),unavailable(multi?'fields':choose),'field-choice eska-tree-item');record.pick=pick;pick.dataset.value=value;pick.title=value;group.records.push(record);records.push(record);
+        pick.addEventListener('dblclick',()=>{if(pick.disabled)return;chosenField=value;if(multi||choose==='group')compose(blank(choose,value));else begin({kind:'append',statement:selected,clause:choose},blank(choose,value));});
+        pick.addEventListener('keydown',event=>{
+          if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const next=moveFieldFocus(values(),value,event.key==='ArrowDown'?1:-1);if(next)focusField(next,event.shiftKey);}
+          else if(multi&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();fieldSelection=[...new Set(values())];chosenField=fieldSelection.at(-1)??'';renderSelection();}
+          else if(event.key==='Enter'){event.preventDefault();if(multi){if(!fieldSelection.includes(value)){fieldSelection=[value];chosenField=value;}addSelectedFields();}else if(choose==='group')compose(blank(choose,value));else begin({kind:'append',statement:selected,clause:choose},blank(choose,value));}
+          else if(multi&&event.key===' '){event.preventDefault();chooseField(record,{shiftKey:event.shiftKey,ctrlKey:true,metaKey:false});}
+        });tree.append(pick);
+      }
+      if(!source.found||!source.fields.length)tree.append(element('p',l.noFields,'empty'));node.append(tree);
+    }
+    if(!state.metadata.fields.length)node.append(element('p',l.noFields,'empty'));node.append(empty);applyFilter(false);return node;
   }
 
   /** Table properties and metadata field trees stay together, as in a query wizard's middle pane. */
@@ -689,6 +726,7 @@ export function createDesignerController(api, root, changed) {
 
   function activate(target) {
     if (!pages().includes(target)) return;
+    clearCatalogSearch();
     layout.select(selected, target); page = target; editing = undefined; render();
   }
 
@@ -781,7 +819,7 @@ export function createDesignerController(api, root, changed) {
       if (state && state.model.revision !== data.model.revision) {
         locationSerial=-1;
         pendingEdit = undefined;
-        itemSelections.clear(); cellDrafts.clear();
+        itemSelections.clear(); cellDrafts.clear(); fieldSelection=[];fieldAnchor=fieldFocus=undefined;chosenField="";
         for (const focus of data.model.itemFocus ?? []) {
           const key = `${focus.statement}:${focus.clause}`, selection = itemSelections.get(key) ?? {items:[],anchor:focus.item};
           selection.items.push(focus.item); itemSelections.set(key,selection);
@@ -816,6 +854,6 @@ export function createDesignerController(api, root, changed) {
     clearError() { errorText = ''; render(); },
     selectField(value) { chosenField = value; },
     start() { window.addEventListener('message', receive); ready(); },
-    dispose() { window.removeEventListener('message', receive); }
+    dispose() { clearCatalogSearch(); window.removeEventListener('message', receive); }
   };
 }
