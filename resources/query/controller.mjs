@@ -1,5 +1,5 @@
 /* This renderer owns presentation only. ESKA supplies metadata, bindings, syntax and every accepted model. */
-import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus,selectJoinedCatalog} from '../../out/query/field-selection.js';
+import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus,selectJoinedCatalog,createFieldDrag,matchesFieldDrag} from '../../out/query/field-selection.js';
 import { showSliceLastFilterHint } from '../../out/query/virtual-parameters.js';
 import { iconElement } from '../../webview/ui/icons.mjs';
 import { ConstructorLayout } from './layout.mjs';
@@ -9,19 +9,21 @@ import { predicateForm, emptyPredicate } from './predicates.mjs';
 import { modifierForm } from './modifiers.mjs';
 import { markedText, mountDialog, textEditor } from './text.mjs';
 
+const FIELD_DRAG_TYPE = "application/x-eska-query-fields";
+
 export function createDesignerController(api, root, changed) {
   const layout = new ConstructorLayout(api, root);
   let errorText = "", renderingPane = false, localRevision = 0, activeSource = "", chosenTable;
   layout.transfer = transfer;
   const basePages = ["tablesFields", "joins", "group", "conditions"];
   let state, totalSection = 0, totalScope = -1, selected = 0, page = layout.page(0), editing, pendingEdit, search = "", chosenField = "";
-  let locationSerial=-1, catalogTimer, catalogQuery="", fieldFilter="", fieldSelection=[], fieldAnchor, fieldFocus;
+  let locationSerial=-1, catalogTimer, catalogQuery="", fieldFilter="", fieldSelection=[], fieldAnchor, fieldFocus, fieldDrag;
   const clearCatalogSearch=()=>{if(catalogTimer!==undefined){clearTimeout(catalogTimer);catalogTimer=undefined;}};
   const expanded = new Set(layout.preferences.expanded), itemSelections = new Map(), cellDrafts = new Map(), matrixSelections = new Map();
 
   /** Every intention is bound to the revision actually displayed in this webview. */
   function post(message) {
-    clearCatalogSearch();
+    clearCatalogSearch();clearFieldDrag();
     const revision=state?.model.revision;
     if (state) {
       layout.capture(); state={...state,busy:true}; root.setAttribute('aria-busy','true'); render(false);
@@ -137,10 +139,29 @@ export function createDesignerController(api, root, changed) {
     return node;
   }
 
+  function clearFieldDrag(){
+    if(!fieldDrag)return;
+    fieldDrag=undefined;
+    for(const node of root.querySelectorAll('.field-drop-active'))node.classList.remove('field-drop-active');
+  }
+  function fieldDropAllowed(event){
+    return !state.busy&&!state.paused&&state.model.writable&&page==='tablesFields'&&!unavailable('fields')
+      &&event.dataTransfer?.types.includes(FIELD_DRAG_TYPE)&&matchesFieldDrag(fieldDrag,state.model.revision,selected);
+  }
+  function fieldDropTarget(node){
+    node.addEventListener('dragover',event=>{if(fieldDropAllowed(event)){event.preventDefault();event.dataTransfer.dropEffect='copy';node.classList.add('field-drop-active');}});
+    node.addEventListener('dragleave',event=>{if(!node.contains(event.relatedTarget))node.classList.remove('field-drop-active');});
+    node.addEventListener('drop',event=>{
+      if(!fieldDropAllowed(event)||!matchesFieldDrag(fieldDrag,state.model.revision,selected,event.dataTransfer.getData(FIELD_DRAG_TYPE)))return;
+      event.preventDefault();event.stopPropagation();const fields=fieldDrag.fields;clearFieldDrag();send({kind:'appendFields',statement:selected,fields:[...fields]});
+    });
+  }
+
   /** Acknowledged rows remain readable even when their syntax has no structured projection. */
   function list(kind, title, filter) {
     const l = state.labels, node = panel(title), add = button(l.add, () => { const value = blank(kind); if (page === "group" && kind === "fields") value.aggregate = "sum"; begin({ kind: "append", statement: statement(kind).index, clause: kind }, value); }, unavailable(kind), "action-add");
     node.dataset.section = kind; node.querySelector(".section-title").append(add);
+    if(kind==='fields'&&page==='tablesFields')fieldDropTarget(node);
     if (kind === "joins" && state.features.nestedQueries) node.querySelector(".section-title").append(button(l.nested, () => begin({ kind: "append", statement: selected, clause: kind }, { kind: "subqueryJoin", alias: "", join: "left", left: chosenField, comparison: "equal", right: "" }), unavailable(kind), "add-nested"));
     if(state.features.predicates&&['conditions','having'].includes(kind))node.querySelector('.section-title').append(button(l.editPredicate,()=>{const clause=statement(kind).clauses.find(clause=>clause.kind===kind);editing={predicate:structuredClone(clause?.predicate??emptyPredicate()),action:{kind:'setPredicate',statement:statement(kind).index,clause:kind,selection:null}};render();},unavailable(kind),'edit-predicate'));
     const entries = rows(kind).filter(row => !filter || filter(row.item));
@@ -332,6 +353,17 @@ export function createDesignerController(api, root, changed) {
       for(const field of source.fields){
         const value=name(field),record={value,folded:value.toLocaleLowerCase(),tree,pick:undefined};
         const pick=button(value,event=>chooseField(record,event),unavailable(multi?'fields':choose),'field-choice eska-tree-item');record.pick=pick;pick.dataset.value=value;pick.title=value;group.records.push(record);records.push(record);
+        pick.draggable=multi&&!pick.disabled&&state.model.writable&&!state.busy&&!state.paused;
+        if(multi){
+          pick.addEventListener('dragstart',event=>{
+            if(!pick.draggable||state.busy||state.paused||!state.model.writable||!event.dataTransfer){event.preventDefault();return;}
+            if(!fieldSelection.includes(value)){fieldSelection=[value];chosenField=fieldAnchor=fieldFocus=value;renderSelection(false);}
+            fieldDrag=createFieldDrag(state.model.revision,selected,fieldSelection);
+            if(!fieldDrag){event.preventDefault();return;}
+            event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData(FIELD_DRAG_TYPE,fieldDrag.payload);
+          });
+          pick.addEventListener('dragend',()=>{clearFieldDrag();if(pick.isConnected&&!state.busy)layout.grid();});
+        }
         pick.addEventListener('dblclick',()=>{if(pick.disabled)return;chosenField=value;if(multi||choose==='group')compose(blank(choose,value));else begin({kind:'append',statement:selected,clause:choose},blank(choose,value));});
         pick.addEventListener('keydown',event=>{
           if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const next=moveFieldFocus(values(),value,event.key==='ArrowDown'?1:-1);if(next)focusField(next,event.shiftKey);}
@@ -757,7 +789,7 @@ export function createDesignerController(api, root, changed) {
   function activate(target) {
     if (!pages().includes(target)) return;
     clearCatalogSearch();
-    layout.select(selected, target); page = target; editing = undefined; render();
+    clearFieldDrag();layout.select(selected, target); page = target; editing = undefined; render();
   }
 
   function render(local = true) {
@@ -847,7 +879,7 @@ export function createDesignerController(api, root, changed) {
     if (data?.type === "model") {
       if (data.busy && !state?.busy) layout.capture();
       if (state && state.model.revision !== data.model.revision) {
-        locationSerial=-1;
+        clearFieldDrag();locationSerial=-1;
         pendingEdit = undefined;
         itemSelections.clear(); cellDrafts.clear(); fieldSelection=[];fieldAnchor=fieldFocus=undefined;chosenField="";
         for (const focus of data.model.itemFocus ?? []) {
@@ -884,6 +916,6 @@ export function createDesignerController(api, root, changed) {
     clearError() { errorText = ''; render(); },
     selectField(value) { chosenField = value; },
     start() { window.addEventListener('message', receive); ready(); },
-    dispose() { clearCatalogSearch(); window.removeEventListener('message', receive); }
+    dispose() { clearCatalogSearch(); clearFieldDrag(); window.removeEventListener('message', receive); }
   };
 }

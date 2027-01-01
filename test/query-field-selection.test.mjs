@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus,selectJoinedCatalog} from '../out/query/field-selection.js';
+import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus,selectJoinedCatalog,createFieldDrag,matchesFieldDrag} from '../out/query/field-selection.js';
 const refs=['Документы.Счёт','Документы.ЦенаЗакупки','Документы.ЦенаПродажи','Справочник.ЦенаПродажи'];
 test('search is case insensitive, multiword and never abbreviates the field identity',()=>{const t=fieldSearchTerms('  ЦЕНА продаж  ');assert.deepEqual(t,['цена','продаж']);assert.deepEqual(refs.filter(x=>fieldMatches(x.toLocaleLowerCase(),t)),refs.slice(2));});
 test('shift range and ctrl toggle preserve catalogue order and full aliases',()=>{assert.deepEqual(selectSourceFields([refs[0]],refs[0],refs[2],refs,true,false),refs.slice(0,3));assert.deepEqual(selectSourceFields([refs[2]],refs[2],refs[0],refs,false,true),[refs[0],refs[2]]);assert.deepEqual(selectSourceFields(refs,refs[0],refs[1],refs,false,true),[refs[0],refs[2],refs[3]]);});
@@ -17,4 +17,10 @@ test('future join fields are bound to exact table, full alias and owning dialog'
   const bound={table,alias:qualifier,loaded:true,fields:page.fields,found:true};
   assert.deepEqual(selectJoinedCatalog(value,undefined,undefined,[bound])?.fields,page.fields);
   assert.equal(selectJoinedCatalog(value,undefined,undefined,[{...bound,loaded:false}]),undefined);
+});
+
+test('a field drag carries full distinct names and can only be accepted by its own revision and statement',()=>{
+  const drag=createFieldDrag('5',2,[refs[0],refs[2],refs[0]]);assert.deepEqual(drag.fields,[refs[0],refs[2]]);
+  assert.ok(matchesFieldDrag(drag,'5',2,drag.payload));assert.ok(!matchesFieldDrag(drag,'6',2,drag.payload));assert.ok(!matchesFieldDrag(drag,'5',3,drag.payload));assert.ok(!matchesFieldDrag(drag,'5',2,'foreign'));assert.ok(!matchesFieldDrag(undefined,'5',2,drag.payload));
+  assert.equal(createFieldDrag('5',2,[]),undefined);assert.equal(createFieldDrag('5',2,Array.from({length:513},(_,i)=>'ПолныйПсевдоним.Поле'+i)),undefined);
 });

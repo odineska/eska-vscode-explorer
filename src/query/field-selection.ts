@@ -39,3 +39,19 @@ export function selectJoinedCatalog(
   const source = sources.find(source => source.loaded && source.table === value.table && source.alias === value.alias);
   return source ? { fields: source.fields, ...(source.signature === undefined ? {} : { parameters: source.signature }), found: source.found } : undefined;
 }
+
+/** Only a live drag from this constructor can transfer backend-supplied field identities. */
+export interface SourceFieldDrag {
+  revision: string;
+  statement: number;
+  fields: readonly string[];
+  payload: string;
+}
+export function createFieldDrag(revision: string, statement: number, values: readonly string[]): SourceFieldDrag | undefined {
+  const fields = [...new Set(values)];
+  if (!fields.length || fields.length > 512) return undefined;
+  return { revision, statement, fields, payload: JSON.stringify({ revision, statement, fields }) };
+}
+export function matchesFieldDrag(drag: SourceFieldDrag | undefined, revision: string, statement: number, payload?: string): drag is SourceFieldDrag {
+  return !!drag && drag.revision === revision && drag.statement === statement && (payload === undefined || payload === drag.payload);
+}

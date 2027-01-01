@@ -194,3 +194,7 @@ main#root { display: block; padding: 0; }
 .classic-workspace .database > .search { position: sticky; top: 30px; flex: 0 0 auto; z-index: 2; background: var(--vscode-editor-background); }
 
 .virtual-parameters .slice-last-filter-hint { display:block; margin:4px 0 2px; color:var(--vscode-descriptionForeground); line-height:1.4; }
+
+.field-choice[draggable=true] { cursor:grab; }
+.field-choice[draggable=true]:active { cursor:grabbing; }
+.query-pane.field-drop-active { outline:2px solid var(--vscode-focusBorder); outline-offset:-2px; background:var(--vscode-list-dropBackground,var(--vscode-editor-background)); }
