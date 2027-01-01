@@ -1,3 +1,4 @@
+import { constructorScopeLabel } from '../../out/query/scope-label.js';
 import { revealMark } from '../../resources/query/text.mjs';
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
 import { iconElement } from '../ui/icons.mjs';
@@ -127,7 +128,7 @@ export function ConstructorApp(props) {
       <Show when={!unified()&&statements().length > 1 || scope()?.parent != null || scope()?.branches.length > 1}><div class="constructor-context">
         <Show when={scope()?.parent != null} fallback={<label>{labels().statement}
           <select aria-label={labels().statement} disabled={locked() || child()} value={String(scope()?.branches[0] ?? view().selected)} onChange={event => navigate(event.currentTarget.value)}>
-            <For each={statements()}>{statement => <option value={String(statement.index)} selected={statement.index === (scope()?.branches[0] ?? view().selected)}>{`${labels().statement} ${statement.index + 1}`}</option>}</For>
+            <For each={statements()}>{statement => <option value={String(statement.index)} selected={statement.index === (scope()?.branches[0] ?? view().selected)}>{`${labels().statement} ${(statement.package?.position ?? statement.index) + 1}`}</option>}</For>
           </select>
         </label>}><Button class="back-parent" disabled={locked() || child()} onClick={() => navigate(scope().parent)}>{labels().backParent}</Button></Show>
         <Show when={scope()?.branches.length > 1}><label>{labels().branch}
@@ -135,10 +136,10 @@ export function ConstructorApp(props) {
             <For each={scope().branches}>{(id,index) => <option value={String(id)} selected={id === view().selected}>{`${labels().branch} ${index() + 1}`}</option>}</For>
           </select>
         </label></Show>
-      </div></Show>
       <Show when={view().state.features.packageTree && view().scope?.path?.length > 1}><nav class="scope-path" aria-label={labels().scopePath}>
-        <For each={view().scope.path}>{id => <Button quiet class="scope-crumb" disabled={locked() || child() || id === view().selected} onClick={() => navigate(id)}>{view().state.model.statements[id].preview.slice(0,24)}</Button>}</For>
+        <For each={view().scope.path}>{id => <Button quiet class="scope-crumb" disabled={locked() || child() || id === view().selected} onClick={() => navigate(id)}>{constructorScopeLabel(view().state.model,id,labels())}</Button>}</For>
       </nav></Show>
+      </div></Show>
       <Show when={view().error}><div class="error constructor-error" role="alert">{view().error}<Button quiet onClick={() => controller.clearError()}>{labels().close}</Button></div></Show>
       <Show when={view().state.paused}><p class="error" role="status">{view().state.pausedText}</p></Show>
       <For each={view().state.model.issues ?? []}>{issue => <p class="error" role="alert">{issue.code === 'union_field_count' ? labels().unionMismatch : `${labels().packageIssue}: ${issue.table}${issue.column ? `.${issue.column}` : ''}`}</p>}</For>
@@ -174,7 +175,7 @@ export function ConstructorApp(props) {
           <Show when={previewMode()==='parameters'}><ParameterNavigation /></Show>
           <Show when={previewMode()==='diagnostics'}><div class="workspace-diagnostics"><Show when={!view().state.model.issues?.length} fallback={<For each={view().state.model.issues??[]}>{issue=><p class="error">{issue.code==='union_field_count'?labels().unionMismatch:`${labels().packageIssue}: ${issue.table}${issue.column?'.'+issue.column:''}`}</p>}</For>}>{labels().workspaceNoIssues}</Show></div></Show>
         </Show>
-        <Show when={unified()}><div class="workspace-text-scope"><Button quiet class="workspace-preview-operator" aria-pressed={String(textScope()==='operator')} onClick={()=>setTextScope('operator')}>{labels().statement} {view().selected+1}</Button><Button quiet class="workspace-preview-package" aria-pressed={String(textScope()==='package')} onClick={()=>setTextScope('package')}>{labels().packages}</Button></div></Show>
+        <Show when={unified()}><div class="workspace-text-scope"><Button quiet class="workspace-preview-operator" aria-pressed={String(textScope()==='operator')} onClick={()=>setTextScope('operator')}>{constructorScopeLabel(view().state.model,view().selected,labels())}</Button><Button quiet class="workspace-preview-package" aria-pressed={String(textScope()==='package')} onClick={()=>setTextScope('package')}>{labels().packages}</Button></div></Show>
         <TextNavigation target={() => text} />
         <pre id="query-text" ref={text} tabIndex="0" aria-label={labels().text} onDblClick={event => locate(event.currentTarget)} />
       </details>

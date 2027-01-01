@@ -7,6 +7,7 @@ import type { ByteRange } from "./protocol.js";
 import type { NativeQueryConstructor } from "./native-constructor.js";
 import { QUERY_SCHEME, type QueryTabs } from "./tabs.js";
 import { movePreviewToNewWindow } from "../form-preview/window.js";
+import { constructorScopeLabel } from "./scope-label.js";
 import { mergeCatalogPage } from "./catalog-pages.js";
 
 interface Companion { panel: vscode.WebviewPanel; ready: boolean; moved: boolean; sentRevision?: string; sentStatement?: number; sentLocation?: number; sentPaused?: boolean }
@@ -317,7 +318,7 @@ export class QueryDesigner implements vscode.Disposable {
     if(!changed&&!locationChanged&&c.sentPaused===paused)return;
     const full=c.sentRevision!==model.revision;
     c.sentRevision=model.revision;c.sentStatement=view.statement;if(location)c.sentLocation=location.serial;else delete c.sentLocation;c.sentPaused=paused;
-    const sent=await c.panel.webview.postMessage({type:"previewModel",revision:model.revision, ...(full?{text:model.text}:{}),statement:view.statement,scope:model.statements[view.statement]?.range??null,location:location?.utf16??null,paused,labels:{text:this.text("constructorText"),statement:this.text("constructorStatement"),package:this.text("constructorPackages"),dock:this.text("constructorDockPreview"),paused:this.text("constructorChanged")}});
+    const sent=await c.panel.webview.postMessage({type:"previewModel",revision:model.revision, ...(full?{text:model.text}:{}),statement:view.statement,scope:model.statements[view.statement]?.range??null,location:location?.utf16??null,paused,labels:{text:this.text("constructorText"),statement:constructorScopeLabel(model,view.statement,{statement:this.text("constructorStatement"),branch:this.text("constructorBranch"),nested:this.text("constructorNested")}),package:this.text("constructorPackages"),dock:this.text("constructorDockPreview"),paused:this.text("constructorChanged")}});
     if(!sent&&view.companion===c)delete c.sentRevision;
   }
 

@@ -26,7 +26,7 @@ export function startCompanion(api,root){
     if(data?.type==='previewModel'){
       if(data.text===undefined&&data.revision!==model?.revision){api.postMessage({type:'ready'});return;}
       model={...model,...data};highlight=data.location;const l=data.labels;
-      operator.textContent=l.statement+' '+(data.statement+1);pack.textContent=l.package;dock.title=l.dock;dock.setAttribute('aria-label',l.dock);pre.setAttribute('aria-label',l.text);
+      operator.textContent=l.statement;pack.textContent=l.package;dock.title=l.dock;dock.setAttribute('aria-label',l.dock);pre.setAttribute('aria-label',l.text);
       notice.textContent=l.paused;notice.hidden=!data.paused;root.setAttribute('aria-busy','false');paint();
     }else if(data?.type==='previewHighlight'&&model?.revision===data.revision){highlight=displayRange(model.text,data.range);paint();}
   });

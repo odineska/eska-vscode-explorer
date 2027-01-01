@@ -155,7 +155,7 @@ export class ConstructorLayout {
   /** Reflow existing pane nodes without replacing inputs when the window size changes. */
   grid() {
     if (!this.content) return;
-    if(this.content.classList.contains('unified-workspace')){this.content.style.removeProperty('grid-template-columns');const toggle=this.root.querySelector('.catalog-toggle');if(toggle)toggle.hidden=true;this.workspaceGrid();return;}
+    if(this.content.classList.contains('unified-workspace')){for(const connector of this.content.querySelectorAll(':scope > .pane-connector:not(.workspace-library-separator)'))connector.remove();this.content.style.removeProperty('grid-template-columns');const toggle=this.root.querySelector('.catalog-toggle');if(toggle)toggle.hidden=true;this.workspaceGrid();return;}
     for (const handle of this.content.querySelectorAll(':scope > .pane-connector')) handle.remove();
     const database = this.content.querySelector(':scope > .database');
     if (database) database.hidden = this.collapsed();

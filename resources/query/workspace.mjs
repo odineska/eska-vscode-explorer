@@ -1,7 +1,9 @@
+import { constructorScopeLabel, constructorRootStatement } from '../../out/query/scope-label.js';
 /** The unified workspace composes existing checked widgets without creating a parallel query model. */
 export function workspacePanes(ctx) {
   const { element, button, model, selected, labels:l, rows, list, sources, database, navigate, activate,
     addStatement, available, fieldDropTarget, state } = ctx;
+  const current=model.statements[selected],rootOwner=constructorRootStatement(model,selected)??current;
   const sidebar=element('aside',undefined,'workspace-library');
   const packagePanel=element('section',undefined,'workspace-package'), heading=element('div',undefined,'workspace-heading');
   const packageLabel=element('h2',l.workspacePackage);heading.append(packageLabel);
@@ -12,7 +14,7 @@ export function workspacePanes(ctx) {
   packagePanel.append(heading);
   const roots=model.scopes?model.scopes.filter(scope=>scope.parent===null).map(scope=>model.statements[scope.branches[0]]):model.statements;
   for(const owner of roots){
-    const activeScope=model.statements[selected]?.scope,active=owner.index===selected||activeScope!==undefined&&owner.scope===activeScope;
+    const activeScope=rootOwner.scope,active=owner.index===rootOwner.index||activeScope!==undefined&&owner.scope===activeScope;
     const row=button('',()=>navigate(owner.index),null,'workspace-statement');
     row.dataset.statement=String(owner.index);row.setAttribute('aria-current',String(active));
     row.append(element('span',String(owner.package?.position!==undefined?owner.package.position+1:owner.index+1).padStart(2,'0'),'workspace-statement-number'));
@@ -36,10 +38,15 @@ export function workspacePanes(ctx) {
   show(state.library??(model.statements[selected]?.sources?.length?'bound':'catalog'),false);
   sidebar.append(data);
   const center=element('div',undefined,'workspace-editor'),head=element('header',undefined,'workspace-editor-head');
-  const current=model.statements[selected];head.append(element('div',l.packages+' / '+l.statement+' '+(current.index+1),'workspace-crumb'));
+  const crumb=constructorScopeLabel(model,rootOwner.index,l)+(current.nested?' / '+constructorScopeLabel(model,selected,l):'');head.append(element('div',l.packages+' / '+crumb,'workspace-crumb'));
   head.append(element('h2',current.package?.destination??l.workspaceResult,'workspace-editor-title'));
   const metrics=element('div',undefined,'workspace-metrics');
   for(const [label,kind] of [[l.sources,'sources'],[l.fields,'fields'],[l.joins,'joins'],[l.conditions,'conditions']]) metrics.append(element('span',label+': '+rows(kind).length));
+  if(ctx.features.unions&&available.includes('unions')){
+    const commands=element('span',undefined,'workspace-union-tools');
+    const add=button('+',ctx.addUnion,model.writable?current.unavailable:'read_only','workspace-add-union');add.title=l.addUnion;add.setAttribute('aria-label',l.addUnion);
+    commands.append(button(l.unions,()=>activate('unions'),null,'workspace-union-matrix'),add);metrics.append(commands);
+  }
   head.append(metrics);center.append(head);
   const body=element('div',undefined,'workspace-clauses');
   /** Existing action controls remain in the same section and use the same RPC identities. */
@@ -80,6 +87,10 @@ export function workspacePanes(ctx) {
     }
     function commands(row){
       const node=element('span',undefined,'workspace-source-actions');
+      for(const child of row.item.children??[]){
+        const target=model.scopes?.[child]?.branches[0];if(target===undefined)continue;
+        const open=button(l.nested,()=>navigate(target),null,'workspace-edit-nested');open.title=l.editNested;open.setAttribute('aria-label',l.editNested);node.append(open);
+      }
       node.append(button(l.edit,()=>ctx.edit(row),row.item.unavailable.replace,'workspace-source-edit'),
         button(l.remove,()=>ctx.remove(row),row.item.unavailable.remove,'workspace-source-remove'));
       return node;
@@ -87,7 +98,9 @@ export function workspacePanes(ctx) {
     function addControl(kind,name){
       const box=element('div',undefined,'workspace-source-add');box.dataset.section=kind;
       const add=button('+',()=>ctx.add(kind),ctx.unavailable(kind),'action-add');add.setAttribute('aria-label',l.add+' '+name);add.title=l.add+' '+name;
-      box.append(element('span',name),add);return box;
+      box.append(element('span',name),add);
+      if(ctx.features.nestedQueries){const nested=button(l.nested,()=>ctx.addNested(kind),ctx.unavailable(kind),'workspace-add-nested');nested.title=l.add+' '+l.nested;nested.setAttribute('aria-label',nested.title);box.append(nested);}
+      return box;
     }
     const addBar=element('div',undefined,'workspace-source-addbar');addBar.append(addControl('sources',l.sources),addControl('joins',l.joins));detail.append(addBar);
     const listNode=element('div',undefined,'workspace-source-rows'),graphNode=element('div',undefined,'workspace-graph');
@@ -121,7 +134,7 @@ export function workspacePanes(ctx) {
   const advanced=element('section',undefined,'workspace-advanced'),advHeading=element('div',undefined,'workspace-heading');
   advHeading.append(element('h2',l.workspaceAdditional));advanced.append(advHeading);
   const adv=element('div',undefined,'workspace-advanced-links');
-  for(const [id,label] of [['settings',l.settings],['unions',l.unions],['totals',l.totals],['index',l.indexes],['packages',l.packages]])
+  for(const [id,label] of [['settings',l.settings],['totals',l.totals],['index',l.indexes],['packages',l.packages]])
     if(available.includes(id))adv.append(button(label,()=>activate(id),null,'workspace-advanced-link'));
   advanced.append(adv);body.append(advanced);center.append(body);
   return [sidebar,center];
