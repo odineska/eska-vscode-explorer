@@ -1,3 +1,5 @@
+const workspaceWidths = [[188,360,248],[25,48,29]];
+const clampWidth = (value,index) => {const [min,max,fallback]=workspaceWidths[index];return Number.isFinite(value)?Math.max(min,Math.min(max,value)):fallback;};
 const pages = new Set(['workspace','tablesFields', 'joins', 'group', 'conditions', 'order', 'unions', 'totals', 'packages', 'dcs', 'settings', 'index', 'text']);
 
 /** Stored webview state contains bounded presentation preferences, never a query or a second draft. */
@@ -17,6 +19,7 @@ export function layoutPreferences(value) {
         ? values.map(value => value / values.reduce((sum, value) => sum + value, 0)) : Array(count).fill(1 / count)];
     })),
     catalogCollapsed: typeof stored.catalogCollapsed === 'boolean' ? stored.catalogCollapsed : null,
+    workspaceWidths: workspaceWidths.map((_,i)=>clampWidth(stored.workspaceWidths?.[i],i)),
     workspacePreview: typeof stored.workspacePreview==='boolean'?stored.workspacePreview:null,
     previewOpen: stored.previewOpen === true,
     previewHeight: Number.isFinite(stored.previewHeight) ? Math.min(600, Math.max(64, stored.previewHeight)) : 180
@@ -152,7 +155,7 @@ export class ConstructorLayout {
   /** Reflow existing pane nodes without replacing inputs when the window size changes. */
   grid() {
     if (!this.content) return;
-    if(this.content.classList.contains('unified-workspace')){this.content.style.removeProperty('grid-template-columns');const toggle=this.root.querySelector('.catalog-toggle');if(toggle)toggle.hidden=true;return;}
+    if(this.content.classList.contains('unified-workspace')){this.content.style.removeProperty('grid-template-columns');const toggle=this.root.querySelector('.catalog-toggle');if(toggle)toggle.hidden=true;this.workspaceGrid();return;}
     for (const handle of this.content.querySelectorAll(':scope > .pane-connector')) handle.remove();
     const database = this.content.querySelector(':scope > .database');
     if (database) database.hidden = this.collapsed();
@@ -185,6 +188,34 @@ export class ConstructorLayout {
       if (transfers[index]) connector.append(transfers[index]);
       panes[index].after(connector);
     }
+  }
+
+  /** Keep both native separators and preferred widths independent of query content. */
+  workspaceGrid() {
+    const main=this.content.parentElement;
+    [this.content,main].forEach((parent,index)=>{
+      const id=index?'preview':'library',unit=index?'%':'px',property='--workspace-'+id+'-width';
+      let handle=parent.querySelector(':scope > .workspace-'+id+'-separator');
+      const apply=value=>{
+        const next=clampWidth(value,index);
+        this.preferences.workspaceWidths[index]=next;
+        main.style.setProperty(property,next+unit);
+        handle.setAttribute('aria-valuenow',String(Math.round(next)));
+      };
+      if(!handle){
+        handle=this.separator('vertical',this.labels.resizePanes);handle.className='pane-connector pane-separator workspace-'+id+'-separator';
+        handle.setAttribute('aria-valuemin',String(workspaceWidths[index][0]));handle.setAttribute('aria-valuemax',String(workspaceWidths[index][1]));
+        parent.append(handle);
+        this.drag(handle,event=>{const initial=index?this.root.querySelector('.query-preview').clientWidth*100/main.clientWidth:parent.querySelector('.workspace-library').clientWidth;const scale=index?-100/main.clientWidth:1;return move=>apply(initial+(move.clientX-event.clientX)*scale);});
+        handle.addEventListener('keydown',event=>{
+          const delta=event.key==='ArrowLeft'?-1:event.key==='ArrowRight'?1:0;
+          if(!delta&&!['Home','End'].includes(event.key))return;
+          event.preventDefault();
+          apply(delta?this.preferences.workspaceWidths[index]+delta*(index?-2:16):workspaceWidths[index][event.key==='Home'?0:1]);this.save();
+        });
+      }
+      apply(this.preferences.workspaceWidths[index]);
+    });
   }
 
   /** A focusable divider exposes both pointer dragging and equivalent keyboard adjustments. */

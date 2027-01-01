@@ -70,3 +70,13 @@ export function textEditor(buffer,{element,button,labels:l,submit,close,maxBytes
   dialog.addEventListener('submit',event=>{event.preventDefault();if(new TextEncoder().encode(input.value).length>maxBytes)input.setCustomValidity(l.textLimit);if(!busy&&dialog.reportValidity())submit(input.value,buffer.revision);});
   input.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();dialog.requestSubmit();}});return dialog;
 }
+
+/** Scroll only the code pane to the marked fragment, without moving its toolbar. */
+export function revealMark(node){
+  const mark=node?.querySelector('mark');if(!mark)return;
+  const r=mark.getBoundingClientRect(),b=node.getBoundingClientRect(),margin=6;
+  if(r.top<b.top+margin)node.scrollTop+=r.top-b.top-margin;
+  else if(r.bottom>b.bottom-margin)node.scrollTop+=r.bottom-b.bottom+margin;
+  if(r.left<b.left+margin)node.scrollLeft+=r.left-b.left-margin;
+  else if(r.right>b.right-margin)node.scrollLeft+=r.right-b.right+margin;
+}

@@ -12,6 +12,8 @@ export const iconPaths = {
   nested: ['M2 3h5v5H2zM9 8h5v5H9zM5 8v3h4'],
   all: ['M2 3l5 5-5 5M8 3l5 5-5 5'],
   diff: ['M2 3h5v10H2zM9 3h5v10H9zM3 8h3M10 8h3M11.5 6.5v3'],
+  detach: ['M3 5h8v8H3zM8 2h6v6M14 2L8 8'],
+  dock: ['M3 3h10v10H3zM12 4L7 9M7 5v4h4'],
   comment: ['M2 3h12v9H7l-4 3v-3H2zM4 6h8M4 9h5']
 };
 

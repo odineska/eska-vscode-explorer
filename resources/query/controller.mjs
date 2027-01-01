@@ -20,7 +20,7 @@ export function createDesignerController(api, root, changed) {
   let state, totalSection = 0, totalScope = -1, selected = 0, page = "workspace", editing, pendingEdit, search = "", chosenField = "";
   let locationSerial=-1, catalogTimer, catalogQuery="", fieldFilter="", resultFilter="", fieldSelection=[], fieldAnchor, fieldFocus, fieldDrag;
   const workspaceState={library:undefined,graph:false};
-  let localHighlight, localHighlightActive=false, highlightSerial=0, scopeRangeCache;
+  let localHighlight, localHighlightActive=false, highlightSerial=0, scopeRangeCache, detached=false;
   const clearCatalogSearch=()=>{if(catalogTimer!==undefined){clearTimeout(catalogTimer);catalogTimer=undefined;}};
   const expanded = new Set(layout.preferences.expanded), itemSelections = new Map(), cellDrafts = new Map(), matrixSelections = new Map();
 
@@ -230,9 +230,9 @@ export function createDesignerController(api, root, changed) {
       writable: state.model.writable && !state.paused, busy: state.busy, simple: kind === "fields" && page === "tablesFields" && state.features.unions, compact:page==="workspace", kind,
       filter: kind==='fields'&&['tablesFields','workspace'].includes(page)&&(entries.length>=12||resultFilter)?{value:resultFilter,change:value=>{resultFilter=value;}}:undefined,
       reconcile:(items,anchor)=>itemSelections.set(key,{items,anchor}),
-      choose: (items, anchor = selection.anchor, redraw = true, locate = true) => { itemSelections.set(key, {items, anchor}); if(redraw)render();else layout.grid();const row=entries.find(row=>row.item.index===anchor);if(page==='workspace'&&layout.isPreviewOpen()&&state.features.linkedText){
+      choose: (items, anchor = selection.anchor, redraw = true, locate = true) => { itemSelections.set(key, {items, anchor}); if(redraw)render();else layout.grid();const row=entries.find(row=>row.item.index===anchor);if(page==='workspace'&&(layout.isPreviewOpen()||detached)&&state.features.linkedText){
         const next=locate&&row?displayRange(state.model.text,row.item.range):undefined;
-        if(!localHighlightActive||localHighlight?.start!==next?.start||localHighlight?.end!==next?.end){localHighlightActive=true;localHighlight=next;highlightSerial++;render(false);}
+        if(!localHighlightActive||localHighlight?.start!==next?.start||localHighlight?.end!==next?.end){localHighlightActive=true;localHighlight=next;highlightSerial++;render(false);if(detached)api.postMessage({type:"previewSelection",revision:state.model.revision,selection:locate&&row?row.selection:null});}
       }else if(locate&&row&&layout.isPreviewOpen()&&state.features.linkedText)post({type:'locate',target:{kind:'item',selection:row.selection},navigate:false}); },
       locate: row => post({type:'locate',target:{kind:'item',selection:row.selection},navigate:false}),
       comments: row => post({type:'comments',selection:row.selection}), linkedText:state.features.linkedText,
@@ -851,7 +851,7 @@ export function createDesignerController(api, root, changed) {
     if (!pages().includes(page)) page = 'workspace';
     changed({ state, page, selected, pages: pages(), error: errorText, editing: !!editing,
       child: !!state.preview || !!state.diff || !!editing, inlineEditing: !!inlineSection(), scope: statement(),
-      highlightSerial, bodyKey: [state.model.revision, state.metadataRevision, selected, page, state.model.writable, state.paused, localRevision].join(':') });
+      highlightSerial,detached, bodyKey: [state.model.revision, state.metadataRevision, selected, page, state.model.writable, state.paused, localRevision].join(':') });
   }
 
   function settings() {
@@ -922,6 +922,11 @@ export function createDesignerController(api, root, changed) {
       }
       return;
     }
+    if(data?.type==="companionState"){
+      detached=data.detached===true;
+      const preview=root.querySelector('.query-preview');if(preview&&preview.open===detached)layout.togglePreview();
+      if(state)render(false);return;
+    }
     if (data?.type === 'modelUpdate') {
       if (!state || (!data.model && data.revision !== state.model.revision)
         || (!data.metadata && data.metadataRevision !== state.metadataRevision)) return ready();
@@ -962,6 +967,7 @@ export function createDesignerController(api, root, changed) {
     layout, panes, overlays, name, statement, rows, unavailable, chooseTable, send, begin, blank,
     element, button, table, sourceFields, resultFields,
     activate, navigate, post,
+    detachPreview:()=>api.postMessage({type:detached?"dockPreview":"detachPreview"}),
     paintText(node, options={}) {
       const original=state.model.text,key=state.model.revision+':'+selected;
       if(options.operator&&scopeRangeCache?.key!==key)scopeRangeCache={key,range:displayRange(original,statement()?.range)};

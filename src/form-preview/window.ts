@@ -66,7 +66,7 @@ function focusedWebview(panel: vscode.WebviewPanel): Promise<boolean> {
 }
 
 /** Move only the verified preview; a focus change falls back to its ordinary editor tab. */
-export async function movePreviewToNewWindow(panel: vscode.WebviewPanel): Promise<boolean> {
+export async function movePreviewToNewWindow(panel: vscode.WebviewPanel, requireMoved = false): Promise<boolean> {
   const commands = await vscode.commands.getCommands(true);
   if (!commands.includes(MOVE)) return false;
   panel.reveal(undefined, false);
@@ -83,7 +83,8 @@ export async function movePreviewToNewWindow(panel: vscode.WebviewPanel): Promis
   // verified moved panel once, as part of this explicit detach action. Existing
   // windows are never moved or compacted again when merely revealed/restored.
   const moved = () => { const candidate = panelTab(panel); return candidate !== undefined && candidate.group !== group; };
-  if (await waitForPanel(panel, moved) && (await vscode.commands.getCommands(true)).includes(COMPACT) && moved()) {
+  const didMove = await waitForPanel(panel, moved);
+  if (didMove && (await vscode.commands.getCommands(true)).includes(COMPACT) && moved()) {
     panel.reveal(undefined, false);
     if (await waitForPanel(panel, () => panel.active && moved()) && await focusedWebview(panel)) {
       // VS Code can retain the old global activeTabGroup after moving an already
@@ -93,5 +94,5 @@ export async function movePreviewToNewWindow(panel: vscode.WebviewPanel): Promis
       if (panel.active && current && current.group !== group) await vscode.commands.executeCommand(COMPACT);
     }
   }
-  return true;
+  return !requireMoved || didMove;
 }

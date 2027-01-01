@@ -1,3 +1,4 @@
+import { revealMark } from '../../resources/query/text.mjs';
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
 import { iconElement } from '../ui/icons.mjs';
 import { Button, Toolbar } from '../ui/controls.jsx';
@@ -83,15 +84,6 @@ export function ConstructorApp(props) {
     </Show>;
   }
 
-  /** Scroll the preview itself, not its toolbar or the outer editing workspace. */
-  function revealMark(node){
-    const mark=node?.querySelector('mark');if(!mark)return;
-    const r=mark.getBoundingClientRect(),b=node.getBoundingClientRect(),margin=6;
-    if(r.top<b.top+margin)node.scrollTop+=r.top-b.top-margin;
-    else if(r.bottom>b.bottom-margin)node.scrollTop+=r.bottom-b.bottom+margin;
-    if(r.left<b.left+margin)node.scrollLeft+=r.left-b.left-margin;
-    else if(r.right>b.right-margin)node.scrollLeft+=r.right-b.right+margin;
-  }
   createEffect(() => ({ current: view(), body: panes(), textScope:textScope() }), ({ current, body, textScope:scopeMode }) => {
     if (!current) return;
     const paint = `${current.state.model.revision}:${current.state.location?.serial ?? ''}:${current.page}:${current.selected}:${scopeMode}:${current.highlightSerial??0}`;
@@ -130,7 +122,7 @@ export function ConstructorApp(props) {
         </details>
         <Show when={!unified()}><span class="workspace-focus-label">{label(view().page)}</span></Show>
         <span class="workspace-grow" />
-        <Show when={unified()}><Button quiet class="workspace-library-toggle" disabled={locked()||child()} onClick={()=>controller.layout.toggleLibrary()}>{labels().workspaceData}</Button><Button class="workspace-preview-toggle" disabled={locked()||child()} onClick={()=>controller.layout.togglePreview()}>{labels().text}</Button></Show>
+        <Show when={unified()}><Button quiet class="workspace-detach" title={view().detached?labels().dockPreview:labels().detachPreview} aria-label={view().detached?labels().dockPreview:labels().detachPreview} disabled={locked()||child()} onClick={()=>controller.detachPreview()}>{iconElement(view().detached?'dock':'detach')}</Button><Button quiet class="workspace-library-toggle" disabled={locked()||child()} onClick={()=>controller.layout.toggleLibrary()}>{labels().workspaceData}</Button><Button class="workspace-preview-toggle" disabled={locked()||child()} onClick={()=>controller.layout.togglePreview()}>{labels().text}</Button></Show>
       </header>
       <Show when={!unified()&&statements().length > 1 || scope()?.parent != null || scope()?.branches.length > 1}><div class="constructor-context">
         <Show when={scope()?.parent != null} fallback={<label>{labels().statement}

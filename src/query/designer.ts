@@ -3,11 +3,16 @@ import { randomBytes } from "node:crypto";
 import { ExplorerError, isRecord } from "../protocol.js";
 import { message, type MessageKey } from "../messages.js";
 import type { CatalogPage, CatalogField, CatalogParameter, ConstructorSource, ConstructorAction, ConstructorModel, TextLocation, TextTarget, TextDiff, CommentPage, ParameterPage, ConstructorSelection } from "./constructors.js";
+import type { ByteRange } from "./protocol.js";
 import type { NativeQueryConstructor } from "./native-constructor.js";
 import { QUERY_SCHEME, type QueryTabs } from "./tabs.js";
+import { movePreviewToNewWindow } from "../form-preview/window.js";
 import { mergeCatalogPage } from "./catalog-pages.js";
 
+interface Companion { panel: vscode.WebviewPanel; ready: boolean; moved: boolean; sentRevision?: string; sentStatement?: number; sentLocation?: number; sentPaused?: boolean }
+
 interface View {
+  companion?: Companion;
   panel: vscode.WebviewPanel; binding: NativeQueryConstructor; busy: boolean; ending: boolean; failedApply: boolean;
   metadataRevision?: number; metadataValues?: unknown[];
   incremental?: boolean;
@@ -59,6 +64,7 @@ export class QueryDesigner implements vscode.Disposable {
     panel.webview.onDidReceiveMessage(value => { void this.receive(view, value).catch(error => this.failure(view, error)); });
     panel.onDidDispose(() => {
       this.views.delete(uri.toString());
+      const companion=view.companion;delete view.companion;companion?.panel.dispose();
       if (!view.ending) void binding.cancel().catch(error => this.log(`constructor_close ${String(error)}`));
     });
   }
@@ -66,10 +72,25 @@ export class QueryDesigner implements vscode.Disposable {
   /** Messages can select only the binding already captured by this panel, never a source/session path. */
   private async receive(view: View, value: unknown): Promise<void> {
     if (this.disposed || view.ending || !isRecord(value)) return;
+    if(value.type==="detachPreview"){if(!view.busy&&!view.preview&&!view.diff)await this.detach(view);return;}
+    if(value.type==="dockPreview"){view.companion?.panel.dispose();return;}
+    if(value.type==="previewSelection"){
+      const companion=view.companion,model=view.binding.core.model;
+      if(!companion||value.revision!==model.revision||view.busy)return;
+      let range:ByteRange|undefined;
+      if(isRecord(value.selection)){
+        const {statement,clause,item}=value.selection;
+        if(typeof statement!=="number"||typeof clause!=="number"||typeof item!=="number"||statement!==view.statement)return;
+        range=model.statements[statement]?.clauses[clause]?.items[item]?.range;
+        if(!range)return;
+      }else if(value.selection!==null)return;
+      await companion.panel.webview.postMessage({type:"previewHighlight",revision:model.revision,range:range??null});return;
+    }
     if (value.type === "ready") {
       // A reloaded webview has no previous snapshot, even during an outstanding action.
       view.incremental = value.incremental === true;
       delete view.sent;
+      if(view.companion?.moved)await view.panel.webview.postMessage({type:"companionState",detached:true});
       if (!view.busy && (view.preview || view.diff || !view.binding.current || view.failedApply)) return this.publish(view);
     }
     if (view.busy) return;
@@ -98,11 +119,9 @@ export class QueryDesigner implements vscode.Disposable {
         const offset=typeof value.offset==='number'?value.offset:0,name=typeof value.name==='string'?value.name:undefined;
         const page=await view.binding.core.parameters(offset,128,name);
         view.parameterView={page,offset,revision,...(name===undefined?{}:{name})};
-      }else if(value.type==='closeComments'){delete view.comments;
       }else if(value.type==='preview' &&isRecord(value.action)){
         const action=value.action as unknown as ConstructorAction,baseRevision=view.binding.core.model.revision;
         const model=await view.binding.core.preview(action,revision);view.preview={action,model,baseRevision};
-      }else if(value.type==='cancelPreview'){delete view.preview;
       }else if(value.type==='applyPreview'&&view.preview){
         const preview=view.preview;if(preview.baseRevision!==view.binding.core.model.revision)throw new ExplorerError('obsolete');
         await view.binding.core.action(preview.action,preview.baseRevision);delete view.preview;this.followStructuralFocus(view,preview.action);await this.refreshFields(view);
@@ -243,26 +262,56 @@ export class QueryDesigner implements vscode.Disposable {
       pausedText: this.text(view.failedApply ? "constructorReceiptFailed" : "constructorChanged"),
     });
     sent.delivered = delivered;
+    await this.publishCompanion(view);
+  }
+
+  /** An auxiliary preview observes the existing draft; it owns no constructor or edit action. */
+  private async detach(view:View):Promise<void>{
+    if(view.companion)return;
+    const roots=[vscode.Uri.joinPath(this.context.extensionUri,"resources","shared"),vscode.Uri.joinPath(this.context.extensionUri,"out")];
+    const panel=vscode.window.createWebviewPanel("eska.queryPreviewCompanion",this.text("constructorPreviewWindow"),vscode.ViewColumn.Active,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:roots});
+    const companion:Companion={panel,ready:false,moved:false};view.companion=companion;
+    panel.webview.onDidReceiveMessage(value=>{
+      if(view.companion!==companion||view.ending||!isRecord(value))return;
+      if(value.type==="ready"){companion.ready=true;delete companion.sentRevision;void this.publishCompanion(view).catch(error=>this.log(String(error)));}
+      else if(value.type==="dock")panel.dispose();
+    });
+    panel.onDidDispose(()=>{
+      if(view.companion!==companion)return;
+      delete view.companion;
+      if(!view.ending&&companion.moved){void view.panel.webview.postMessage({type:"companionState",detached:false});view.panel.reveal();}
+    });
+    panel.webview.html=this.html(panel.webview,true);
+    let moved=false;
+    try{moved=await movePreviewToNewWindow(panel,true);}catch(error){this.log(String(error));}
+    if(view.companion!==companion||view.ending)return;
+    if(!moved){panel.dispose();view.panel.reveal();void vscode.window.showWarningMessage(this.text("constructorDetachFailed"));return;}
+    companion.moved=true;
+    await view.panel.webview.postMessage({type:"companionState",detached:true});
+    await this.publishCompanion(view);
+    view.panel.reveal();
+  }
+
+  private async publishCompanion(view:View):Promise<void>{
+    const c=view.companion;if(!c?.ready)return;
+    const model=view.binding.core.model,location=view.location;
+    const paused=!view.binding.current||view.failedApply;
+    const changed=c.sentRevision!==model.revision||c.sentStatement!==view.statement;
+    const locationChanged=c.sentLocation!==location?.serial;
+    if(!changed&&!locationChanged&&c.sentPaused===paused)return;
+    const full=c.sentRevision!==model.revision;
+    c.sentRevision=model.revision;c.sentStatement=view.statement;if(location)c.sentLocation=location.serial;else delete c.sentLocation;c.sentPaused=paused;
+    const sent=await c.panel.webview.postMessage({type:"previewModel",revision:model.revision, ...(full?{text:model.text}:{}),statement:view.statement,scope:model.statements[view.statement]?.range??null,location:location?.utf16??null,paused,labels:{text:this.text("constructorText"),statement:this.text("constructorStatement"),package:this.text("constructorPackages"),dock:this.text("constructorDockPreview"),paused:this.text("constructorChanged")}});
+    if(!sent&&view.companion===c)delete c.sentRevision;
   }
 
   /** Availability explanations are presentation; all eligibility comes from the core DTO. */
   private staticPresentation(view: View) {
     const labels: Record<string, string> = {};
-    for (const [name, key] of Object.entries({ apply: "constructorApply", cancel: "constructorCancel", add: "constructorAdd", edit: "constructorEdit",
-      remove: "constructorRemove", up: "constructorUp", down: "constructorDown", text: "constructorText", expression: "constructorExpression", submit: "constructorSubmit",
-      close: "constructorCloseInput", fields: "constructorFields", sources: "constructorSources", joins: "constructorJoins", conditions: "constructorConditions", group: "constructorGroup", order: "constructorOrder",
-      statement: "constructorStatement", notice: "constructorNotice", empty: "constructorEmpty", inner: "constructorInner", left: "constructorLeft", right: "constructorRight", full: "constructorFull" })) {
-      labels[name] = this.text(key as MessageKey);
-    }
-    for (const name of ["tablesFields", "database", "tables", "selectedFields", "fieldSearch", "resultSearch", "fieldsSelected", "addSelectedFields", "noMatchingFields", "search", "find", "more", "allFields", "noTables", "noFields", "metadataUnavailable", "metadataFailed", "alias", "aggregate", "noAggregate", "sum", "count", "minimum", "maximum", "average", "leftField", "rightField", "rightValue", "comparison", "ascending", "descending", "direction", "rawExpression", "visualEditor", "groupFields", "aggregateFields", "noRows", "comparisonLike", "comparisonIn", "comparisonInHierarchy", "limitedContext", "categoryCatalog", "categoryDocument", "categoryEnum", "categoryInformationRegister", "categoryAccumulationRegister", "categoryAccountingRegister", "categoryCalculationRegister", "categoryChartOfAccounts", "categoryChartOfCharacteristicTypes", "categoryChartOfCalculationTypes", "categoryExchangePlan", "categoryBusinessProcess", "categoryTask", "categoryDocumentJournal"] as const) {
+    for (const name of "apply cancel add edit remove up down text expression submit fields sources joins conditions group order statement notice empty inner left right full tablesFields database tables selectedFields fieldSearch resultSearch fieldsSelected addSelectedFields noMatchingFields search find more allFields noTables noFields metadataUnavailable metadataFailed alias aggregate noAggregate sum count minimum maximum average leftField rightField rightValue comparison ascending descending direction rawExpression visualEditor groupFields aggregateFields noRows comparisonLike comparisonIn comparisonInHierarchy limitedContext categoryCatalog categoryDocument categoryEnum categoryInformationRegister categoryAccumulationRegister categoryAccountingRegister categoryCalculationRegister categoryChartOfAccounts categoryChartOfCharacteristicTypes categoryChartOfCalculationTypes categoryExchangePlan categoryBusinessProcess categoryTask categoryDocumentJournal unions totals totalGroups overall autoTotals nested editNested backParent branch unionAll unionDistinct addUnion unionMismatch parameters noParameters hierarchy onlyHierarchy noHierarchy periods noPeriods periodBegin periodEnd second minute hour day week tenDays month quarter halfYear year parameterPeriod parameterBeginPeriod parameterEndPeriod parameterPeriodicity parameterComplementMethod parameterCondition parameterAccountCondition parameterExtraDimensions parameterCorrespondingAccountCondition parameterCorrespondingExtraDimensions parameterDebitAccountCondition parameterDebitExtraDimensions parameterCreditAccountCondition parameterCreditExtraDimensions parameterOrder parameterTop parameterMainDimensions parameterBaseDimensions parameterSlices leftTable rightTable joinKind ok query dismiss previous next indexes textTools editText diff showInText findInModel previousFragment nextFragment textLimit settings distinct allowed top autoOrder forUpdate lockSources lockAllHint openDefinition scopePath alignUnion previewChanges acceptChanges beforeChanges afterChanges editPredicate booleanAll booleanAny booleanNot between isNull conditionKind rangeBegin rangeEnd moveHaving moveWhere insertField fieldTarget fieldInsertMode fieldInsertAtCursor fieldReplaceExpression fieldMatches joinAliasForFields loadJoinFields sliceLastFilterHint copy selection selectAll comments workspace workspaceData workspacePackage workspacePackageSettings workspaceResult workspaceAggregate workspaceGraph workspaceList workspaceNoJoins workspaceBound workspaceAllMetadata workspaceOperator workspaceSourcesJoins workspaceAdditional workspaceSections workspaceApply workspaceDiagnostics workspaceNoIssues detachPreview dockPreview queryParameters parameterClose parameterBack parameterPreviousPage parameterNextPage parameterOccurrences noQueryParameters addSourceField working opened toggleCatalog toggleTable sections resizePanes resizeText addSection dcs dcsSelect dcsWhere dcsOptionalSource dcsParameter dcsVirtualFilter dcsOpaque dcsChildren dcsEnabled dcsNotice totalSection addTotalSection having packages temporaryTable destination setDestination addStatement destroyTable packageIssue index categoryTemporaryTable".split(" ")) {
       labels[name] = this.text(`constructor${name[0]!.toUpperCase()}${name.slice(1)}` as MessageKey);
     }
-    for (const name of ["unions", "totals", "totalGroups", "overall", "autoTotals", "nested", "editNested", "backParent", "branch", "unionAll", "unionDistinct", "addUnion", "unionMismatch", "parameters", "noParameters", "hierarchy", "onlyHierarchy", "noHierarchy", "periods", "noPeriods", "periodBegin", "periodEnd", "second", "minute", "hour", "day", "week", "tenDays", "month", "quarter", "halfYear", "year", "parameterPeriod", "parameterBeginPeriod", "parameterEndPeriod", "parameterPeriodicity", "parameterComplementMethod", "parameterCondition", "parameterAccountCondition", "parameterExtraDimensions", "parameterCorrespondingAccountCondition", "parameterCorrespondingExtraDimensions", "parameterDebitAccountCondition", "parameterDebitExtraDimensions", "parameterCreditAccountCondition", "parameterCreditExtraDimensions", "parameterOrder", "parameterTop", "parameterMainDimensions", "parameterBaseDimensions", "parameterSlices"] as const) {
-      labels[name] = this.text(`constructor${name[0]!.toUpperCase()}${name.slice(1)}` as MessageKey);
-    }
-    for (const name of ["leftTable","rightTable","joinKind","ok","query","dismiss","previous","next","indexes","textTools","editText","diff","showInText","findInModel","previousFragment","nextFragment","textLimit","settings","distinct","allowed","top","autoOrder","forUpdate","lockSources","lockAllHint","openDefinition", "scopePath", "alignUnion","previewChanges","acceptChanges","beforeChanges","afterChanges","editPredicate","booleanAll","booleanAny","booleanNot","between","isNull","conditionKind","rangeBegin","rangeEnd","moveHaving","moveWhere","insertField", "fieldTarget", "fieldInsertMode", "fieldInsertAtCursor", "fieldReplaceExpression", "fieldMatches", "joinAliasForFields", "loadJoinFields", "sliceLastFilterHint", "copy", "selection", "selectAll", "comments", "workspace", "workspaceData", "workspacePackage", "workspacePackageSettings", "workspaceResult", "workspaceAggregate", "workspaceGraph", "workspaceList", "workspaceNoJoins", "workspaceBound", "workspaceAllMetadata", "workspaceOperator", "workspaceSourcesJoins", "workspaceAdditional", "workspaceSections", "workspaceApply", "workspaceDiagnostics", "workspaceNoIssues", "queryParameters", "parameterClose", "parameterBack", "parameterPreviousPage", "parameterNextPage", "parameterOccurrences", "noQueryParameters", "addSourceField", "working", "opened", "toggleCatalog", "toggleTable", "sections", "resizePanes", "resizeText", "addSection", "dcs", "dcsSelect", "dcsWhere", "dcsOptionalSource", "dcsParameter", "dcsVirtualFilter", "dcsOpaque", "dcsChildren", "dcsEnabled", "dcsNotice", "totalSection", "addTotalSection", "having", "packages", "temporaryTable", "destination", "setDestination", "addStatement", "destroyTable", "packageIssue", "index", "categoryTemporaryTable"] as const) {
-      labels[name] = this.text(`constructor${name[0]!.toUpperCase()}${name.slice(1)}` as MessageKey);
-    }
+    labels.close=this.text("constructorCloseInput");
     const reasons = Object.fromEntries(["unsupported_statement", "unsupported_construct", "invalid_syntax", "model_limit", "read_only", "required_item", "source_required",
       "join_order_dependency", "single_item", "expression_too_large", "unsupported"].map(reason => [reason, this.reason(reason)]));
     reasons.union_field_count = this.text("constructorUnionMismatch");
@@ -281,11 +330,11 @@ export class QueryDesigner implements vscode.Disposable {
   }
 
   /** A small local resource page receives all model text through postMessage and renders it with textContent. */
-  private html(webview: vscode.Webview): string {
+  private html(webview: vscode.Webview, companion = false): string {
     const nonce = randomBytes(16).toString("hex"), root = vscode.Uri.joinPath(this.context.extensionUri, "out");
     const common = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "resources", "shared", "ui.css"));
     const script = webview.asWebviewUri(vscode.Uri.joinPath(root, "query-designer.js")), style = webview.asWebviewUri(vscode.Uri.joinPath(root, "query-designer.css"));
-    return `<!doctype html><html lang="${vscode.env.language === "ru" ? "ru" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}' ${webview.cspSource}"><link rel="stylesheet" href="${common}"><link rel="stylesheet" href="${style}"></head><body><main id="root" class="eska-progress-surface" aria-busy="true"></main><script type="module" nonce="${nonce}" src="${script}"></script></body></html>`;
+    return `<!doctype html><html lang="${vscode.env.language === "ru" ? "ru" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}' ${webview.cspSource}"><link rel="stylesheet" href="${common}"><link rel="stylesheet" href="${style}"></head><body><main id="root" ${companion ? 'data-query-preview-companion="true"' : ''} class="eska-progress-surface" aria-busy="true"></main><script type="module" nonce="${nonce}" src="${script}"></script></body></html>`;
   }
 
   /** Unknown syntax and resource limits are distinct from normal read-only restrictions. */

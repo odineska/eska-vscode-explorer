@@ -58,3 +58,10 @@ test('divider adjustments preserve total width and clamp each adjacent pane', ()
     assert.ok(next[1] >= .1 - 1e-12 && next[2] >= .1 - 1e-12);
   }
 });
+
+test('workspace dimensions have independent bounded defaults and reject corrupt storage',()=>{
+  assert.deepEqual(layoutPreferences(undefined).workspaceWidths,[248,29]);
+  assert.deepEqual(layoutPreferences({version:1,workspaceWidths:[900,-1]}).workspaceWidths,[360,25]);
+  assert.deepEqual(layoutPreferences({version:1,workspaceWidths:[NaN,'41']}).workspaceWidths,[248,29]);
+  assert.deepEqual(layoutPreferences({version:1,workspaceWidths:[303,38]}).workspaceWidths,[303,38]);
+});

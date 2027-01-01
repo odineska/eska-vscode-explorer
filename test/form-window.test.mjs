@@ -37,7 +37,7 @@ function fixture() {
     setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: id => timers.delete(id),
   })(name => { if (name === 'node:crypto') return { randomUUID: () => 'focus-nonce' }; assert.equal(name, 'vscode'); return vscode; }, module, module.exports);
   const emit = (name, value) => { for (const callback of [...(callbacks.get(name) ?? [])]) callback(value); };
-  return { panel, group, preview, calls, timers, emit, move: () => module.exports.movePreviewToNewWindow(panel),
+  return { panel, group, preview, calls, timers, emit, move: (strict) => module.exports.movePreviewToNewWindow(panel,strict),
     listeners: () => [...callbacks.values()].reduce((n, values) => n + values.size, 0),
     activate() { group.viewColumn = 2; group.activeTab = preview; emit('groups'); emit('tabs'); emit('panel'); },
     set focus(value) { focus = value; }, set moved(value) { moved = value; }, set afterReveal(value) { afterReveal = value; }, set compact(value) { compact = value; },
@@ -180,4 +180,12 @@ test('a focus change after the webview acknowledgement still cannot compact the 
   assert.equal(await pending, true);
   assert.equal(f.calls.some(([name]) => name === 'workbench.action.enableCompactAuxiliaryWindow'), false);
   assert.equal(f.listeners(), 0); assert.equal(f.timers.size, 0);
+});
+
+test('strict companion move fails closed when its native group never changes', async () => {
+  for(const strict of [false,true]){
+    const f=fixture();f.activate();f.moved=()=>{f.panel.viewColumn=2;f.preview.group=f.group;};
+    const pending=f.move(strict);await tick();for(const timer of [...f.timers])timer();
+    assert.equal(await pending,!strict);assert.equal(f.listeners(),0);assert.equal(f.timers.size,0);
+  }
 });
