@@ -3,11 +3,12 @@ import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,m
 import { showSliceLastFilterHint } from '../../out/query/virtual-parameters.js';
 import { iconElement } from '../../webview/ui/icons.mjs';
 import { ConstructorLayout } from './layout.mjs';
+import { workspacePanes } from './workspace.mjs';
 import { itemTable } from './items.mjs';
 import { expressionTools } from './expression.mjs';
 import { predicateForm, emptyPredicate } from './predicates.mjs';
 import { modifierForm } from './modifiers.mjs';
-import { markedText, mountDialog, textEditor } from './text.mjs';
+import { markedText, syntaxText, displayRange, mountDialog, textEditor } from './text.mjs';
 
 const FIELD_DRAG_TYPE = "application/x-eska-query-fields";
 
@@ -15,9 +16,11 @@ export function createDesignerController(api, root, changed) {
   const layout = new ConstructorLayout(api, root);
   let errorText = "", renderingPane = false, localRevision = 0, activeSource = "", chosenTable;
   layout.transfer = transfer;
-  const basePages = ["tablesFields", "joins", "group", "conditions"];
-  let state, totalSection = 0, totalScope = -1, selected = 0, page = layout.page(0), editing, pendingEdit, search = "", chosenField = "";
+  const basePages = ["workspace", "tablesFields", "joins", "group", "conditions"];
+  let state, totalSection = 0, totalScope = -1, selected = 0, page = "workspace", editing, pendingEdit, search = "", chosenField = "";
   let locationSerial=-1, catalogTimer, catalogQuery="", fieldFilter="", resultFilter="", fieldSelection=[], fieldAnchor, fieldFocus, fieldDrag;
+  const workspaceState={library:undefined,graph:false};
+  let localHighlight, localHighlightActive=false, highlightSerial=0, scopeRangeCache;
   const clearCatalogSearch=()=>{if(catalogTimer!==undefined){clearTimeout(catalogTimer);catalogTimer=undefined;}};
   const expanded = new Set(layout.preferences.expanded), itemSelections = new Map(), cellDrafts = new Map(), matrixSelections = new Map();
 
@@ -50,7 +53,7 @@ export function createDesignerController(api, root, changed) {
   }
 
   /** Scope edges are supplied by ESKA and keep navigation inside this one modal editor. */
-  function navigate(index) { editing = undefined; resultFilter=""; chosenField = ""; fieldSelection=[];fieldAnchor=fieldFocus=undefined; post({ type: "select", statement: index }); }
+  function navigate(index) { editing = undefined; localHighlightActive=false;localHighlight=undefined;highlightSerial++;scopeRangeCache=undefined; workspaceState.library=undefined;workspaceState.graph=false; resultFilter=""; chosenField = ""; fieldSelection=[];fieldAnchor=fieldFocus=undefined; post({ type: "select", statement: index }); }
 
   /** Eligibility reasons are supplied by the backend for this exact model revision. */
   function unavailable(kind) { const owner = statement(kind); return owner?.append.find(option => option.kind === kind)?.unavailable ?? (owner?.unavailable || null); }
@@ -145,7 +148,7 @@ export function createDesignerController(api, root, changed) {
     for(const node of root.querySelectorAll('.field-drop-active'))node.classList.remove('field-drop-active');
   }
   function fieldDropAllowed(event){
-    return !state.busy&&!state.paused&&state.model.writable&&page==='tablesFields'&&!unavailable('fields')
+    return !state.busy&&!state.paused&&state.model.writable&&['tablesFields','workspace'].includes(page)&&!unavailable('fields')
       &&event.dataTransfer?.types.includes(FIELD_DRAG_TYPE)&&matchesFieldDrag(fieldDrag,state.model.revision,selected);
   }
   function fieldDropTarget(node){
@@ -161,11 +164,29 @@ export function createDesignerController(api, root, changed) {
   function list(kind, title, filter) {
     const l = state.labels, node = panel(title), add = button(l.add, () => { const value = blank(kind); if (page === "group" && kind === "fields") value.aggregate = "sum"; begin({ kind: "append", statement: statement(kind).index, clause: kind }, value); }, unavailable(kind), "action-add");
     node.dataset.section = kind; node.querySelector(".section-title").append(add);
-    if(kind==='fields'&&page==='tablesFields')fieldDropTarget(node);
+    if(kind==='fields'&&['tablesFields','workspace'].includes(page))fieldDropTarget(node);
     if (kind === "joins" && state.features.nestedQueries) node.querySelector(".section-title").append(button(l.nested, () => begin({ kind: "append", statement: selected, clause: kind }, { kind: "subqueryJoin", alias: "", join: "left", left: chosenField, comparison: "equal", right: "" }), unavailable(kind), "add-nested"));
     if(state.features.predicates&&['conditions','having'].includes(kind))node.querySelector('.section-title').append(button(l.editPredicate,()=>{const clause=statement(kind).clauses.find(clause=>clause.kind===kind);editing={predicate:structuredClone(clause?.predicate??emptyPredicate()),action:{kind:'setPredicate',statement:statement(kind).index,clause:kind,selection:null}};render();},unavailable(kind),'edit-predicate'));
     const entries = rows(kind).filter(row => !filter || filter(row.item));
     if (state.features.bulkItems && !["joins", "conditions", "having"].includes(kind)) { node.append(table(entries, kind)); return node; }
+    if(page==='workspace'&&['conditions','having'].includes(kind)){
+      const comparisons=new Map(comparisonOptions()),body=element('div',undefined,'workspace-predicates');
+      for(const row of entries){
+        const value=row.item.visual,record=element('div',undefined,'workspace-predicate-row'),content=element('div',undefined,'workspace-predicate-expression');
+        if(value&&['condition','having'].includes(value.kind)){
+          for(const piece of [value.left,comparisons.get(value.comparison)??value.comparison,value.right])content.append(element('span',piece,'eska-code'));
+        }else content.append(element('span',row.item.preview,'eska-code'));
+        content.title=row.item.preview;content.addEventListener('dblclick',()=>{if(!row.item.unavailable.replace)begin({kind:'replace',selection:row.selection},row.item.visual,row.item.expression??'');});
+        const commands=controls(row);
+        if(state.features.predicates){
+          const label=kind==='conditions'?l.moveHaving:l.moveWhere,move=button(label,()=>send({kind:'movePredicate',selection:row.selection,target:kind==='conditions'?'having':'conditions'}),row.item.unavailable.remove,'move-predicate');
+          move.replaceChildren(iconElement(kind==='conditions'?'down':'up'));move.classList.add('eska-icon-button','eska-button--quiet');commands.append(move);
+        }
+        record.append(content,commands);body.append(record);
+      }
+      if(!entries.length)body.append(element('p',l.noRows,'empty'));
+      node.append(body);return node;
+    }
     const tabular = ['joins','conditions','having'].includes(kind);
     const grid = tabular ? element('table',undefined,'clause-table') : undefined, body = tabular ? element('tbody') : node;
     if (grid) {
@@ -206,10 +227,13 @@ export function createDesignerController(api, root, changed) {
   function table(entries, kind) {
     const key = entries.length ? `${entries[0].selection.statement}:${entries[0].selection.clause}` : '', selection = itemSelections.get(key) ?? { items: [], anchor: -1 };
     return itemTable(entries, { element, button, cells: cellDrafts, reasonLabel: reason => state.reasons[reason] ?? reason, labels: state.labels, selected: selection.items, anchor: selection.anchor,
-      writable: state.model.writable && !state.paused, busy: state.busy, simple: page === "tablesFields" && state.features.unions, kind,
-      filter: kind==='fields'&&page==='tablesFields'&&(entries.length>=12||resultFilter)?{value:resultFilter,change:value=>{resultFilter=value;}}:undefined,
+      writable: state.model.writable && !state.paused, busy: state.busy, simple: kind === "fields" && page === "tablesFields" && state.features.unions, compact:page==="workspace", kind,
+      filter: kind==='fields'&&['tablesFields','workspace'].includes(page)&&(entries.length>=12||resultFilter)?{value:resultFilter,change:value=>{resultFilter=value;}}:undefined,
       reconcile:(items,anchor)=>itemSelections.set(key,{items,anchor}),
-      choose: (items, anchor = selection.anchor, redraw = true, locate = true) => { itemSelections.set(key, {items, anchor}); if(redraw)render();else layout.grid();const row=entries.find(row=>row.item.index===anchor);if(locate&&row&&layout.preferences.previewOpen&&state.features.linkedText)post({type:'locate',target:{kind:'item',selection:row.selection},navigate:false}); },
+      choose: (items, anchor = selection.anchor, redraw = true, locate = true) => { itemSelections.set(key, {items, anchor}); if(redraw)render();else layout.grid();const row=entries.find(row=>row.item.index===anchor);if(page==='workspace'&&layout.isPreviewOpen()&&state.features.linkedText){
+        const next=locate&&row?displayRange(state.model.text,row.item.range):undefined;
+        if(!localHighlightActive||localHighlight?.start!==next?.start||localHighlight?.end!==next?.end){localHighlightActive=true;localHighlight=next;highlightSerial++;render(false);}
+      }else if(locate&&row&&layout.isPreviewOpen()&&state.features.linkedText)post({type:'locate',target:{kind:'item',selection:row.selection},navigate:false}); },
       locate: row => post({type:'locate',target:{kind:'item',selection:row.selection},navigate:false}),
       comments: row => post({type:'comments',selection:row.selection}), linkedText:state.features.linkedText,
       run: (operation, items = selection.items) => { if(entries.length)send({kind:'editItems', statement:entries[0].selection.statement, clause:entries[0].selection.clause, items, operation}); },
@@ -255,7 +279,7 @@ export function createDesignerController(api, root, changed) {
     const l = state.labels, node = panel(l.database, "database"), toolbar = element("form", undefined, "search");
     const input = element("input"); input.name = "catalogSearch"; input.type = "search"; input.value = search; input.placeholder = l.search; input.setAttribute("aria-label", l.search);
     const submit=()=>{clearCatalogSearch();if(state.busy||state.paused||!state.visual)return;catalogQuery=search;post({type:"catalog",search,offset:0});};
-    input.maxLength=256;input.addEventListener("input", () => {search=input.value;clearCatalogSearch();if(search===catalogQuery)return;catalogTimer=setTimeout(()=>{catalogTimer=undefined;if(input.isConnected&&page==='tablesFields'&&!editing&&!state.preview&&!state.diff)submit();},250);});
+    input.maxLength=256;input.addEventListener("input", () => {search=input.value;clearCatalogSearch();if(search===catalogQuery)return;catalogTimer=setTimeout(()=>{catalogTimer=undefined;if(input.isConnected&&['tablesFields','workspace'].includes(page)&&!editing&&!state.preview&&!state.diff)submit();},250);});
     toolbar.append(input,button(l.find,submit));
     toolbar.addEventListener("submit",event=>{event.preventDefault();submit();}); node.append(toolbar);
     if (!state.visual) { node.append(element("p", l.metadataUnavailable, "notice")); return node; }
@@ -734,6 +758,28 @@ export function createDesignerController(api, root, changed) {
     }
   }
 
+  /** Ordinary expression edits stay in their owning workspace section; advanced previews remain modal. */
+  function inlineSection(){
+    if(page!=='workspace'||!editing?.action||editing.textBuffer||editing.dcs||editing.modifiers)return undefined;
+    const selection=editing.action.selection,kind=selection?state.model.statements[selection.statement]?.clauses[selection.clause]?.kind:editing.action.clause;
+    return {sources:'sources',joins:'sources',fields:'fields',conditions:'conditions',group:'group',having:'group',order:'order'}[kind];
+  }
+  function inlineLock(node){if(!node)return;node.inert=true;node.dataset.inlineInert='true';}
+  function mountExpression(form){
+    const part=inlineSection(),host=part?root.querySelector('#workspace-'+part):undefined;
+    if(!host){root.append(form);return;}
+    host.open=true;
+    form.classList.add('workspace-inline-editor');
+    host.append(form);
+    const center=root.querySelector('.workspace-editor'),clauses=center?.querySelector('.workspace-clauses');
+    inlineLock(root.querySelector('.workspace-library'));
+    inlineLock(center?.querySelector('.workspace-editor-head'));
+    for(const section of clauses?.children??[])if(section!==host)inlineLock(section);
+    for(const node of host.children)if(node!==form)inlineLock(node);
+    form.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();editing=undefined;render();}});
+    queueMicrotask(()=>{if(!form.isConnected)return;host.open=true;if(!form.contains(document.activeElement)){form.querySelector('input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled)')?.focus({preventScroll:true});form.scrollIntoView({block:'nearest'});}});
+  }
+
   /** Expression mode is an explicit escape hatch; switching modes never reparses text in the renderer. */
   function renderEditor() {
     if(editing.textBuffer){
@@ -750,7 +796,7 @@ export function createDesignerController(api, root, changed) {
       predicateForm(form,editing.predicate,{element,button,input,select,labels:state.labels,draw:render,update:value=>{editing.predicate=value;}});
       const accept=button(state.labels.submit,()=>{});accept.type='submit';form.append(accept,button(state.labels.close,()=>{editing=undefined;render();}));
       form.addEventListener('submit',event=>{event.preventDefault();if(!state.busy&&!state.paused&&form.reportValidity())send({...editing.action,predicate:structuredClone(editing.predicate)});});
-      expressionTools(form,{element,button,labels:state.labels,fields:[...new Set(state.metadata.fields.flatMap(source=>source.fields.map(name)))],state:editing.fieldPicker??={}});root.append(form);return;
+      expressionTools(form,{element,button,labels:state.labels,fields:[...new Set(state.metadata.fields.flatMap(source=>source.fields.map(name)))],state:editing.fieldPicker??={}});mountExpression(form);return;
     }
     if (editing.dcs) { dcsForm(); return; }
     const l = state.labels, form = element("form", undefined, "expression"); form.append(element("h2", l.edit));
@@ -777,7 +823,7 @@ export function createDesignerController(api, root, changed) {
     form.append(accept, button(l.close, () => { editing = undefined; render(); }));
     if (editing.expression) form.append(button(editing.raw ? l.visualEditor : l.rawExpression, () => { editing.raw = !editing.raw; render(); }));
     expressionTools(form, {element,button,labels:l,fields:pickerFields(editing.expression),state:editing.fieldPicker??={}});
-    root.append(form);
+    mountExpression(form);
   }
 
   /** The backend snapshot remains the sole query model; Solid owns the persistent frame. */
@@ -799,13 +845,13 @@ export function createDesignerController(api, root, changed) {
     if (!state) return;
     const previous = selected;
     selected = Math.min(state.statement ?? selected, Math.max(0, state.model.statements.length - 1));
-    if (selected !== previous) {resultFilter="";page = layout.page(selected, state.model.scopes?.[statement()?.scope]?.parent != null ? 'tablesFields' : page);}
+    if (selected !== previous) {resultFilter="";workspaceState.library=undefined;workspaceState.graph=false;scopeRangeCache=undefined;page = page==='workspace'?'workspace':layout.page(selected,state.model.scopes?.[statement()?.scope]?.parent != null ? 'tablesFields' : page);}
     if (page === 'dcs') page = 'settings';
     if (statement()?.package?.operation === 'destroy') page = 'packages';
-    if (!pages().includes(page)) page = 'tablesFields';
+    if (!pages().includes(page)) page = 'workspace';
     changed({ state, page, selected, pages: pages(), error: errorText, editing: !!editing,
-      child: !!state.preview || !!state.diff || !!editing, scope: statement(),
-      bodyKey: [state.model.revision, state.metadataRevision, selected, page, state.model.writable, state.paused, localRevision].join(':') });
+      child: !!state.preview || !!state.diff || !!editing, inlineEditing: !!inlineSection(), scope: statement(),
+      highlightSerial, bodyKey: [state.model.revision, state.metadataRevision, selected, page, state.model.writable, state.paused, localRevision].join(':') });
   }
 
   function settings() {
@@ -830,6 +876,7 @@ export function createDesignerController(api, root, changed) {
     const container = element('div');
     if (!statement()) container.append(element('p', state.labels.empty));
     else if (statement().unavailable && !['settings','text'].includes(page)) container.append(element('p', state.reasons[statement().unavailable] ?? state.labels.empty, 'notice'));
+    else if (page === 'workspace') container.append(...workspacePanes({element,button,model:state.model,selected,labels:state.labels,rows,list,sources,database,navigate,activate,features:state.features,available:pages(),state:workspaceState,fieldDropTarget,unavailable,comparisons:comparisonOptions(),edit:row=>begin({kind:"replace",selection:row.selection},row.item.visual,row.item.expression??""),remove:row=>send({kind:"remove",selection:row.selection}),add:kind=>begin({kind:"append",statement:statement(kind).index,clause:kind},blank(kind)),addStatement:()=>send({kind:'addStatement',statement:selected,operation:'select',name:null})}));
     else if (page === 'settings') container.append(settings());
     else if (page === 'index') container.append(sourceFields('index'), list('index', state.labels.index));
     else if (page !== 'text') renderPage(container);
@@ -840,6 +887,8 @@ export function createDesignerController(api, root, changed) {
   /** Dialogs reuse the checked command adapters and retain pending form values after a rejection. */
   function overlays() {
     const l = state.labels;
+    for(const node of root.querySelectorAll('[data-inline-inert]')){node.inert=false;delete node.dataset.inlineInert;}
+    for(const form of root.querySelectorAll('.workspace-inline-editor'))form.remove();
     for (const child of [...root.children]) if (!child.classList.contains('constructor-shell')) child.remove();
     const shell = root.querySelector('.constructor-shell'); if (shell) shell.inert = false;
     if (editing) renderEditor();
@@ -881,7 +930,7 @@ export function createDesignerController(api, root, changed) {
     if (data?.type === "model") {
       if (data.busy && !state?.busy) layout.capture();
       if (state && state.model.revision !== data.model.revision) {
-        clearFieldDrag();locationSerial=-1;
+        clearFieldDrag();locationSerial=-1;localHighlightActive=false;localHighlight=undefined;scopeRangeCache=undefined;highlightSerial++;
         pendingEdit = undefined;
         itemSelections.clear(); cellDrafts.clear(); fieldSelection=[];fieldAnchor=fieldFocus=undefined;chosenField="";
         for (const focus of data.model.itemFocus ?? []) {
@@ -893,11 +942,11 @@ export function createDesignerController(api, root, changed) {
       if(state?.preview&&!data.preview&&!editing)pendingEdit=undefined;
       state = data;
       if(state.location&&state.location.serial!==locationSerial){
-        localRevision++;
-        locationSerial=state.location.serial;layout.preferences.previewOpen=true;const preview=root.querySelector('.query-preview');if(preview)preview.open=true;
+        if(state.location.navigate||page!=='workspace')localRevision++;
+        locationSerial=state.location.serial;localHighlightActive=false;localHighlight=undefined;highlightSerial++;layout.preferences.previewOpen=true;const preview=root.querySelector('.query-preview');if(preview)preview.open=true;
         if(state.location.navigate&&state.location.selection){const selection=state.location.selection,kind=state.model.statements[selection.statement].clauses[selection.clause].kind;
           const target={fields:'tablesFields',sources:'tablesFields',joins:'joins',conditions:'conditions',having:'conditions',group:'group',order:'order',totals:'totals',totalGroups:'totals',index:'index',into:'packages',destroy:'packages'}[kind]??'tablesFields';
-          layout.select(state.statement,target);page=target;resultFilter="";itemSelections.set(`${selection.statement}:${selection.clause}`,{items:[selection.item],anchor:selection.item});
+          const destination=page==='workspace'&&['tablesFields','joins','conditions','group','order'].includes(target)?'workspace':target;layout.select(state.statement,destination);page=destination;resultFilter="";itemSelections.set(`${selection.statement}:${selection.clause}`,{items:[selection.item],anchor:selection.item});
         }
       }
       root.setAttribute("aria-busy", String(state.busy));
@@ -913,7 +962,15 @@ export function createDesignerController(api, root, changed) {
     layout, panes, overlays, name, statement, rows, unavailable, chooseTable, send, begin, blank,
     element, button, table, sourceFields, resultFields,
     activate, navigate, post,
-    paintText(node) { markedText(node, state.model.text, state.location?.utf16); },
+    paintText(node, options={}) {
+      const original=state.model.text,key=state.model.revision+':'+selected;
+      if(options.operator&&scopeRangeCache?.key!==key)scopeRangeCache={key,range:displayRange(original,statement()?.range)};
+      const scope=options.operator?scopeRangeCache?.range:undefined;
+      const base=scope?.start??0,text=scope?original.slice(scope.start,scope.end):original,hit=page==='workspace'&&localHighlightActive?localHighlight:state.location?.utf16;
+      const range=hit&&hit.end>base&&hit.start<base+text.length?{start:Math.max(0,hit.start-base),end:Math.min(text.length,hit.end-base)}:undefined;
+      node.dataset.previewOffset=String(base);
+      (options.syntax?syntaxText:markedText)(node,text,range);
+    },
     editText() { editing = {textBuffer:{text:state.model.text,revision:state.model.revision}}; render(); },
     clearError() { errorText = ''; render(); },
     selectField(value) { chosenField = value; },

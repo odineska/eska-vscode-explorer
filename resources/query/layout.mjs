@@ -1,4 +1,4 @@
-const pages = new Set(['tablesFields', 'joins', 'group', 'conditions', 'order', 'unions', 'totals', 'packages', 'dcs', 'settings', 'index', 'text']);
+const pages = new Set(['workspace','tablesFields', 'joins', 'group', 'conditions', 'order', 'unions', 'totals', 'packages', 'dcs', 'settings', 'index', 'text']);
 
 /** Stored webview state contains bounded presentation preferences, never a query or a second draft. */
 export function layoutPreferences(value) {
@@ -17,6 +17,7 @@ export function layoutPreferences(value) {
         ? values.map(value => value / values.reduce((sum, value) => sum + value, 0)) : Array(count).fill(1 / count)];
     })),
     catalogCollapsed: typeof stored.catalogCollapsed === 'boolean' ? stored.catalogCollapsed : null,
+    workspacePreview: typeof stored.workspacePreview==='boolean'?stored.workspacePreview:null,
     previewOpen: stored.previewOpen === true,
     previewHeight: Number.isFinite(stored.previewHeight) ? Math.min(600, Math.max(64, stored.previewHeight)) : 180
   };
@@ -69,7 +70,8 @@ export class ConstructorLayout {
   capture() {
     if (!this.context) return;
     const preview = this.root.querySelector('.query-preview');
-    if (preview) this.preferences.previewOpen = preview.open;
+    if (preview&&this.context?.endsWith(':workspace'))this.preferences.workspacePreview=preview.open;
+    else if (preview) this.preferences.previewOpen = preview.open;
     const view = { scroll: {}, details: {} };
     for (const node of this.root.querySelectorAll('.query-pane, .item-table, .query-preview pre, .expression, .tabs')) {
       const key = keyFor(node, this.root); view.scroll[key] = node.scrollTop; view.scroll[`${key}/left`] = node.scrollLeft;
@@ -93,12 +95,13 @@ export class ConstructorLayout {
     for (const node of this.content.children) if (!node.classList.contains('pane-connector')) node.classList.add('query-pane');
     this.grid();
     const preview = this.root.querySelector('.query-preview');
-    preview.open = this.preferences.previewOpen;
+    const unified=page==='workspace';
+    preview.open = unified?(this.preferences.workspacePreview??innerWidth>=1080):this.preferences.previewOpen;
     if (this.preview !== preview) {
       this.preview = preview;
       preview.addEventListener('toggle', () => {
         if (!preview.isConnected) return;
-        this.preferences.previewOpen = preview.open; this.previewSize(); this.save();
+        if(this.context?.endsWith(':workspace'))this.preferences.workspacePreview=preview.open;else this.preferences.previewOpen=preview.open;this.previewSize();this.save();
       });
       const handle = this.separator('horizontal', labels.resizeText);
       handle.classList.add('preview-separator'); handle.setAttribute('aria-controls', 'query-text');
@@ -127,7 +130,7 @@ export class ConstructorLayout {
         node.addEventListener('scroll', () => { if (node.isConnected) this.capture(); }, { passive: true });
       }
     }
-    const tabs = this.root.querySelector('.tabs'), activeTab = tabs.querySelector('[aria-selected=true]');
+    const tabs = this.root.querySelector('.tabs'), activeTab = tabs?.querySelector('[aria-selected=true]');
     if (activeTab) {
       const selected = activeTab.getBoundingClientRect(), bounds = tabs.getBoundingClientRect();
       if (selected.left < bounds.left) tabs.scrollLeft += selected.left - bounds.left;
@@ -149,6 +152,7 @@ export class ConstructorLayout {
   /** Reflow existing pane nodes without replacing inputs when the window size changes. */
   grid() {
     if (!this.content) return;
+    if(this.content.classList.contains('unified-workspace')){this.content.style.removeProperty('grid-template-columns');const toggle=this.root.querySelector('.catalog-toggle');if(toggle)toggle.hidden=true;return;}
     for (const handle of this.content.querySelectorAll(':scope > .pane-connector')) handle.remove();
     const database = this.content.querySelector(':scope > .database');
     if (database) database.hidden = this.collapsed();
@@ -201,6 +205,10 @@ export class ConstructorLayout {
     });
   }
 
+  isPreviewOpen(){return this.root.querySelector('.query-preview')?.open===true;}
+  togglePreview(){const preview=this.root.querySelector('.query-preview');if(preview){preview.open=!preview.open;this.preferences.workspacePreview=preview.open;this.previewSize();this.save();}}
+  toggleLibrary(){const shell=this.root.querySelector('.constructor-shell');if(innerWidth<=760&&this.isPreviewOpen())this.togglePreview();shell?.classList.toggle('workspace-library-only');}
+
   /** Preserve the preferred text height while clamping its visible part to the current window. */
   resizePreview(height) { this.preferences.previewHeight = Math.max(64, Math.min(600, height)); this.previewSize(); }
 
@@ -208,6 +216,8 @@ export class ConstructorLayout {
   previewSize() {
     const preview = this.root.querySelector('.query-preview'), handle = preview?.querySelector('.preview-separator');
     if (!preview || !handle) return;
+    if(this.context?.endsWith(':workspace')){preview.style.removeProperty('height');handle.hidden=true;this.root.querySelector('.constructor-shell')?.classList.toggle('workspace-preview-closed',!preview.open);return;}
+    this.root.querySelector('.constructor-shell')?.classList.remove('workspace-preview-closed');
     const height = Math.min(this.preferences.previewHeight, innerHeight * .5);
     preview.style.height = preview.open ? `${height}px` : '';
     handle.hidden = !preview.open; handle.setAttribute('aria-valuemin', '64'); handle.setAttribute('aria-valuemax', String(Math.floor(innerHeight * .5)));

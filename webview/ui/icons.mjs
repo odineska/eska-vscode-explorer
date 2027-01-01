@@ -10,7 +10,9 @@ export const iconPaths = {
   copy: ['M6 2h7v9H6zM3 5v9h7'],
   locate: ['M5 2H2v12h3M11 2h3v12h-3M5 8h6M8 5l3 3-3 3'],
   nested: ['M2 3h5v5H2zM9 8h5v5H9zM5 8v3h4'],
-  all: ['M2 3l5 5-5 5M8 3l5 5-5 5']
+  all: ['M2 3l5 5-5 5M8 3l5 5-5 5'],
+  diff: ['M2 3h5v10H2zM9 3h5v10H9zM3 8h3M10 8h3M11.5 6.5v3'],
+  comment: ['M2 3h12v9H7l-4 3v-3H2zM4 6h8M4 9h5']
 };
 
 export function iconElement(name) {

@@ -44,7 +44,7 @@ export function itemTable(entries, context) {
   toolbar.append(button('↓', () => run({kind:'move', to:last.item.index + 2}), !last || last.item.index + 1 === last.clause.items.length ? 'single_item' : reason('move'), 'move-selected-down'));
   if(context.linkedText)toolbar.append(button(l.showInText,()=>context.locate(first),active.length===1?null:"single_item","show-in-text"));
   wrap.append(toolbar);
-  const keys = context.simple ? ['expression'] : context.kind === 'order' ? ['expression','descending'] : ['group','index'].includes(context.kind) ? ['expression'] : ['expression','alias','aggregate'];
+  const keys = context.simple ? ['expression'] : context.kind === 'sources' ? ['expression','alias'] : context.kind === 'order' ? ['expression','descending'] : ['group','index'].includes(context.kind) ? ['expression'] : ['expression','alias','aggregate'];
   let input, status, empty;
   if(context.filter){
     wrap.classList.add('result-filtered-table');
@@ -57,11 +57,12 @@ export function itemTable(entries, context) {
       else if((event.key==='ArrowDown'||event.key==='Enter')&&indices.length){event.preventDefault();controls.find(row=>row.index===indices[0])?.tick.focus();}
     });
   }
-  const table = element('table'); table.setAttribute('aria-label', l.selection); table.setAttribute('aria-multiselectable','true');
+  const commentColumn=!context.compact||entries.some(row=>row.item.comments||row.item.children?.length);
+  const table = element('table');if(context.compact)table.classList.add('workspace-compact-table');if(!commentColumn)table.classList.add('no-comment-column'); table.setAttribute('aria-label', l.selection); table.setAttribute('aria-multiselectable','true');
   const head = element('thead'), tr = element('tr'), check = element('input'); check.type='checkbox'; check.setAttribute('aria-label',l.selectAll);
   check.checked = !!indices.length && active.length === indices.length; check.indeterminate = !!active.length && !check.checked; check.disabled = busy||!indices.length;
   check.addEventListener('change', () => choose(check.checked ? indices : []));
-  const th = element('th'); th.append(check); tr.append(th); for (const key of keys) tr.append(element('th', key === 'descending' ? l.direction : context.simple ? l.selectedFields : l[key])); tr.append(element('th',l.comments)); head.append(tr); table.append(head);
+  const th = element('th'); th.append(check); tr.append(th); for (const key of keys) tr.append(element('th', key === 'descending' ? l.direction : context.simple ? l.selectedFields : context.compact&&key==='aggregate'?l.workspaceAggregate:l[key])); if(commentColumn)tr.append(element('th',l.comments)); head.append(tr); table.append(head);
   const body = element('tbody'), initiallyVisible = terms.length?visibleSet():undefined;
   for (const row of entries) {
     const { item }=row, value=item.visual, tr=element('tr'), chosen=membership.has(item.index);
@@ -94,7 +95,7 @@ export function itemTable(entries, context) {
     }
     const comments=element('td');if(item.comments)comments.append(context.linkedText?button(String(item.comments),()=>context.comments(row),null,'item-comments'):element('span',String(item.comments)));
     for (const child of item.children??[]) comments.append(button(l.editNested,()=>navigate(child),null,'edit-nested'));
-    tr.append(comments); tr.addEventListener('click',event=>{if(event.target===tr || event.target.tagName==='TD')selectRow(event);});
+    if(commentColumn)tr.append(comments); tr.addEventListener('click',event=>{if(event.target===tr || event.target.tagName==='TD')selectRow(event);});
     tr.addEventListener('keydown',event=> {
       if(event.target!==tr && event.target!==tick)return;
       if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();choose(indices);}
