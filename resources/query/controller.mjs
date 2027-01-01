@@ -1,5 +1,5 @@
 /* This renderer owns presentation only. ESKA supplies metadata, bindings, syntax and every accepted model. */
-import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus,selectJoinedCatalog,createFieldDrag,matchesFieldDrag} from '../../out/query/field-selection.js';
+import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus,selectJoinedCatalog,createFieldDrag,matchesFieldDrag,fieldSearchProjection,fieldSearchLabel} from '../../out/query/field-selection.js';
 import { showSliceLastFilterHint } from '../../out/query/virtual-parameters.js';
 import { iconElement } from '../../webview/ui/icons.mjs';
 import { ConstructorLayout } from './layout.mjs';
@@ -334,7 +334,7 @@ export function createDesignerController(api, root, changed) {
     function focusField(value,extend=false){const record=visibleRecords().find(record=>record.value===value);if(!record)return;fieldFocus=value;if(extend&&multi){fieldSelection=selectSourceFields(fieldSelection,fieldAnchor,value,values(),true,false);chosenField=fieldSelection.at(-1)??'';}else if(multi){fieldSelection=[value];fieldAnchor=value;chosenField=value;}else chosenField=value;renderSelection();record.pick.focus();record.pick.scrollIntoView({block:'nearest'});}
     function applyFilter(refreshTransfer=true,revealMatches=true){
       const terms=fieldSearchTerms(fieldFilter);let matching=0;
-      for(const group of groups){let any=false;for(const record of group.records){const shown=fieldMatches(record.folded,terms);if(record.pick.hidden===shown)record.pick.hidden=!shown;if(shown){any=true;matching++;}}
+      for(const group of groups){let any=false;for(const record of group.records){const shown=fieldMatches(record.folded,terms);if(record.pick.hidden===shown)record.pick.hidden=!shown;const label=shown?fieldSearchLabel(record.presentation,terms):'';if((record.pick.dataset.fieldSynonym??'')!==label){if(label){record.pick.dataset.fieldSynonym=label;record.pick.setAttribute('aria-label',record.value+' — '+label);}else{delete record.pick.dataset.fieldSynonym;record.pick.setAttribute('aria-label',record.value);}}if(shown){any=true;matching++;}}
         if(revealMatches&&terms.length&&any&&!group.tree.open)group.tree.open=true;
       }
       empty.hidden=!terms.length||matching>0;
@@ -351,7 +351,7 @@ export function createDesignerController(api, root, changed) {
       if(state.features.packageTree&&source.temporaryDefinition!==null&&source.temporaryDefinition!==undefined)tree.append(button(l.openDefinition,()=>navigate(source.temporaryDefinition),null,'temporary-definition'));
       if(multi&&source.fields.length)tree.append(button(l.allFields,()=>send({kind:'appendFields',statement:selected,fields:source.fields.map(name)}),source.fields.length>512?'model_limit':unavailable('fields'),'all-fields'));
       for(const field of source.fields){
-        const value=name(field),record={value,folded:value.toLocaleLowerCase(),tree,pick:undefined};
+        const value=name(field),presentation=fieldSearchProjection(value,field.synonyms,state.fieldLanguage??''),record={value,folded:presentation.folded,presentation,tree,pick:undefined};
         const pick=button(value,event=>chooseField(record,event),unavailable(multi?'fields':choose),'field-choice eska-tree-item');record.pick=pick;pick.dataset.value=value;pick.title=value;group.records.push(record);records.push(record);
         pick.draggable=multi&&!pick.disabled&&state.model.writable&&!state.busy&&!state.paused;
         if(multi){

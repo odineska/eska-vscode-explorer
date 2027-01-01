@@ -9,7 +9,7 @@ export const PACKAGE_CLAUSES = [...CLAUSES, "into", "destroy", "index"] as const
 export const HAVING_CLAUSES = [...PACKAGE_CLAUSES, "having"] as const;
 export type ConstructorClauseKind = typeof HAVING_CLAUSES[number];
 export type ConstructorMethod = "query/constructorOpen" | "query/constructorPlan" | "query/constructorModel" | "query/constructorAction" | "query/constructorFinish" | "query/constructorCancel" | "query/constructorCatalog" | "query/constructorPreview" | "query/constructorLocate" | "query/constructorText";
-export interface ConstructorLimits { maxExpression: number; maxModel: number; visual?: boolean; virtualTables?: boolean; nestedQueries?: boolean; unions?: boolean; totals?: boolean; packages?: boolean; having?: boolean; totalSections?: boolean; maxTotalSections?: number; dcs?: boolean; bulkItems?: boolean; maxBulkItems?: number; addSourceFields?: boolean; predicates?: boolean; unionMatrix?:boolean; actionPreview?:boolean; packageTree?:boolean; copyStatement?:boolean; modifiers?:boolean;maxTop?:number;maxLockSources?:number; linkedText?:boolean;textBuffer?:boolean;maxTextBytes?:number }
+export interface ConstructorLimits { maxExpression: number; maxModel: number; visual?: boolean; fieldSynonyms?: boolean; virtualTables?: boolean; nestedQueries?: boolean; unions?: boolean; totals?: boolean; packages?: boolean; having?: boolean; totalSections?: boolean; maxTotalSections?: number; dcs?: boolean; bulkItems?: boolean; maxBulkItems?: number; addSourceFields?: boolean; predicates?: boolean; unionMatrix?:boolean; actionPreview?:boolean; packageTree?:boolean; copyStatement?:boolean; modifiers?:boolean;maxTop?:number;maxLockSources?:number; linkedText?:boolean;textBuffer?:boolean;maxTextBytes?:number }
 export interface ConstructorSelection { statement: number; clause: number; item: number }
 export type Comparison = "equal" | "notEqual" | "less" | "lessOrEqual" | "greater" | "greaterOrEqual" | "like" | "in" | "inHierarchy";
 export type Aggregate = "sum" | "count" | "minimum" | "maximum" | "average" | null;
@@ -28,9 +28,10 @@ export type VisualExpression = { kind: "source"; table: string; alias: string }
   | { kind: "totalGroup"; expression: string; alias: string; hierarchy: Hierarchy; period: PeriodRange | null } | { kind: "overall" };
 export interface CatalogParameter { key: string; required: boolean; choices?: CatalogField[] }
 export interface CatalogTable { name: string; category: string; russian: string; english: string; alias: string; virtualTable?: string }
-export interface CatalogField { russian: string; english: string }
+export interface CatalogSynonym { language: string; content: string }
+export interface CatalogField { russian: string; english: string; synonyms?: CatalogSynonym[] }
 export interface CatalogPage { tables: CatalogTable[]; fields: CatalogField[]; parameters?: CatalogParameter[]; temporaryTables?: { name: string; scope: number; statement: number }[]; nextOffset: number | null; found: boolean; limitedContext: boolean; contextFingerprint: string }
-export interface CatalogQuery { search?: string; offset?: number; limit?: number; table?: string; qualifier?: string; virtualTables?: boolean; source?: ConstructorSelection; scope?: number; atStatement?: number }
+export interface CatalogQuery { search?: string; offset?: number; limit?: number; table?: string; qualifier?: string; virtualTables?: boolean; fieldSynonyms?: true; source?: ConstructorSelection; scope?: number; atStatement?: number }
 export type Predicate = {kind:'all'|'any';children:Predicate[]}|{kind:'not';child:Predicate}|{kind:'compare';left:string;comparison:Comparison;right:string}|{kind:'between';expression:string;begin:string;end:string}|{kind:'isNull';expression:string;negated:boolean}|{kind:'raw';expression:string};
 export interface Modifiers {distinct:boolean;allowed:boolean;top:number|null;autoOrder:boolean;forUpdate:string[]|null}
 export interface ModifierView {value:Modifiers;editable:boolean;autoOrderAvailable:boolean;forUpdateAvailable:boolean;sources:string[]}
@@ -148,6 +149,7 @@ export function constructorCapabilities(hello: unknown): ConstructorLimits | und
   for(const key of ['unionMatrix','actionPreview','packageTree','copyStatement'] as const)if(value[key]!==undefined){if(hello.apiVersion.minor<32||value[key]!==true)invalid();flags[key]=true;}
   if(value.modifiers!==undefined){if(hello.apiVersion.minor<32||value.modifiers!==true||value.maxTop!==4294967295||value.maxLockSources!==64)invalid();flags.modifiers=true;flags.maxTop=value.maxTop;flags.maxLockSources=value.maxLockSources;}
   if(value.linkedText!==undefined||value.textBuffer!==undefined){if(hello.apiVersion.minor<32||value.linkedText!==true||value.textBuffer!==true||value.maxTextBytes!==8388608||value.textValidation!=='structural')invalid();flags.linkedText=true;flags.textBuffer=true;flags.maxTextBytes=value.maxTextBytes;}
+  if(value.fieldSynonyms!==undefined){if(hello.apiVersion.minor<160||value.fieldSynonyms!==true)invalid();flags.fieldSynonyms=true;}
   if(flags.packageTree&&!flags.packages||flags.copyStatement&&(!flags.packageTree||!flags.actionPreview)||flags.unionMatrix&&(!flags.unions||!flags.bulkItems||!flags.actionPreview)||flags.predicates&&!flags.having)invalid();
   const clauses = flags.having ? HAVING_CLAUSES : flags.packages ? PACKAGE_CLAUSES : flags.totals ? CLAUSES : BASE_CLAUSES;
   if (value.clauses.length !== clauses.length || !value.clauses.every((kind, index) => kind === clauses[index])) invalid();
@@ -247,13 +249,14 @@ export class QueryConstructor {
   async catalog(query: CatalogQuery): Promise<CatalogPage> {
     if (!this.limits.visual) throw new ExplorerError("incompatible");
     if (query.atStatement !== undefined && !this.limits.packages) throw new ExplorerError("incompatible");
+    if (query.fieldSynonyms !== undefined && !this.limits.fieldSynonyms) throw new ExplorerError("incompatible");
     const result = await this.request("query/constructorCatalog", { query });
     if (!isRecord(result) || !isRecord(result.catalog)) invalid();
     const value = result.catalog;
     if (!Array.isArray(value.tables) || value.tables.length > 500 || !Array.isArray(value.fields) || value.fields.length > 65_536
       || !(value.nextOffset === null || unsigned(value.nextOffset)) || typeof value.found !== "boolean" || typeof value.limitedContext !== "boolean"
       || !isSnapshot(value.contextFingerprint) || !value.tables.every(table => isRecord(table) && [table.name, table.category, table.russian, table.english, table.alias].every(shortText) && (table.virtualTable === undefined || shortText(table.virtualTable)))
-      || !value.fields.every(field => isRecord(field) && shortText(field.russian) && shortText(field.english))
+      || !value.fields.every(field => catalogField(field, query.fieldSynonyms === true && this.limits.fieldSynonyms === true))
       || value.parameters !== undefined && (!Array.isArray(value.parameters) || value.parameters.length > 16 || !value.parameters.every(parameter => isRecord(parameter)
         && shortText(parameter.key) && typeof parameter.required === "boolean" && (parameter.choices === undefined || Array.isArray(parameter.choices) && parameter.choices.length <= 32
           && parameter.choices.every(choice => isRecord(choice) && shortText(choice.russian) && shortText(choice.english)))))) invalid();
@@ -359,6 +362,13 @@ function reason(value: unknown): boolean { return value === null || (typeof valu
 
 /** Shape checks do not implement query syntax; ESKA remains the authority for every expression. */
 function shortText(value: unknown): value is string { return typeof value === "string" && Buffer.byteLength(value) <= 16_384; }
+function catalogField(value: unknown, synonyms: boolean): boolean {
+  return isRecord(value) && shortText(value.russian) && shortText(value.english)
+    && (value.synonyms === undefined || synonyms && Array.isArray(value.synonyms) && value.synonyms.length <= 32
+      && value.synonyms.every(item => isRecord(item) && typeof item.language === "string" && !!item.language && Buffer.byteLength(item.language) <= 64
+        && typeof item.content === "string" && !!item.content.trim() && Buffer.byteLength(item.content) <= 1024));
+}
+
 
 /** Reject malformed structured DTOs before rendering native inputs; all domain eligibility remains in the backend. */
 function visualExpression(value: unknown): boolean {

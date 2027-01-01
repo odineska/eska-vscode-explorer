@@ -197,7 +197,7 @@ export class QueryDesigner implements vscode.Disposable {
   }
 
   /** Older servers reject unknown request keys, including a new flag set to false. */
-  private virtualCatalog(view: View): { virtualTables?: true; atStatement?: number } { return { ...(view.binding.core.limits.virtualTables ? { virtualTables: true as const } : {}), ...(view.binding.core.limits.packages ? { atStatement: view.statement } : {}) }; }
+  private virtualCatalog(view: View): { virtualTables?: true; atStatement?: number; fieldSynonyms?: true } { return { ...(view.binding.core.limits.virtualTables ? { virtualTables: true as const } : {}), ...(view.binding.core.limits.packages ? { atStatement: view.statement } : {}), ...(view.binding.core.limits.fieldSynonyms ? { fieldSynonyms: true as const } : {}) }; }
 
   /** The core requests an explicit choice before deleting a commented node. */
   private async commentDecision(): Promise<"keep" | "discard" | undefined> {
@@ -260,7 +260,7 @@ export class QueryDesigner implements vscode.Disposable {
       "join_order_dependency", "single_item", "expression_too_large", "unsupported"].map(reason => [reason, this.reason(reason)]));
     reasons.union_field_count = this.text("constructorUnionMismatch");
     const features = view.binding.core.limits;
-    return { labels, reasons, maxExpression: features.maxExpression, visual: features.visual === true, features };
+    return { labels, reasons, fieldLanguage: vscode.env.language, maxExpression: features.maxExpression, visual: features.visual === true, features };
   }
 
   /** Technical reasons stay in diagnostics; query text is never put into an executable error payload. */

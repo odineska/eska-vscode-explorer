@@ -79,6 +79,17 @@ test("advanced constructor capabilities reject partial or older negotiation", ()
   }
 });
 
+/** Optional synonyms are a presentation-only extension of the qualified metadata catalog. */
+test("catalog field synonyms require explicit minor 160 negotiation", () => {
+  const value = { ...capability, visualExpressions: true, metadataCatalog: true, fieldSynonyms: true };
+  const hello = { apiVersion: { major: 1, minor: 160 }, capabilities: { queryConstructor: value } };
+  assert.equal(constructorCapabilities(hello).fieldSynonyms, true);
+  assert.equal(constructorCapabilities({ ...hello, capabilities: { queryConstructor: { ...value, fieldSynonyms: undefined } } }).fieldSynonyms, undefined);
+  for (const [minor, change] of [[159, {}], [160, { fieldSynonyms: false }], [160, { metadataCatalog: false }]]) {
+    assert.throws(() => constructorCapabilities({ apiVersion: { major: 1, minor }, capabilities: { queryConstructor: { ...value, ...change } } }), { code: "protocolInvalid" });
+  }
+});
+
 /** Structured operations and metadata choices require an explicit coherent capability, never a guessed crate version. */
 test("visual constructor capabilities are additive and require Metadata API 1.22", () => {
   const visual = { ...capability, visualExpressions: true, metadataCatalog: true };

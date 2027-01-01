@@ -1,4 +1,4 @@
-import type { CatalogField, CatalogPage, CatalogParameter } from "./constructors.js";
+import type { CatalogField, CatalogPage, CatalogParameter, CatalogSynonym } from "./constructors.js";
 
 /** Presentation-only helpers; exact full field names come from the Rust model. */
 export function fieldSearchTerms(value:string):string[]{
@@ -54,4 +54,27 @@ export function createFieldDrag(revision: string, statement: number, values: rea
 }
 export function matchesFieldDrag(drag: SourceFieldDrag | undefined, revision: string, statement: number, payload?: string): drag is SourceFieldDrag {
   return !!drag && drag.revision === revision && drag.statement === statement && (payload === undefined || payload === drag.payload);
+}
+
+interface FieldLabel { language: string; text: string; folded: string }
+const EMPTY_FIELD_LABELS: readonly FieldLabel[] = [];
+export interface FieldSearchProjection { folded: string; identity: string; labels: readonly FieldLabel[]; preferred?: FieldLabel }
+/** Labels are presentation and search terms only; the qualified name remains the insertion value. */
+export function fieldSearchProjection(value: string, synonyms: readonly CatalogSynonym[] | undefined, language: string): FieldSearchProjection {
+  const identity = value.toLocaleLowerCase();
+  if (!synonyms?.length) return { folded: identity, identity, labels: EMPTY_FIELD_LABELS };
+  const last = identity.split(".").at(-1);
+  const labels = synonyms.map(item => { const text = item.content.trim(); return { language: item.language.toLowerCase(), text, folded: text.toLocaleLowerCase() }; })
+    .filter(item => item.text && item.folded !== identity && item.folded !== last);
+  if (!labels.length) return { folded: identity, identity, labels };
+  const desired = language.toLowerCase(), base = desired.split("-")[0];
+  const preferred = labels.find(item => item.language === desired) ?? labels.find(item => item.language === base) ?? labels[0];
+  return { folded: [identity, ...labels.map(item => item.folded)].join(" "), identity, labels, ...(preferred ? { preferred } : {}) };
+}
+/** Prefer the visible locale, but reveal a matching alternate label when the search used it. */
+export function fieldSearchLabel(projection: FieldSearchProjection, terms: readonly string[]): string {
+  if (!terms.length || !projection.preferred) return "";
+  const matches = (label: FieldLabel) => terms.every(term => projection.identity.includes(term) || label.folded.includes(term));
+  if (matches(projection.preferred)) return projection.preferred.text;
+  return projection.labels.find(matches)?.text ?? projection.preferred.text;
 }
