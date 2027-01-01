@@ -1,5 +1,5 @@
 /* This renderer owns presentation only. ESKA supplies metadata, bindings, syntax and every accepted model. */
-import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus} from '../../out/query/field-selection.js';
+import {fieldSearchTerms,fieldMatches,selectSourceFields,visibleFieldSelection,moveFieldFocus,selectJoinedCatalog} from '../../out/query/field-selection.js';
 import { iconElement } from '../../webview/ui/icons.mjs';
 import { ConstructorLayout } from './layout.mjs';
 import { itemTable } from './items.mjs';
@@ -583,6 +583,20 @@ export function createDesignerController(api, root, changed) {
     node.value = data[key] ?? ""; node.addEventListener("change", () => { data[key] = node.value; }); wrapper.append(node); form.append(wrapper); return node;
   }
 
+  /** Only an exact table and explicit alias may supply prospective fields; never construct a qualified name in JS. */
+  function qualifiedJoin(value) {
+    return selectJoinedCatalog(value,editing?.joinLookup,state.metadata.joined,state.metadata.fields);
+  }
+  function loadJoinFields(value){
+    if(!value.table||!value.alias?.trim())return;
+    editing.joinLookup={table:value.table,qualifier:value.alias};
+    post({type:'joinFields',...editing.joinLookup});
+  }
+  function joinDetails(value){return qualifiedJoin(value)??new Map(state.metadata.details).get(value?.table);}
+  function pickerFields(value){
+    return [...new Set([...state.metadata.fields.flatMap(source=>source.fields.map(name)),...(qualifiedJoin(value)?.fields??[]).map(name)])];
+  }
+
   /** Populate datalists with core-provided choices while preserving manual expressions for complex cases. */
   function choices(form) {
     const fields = element("datalist"); fields.id = "query-fields";
@@ -592,13 +606,13 @@ export function createDesignerController(api, root, changed) {
     for (const table of state.metadata.catalog?.tables ?? []) { const option = element("option"); option.value = name(table); tables.append(option); }
     for (const [, detail] of state.metadata.details) for (const table of detail.tables) { const option = element("option"); option.value = name(table); tables.append(option); }
     const joined = element("datalist"); joined.id = "query-join-fields";
-    for (const field of new Map(state.metadata.details).get(editing?.expression?.table)?.fields ?? []) { const option = element("option"); option.value = name(field); joined.append(option); }
+    for (const field of qualifiedJoin(editing?.expression)?.fields ?? []) { const option = element("option"); option.value = name(field); joined.append(option); }
     form.append(fields, tables, joined);
   }
 
   /** Parameter descriptors and keyword spellings come from the backend; empty positional values remain distinct. */
   function parameters(form, value) {
-    const l = state.labels, detail = new Map(state.metadata.details).get(value.table);
+    const l = state.labels, detail = joinDetails(value);
     form.append(element("h3", l.parameters));
     if (!detail) return;
     if (!detail.parameters?.length) form.append(element("p", l.noParameters, "notice"));
@@ -651,10 +665,17 @@ export function createDesignerController(api, root, changed) {
     if (["source", "join", "virtualSource", "virtualJoin"].includes(value.kind)) {
       const table = input(form, l.tables, "table", value, { list: "query-tables" });
       form.append(button(l.find, () => post({ type: "catalog", search: table.value, offset: 0 })));
-      table.addEventListener("change", () => { post({ type: "catalog", table: table.value }); });
+      table.addEventListener("change", () => { if(['join','virtualJoin'].includes(value.kind)&&value.alias?.trim())loadJoinFields(value);else post({type:"catalog",table:table.value}); });
     }
-    if (["source", "join", "virtualSource", "virtualJoin", "subquerySource", "subqueryJoin"].includes(value.kind)) input(form, l.alias, "alias", value, { required: false });
-    if (["source", "join"].includes(value.kind) && new Map(state.metadata.details).get(value.table)?.parameters?.length) { value.kind = value.kind === "join" ? "virtualJoin" : "virtualSource"; value.parameters = []; }
+    if (["source", "join", "virtualSource", "virtualJoin", "subquerySource", "subqueryJoin"].includes(value.kind)) {
+      const alias=input(form,l.alias,"alias",value,{required:false});
+      if(['join','virtualJoin'].includes(value.kind)){
+        alias.addEventListener('change',()=>{if(value.alias?.trim()&&value.table)loadJoinFields(value);else{delete editing.joinLookup;render();}});
+        if(value.table&&!value.alias?.trim())form.append(element('p',l.joinAliasForFields,'notice join-alias-hint'));
+        else if(value.table&&!qualifiedJoin(value)?.found)form.append(button(l.loadJoinFields,()=>loadJoinFields(value),null,'join-fields-load'));
+      }
+    }
+    if (["source", "join"].includes(value.kind) && joinDetails(value)?.parameters?.length) { value.kind = value.kind === "join" ? "virtualJoin" : "virtualSource"; value.parameters = []; }
     if (["virtualSource", "virtualJoin"].includes(value.kind)) parameters(form, value);
     if (["field", "group", "order", "totalField", "totalGroup"].includes(value.kind)) input(form, l.expression, "expression", value, { list: "query-fields" });
     if (["field", "totalField"].includes(value.kind)) {
@@ -712,7 +733,7 @@ export function createDesignerController(api, root, changed) {
     });
     form.append(accept, button(l.close, () => { editing = undefined; render(); }));
     if (editing.expression) form.append(button(editing.raw ? l.visualEditor : l.rawExpression, () => { editing.raw = !editing.raw; render(); }));
-    expressionTools(form, {element,button,labels:l,fields:[...new Set(state.metadata.fields.flatMap(source=>source.fields.map(name)))],state:editing.fieldPicker??={}});
+    expressionTools(form, {element,button,labels:l,fields:pickerFields(editing.expression),state:editing.fieldPicker??={}});
     root.append(form);
   }
 

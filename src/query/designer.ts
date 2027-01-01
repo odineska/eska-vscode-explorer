@@ -12,6 +12,7 @@ interface View {
   incremental?: boolean;
   sent?: { model: Readonly<ConstructorModel>; metadataRevision: number; delivered: boolean };
   statement: number; catalog?: CatalogPage; search?: string; browsed: Map<string, CatalogPage>;
+  joined?: { table: string; qualifier: string; page: CatalogPage };
   catalogKey?: string; fieldsKey?: string; fields?: (ConstructorSource & { fields: CatalogField[]; signature?: CatalogParameter[]; found: boolean; loaded: boolean })[]; metadataFailed?: boolean;
   locationSerial:number; location?:TextLocation & {serial:number;revision:string;navigate:boolean};
   comments?:CommentPage;commentsOffset?:number;commentSelection?:ConstructorSelection|null;commentsRevision?:string;diff?:TextDiff;diffRevision?:string;
@@ -76,7 +77,7 @@ export class QueryDesigner implements vscode.Disposable {
     if(['cancelPreview','cancelDiff','closeComments'].includes(String(value.type))){if(value.type==='cancelPreview')delete view.preview;else if(value.type==='cancelDiff')delete view.diff;else delete view.comments;await this.publish(view);return;}
     if (!view.binding.current || view.failedApply) throw new ExplorerError("sourceChanged");
     const revision=view.binding.core.model.revision;
-    if(['action','preview','apply','locate','textDiff','comments'].includes(String(value.type))&&value.revision!==revision)throw new ExplorerError('obsolete');
+    if(['action','preview','apply','locate','textDiff','comments','joinFields'].includes(String(value.type))&&value.revision!==revision)throw new ExplorerError('obsolete');
     if((view.preview||view.diff)&&!['applyPreview','cancelPreview','cancelDiff','cancel'].includes(String(value.type)))return;
     view.busy = true;
     try {
@@ -113,6 +114,13 @@ export class QueryDesigner implements vscode.Disposable {
           const data = await this.sourceCatalog(view, source);
           source.fields = data.fields; source.signature = data.parameters ?? []; source.found = data.found; source.loaded = true;
         }
+      } else if (value.type === "joinFields" && view.binding.core.limits.visual
+        && typeof value.table === "string" && value.table.length > 0 && typeof value.qualifier === "string" && value.qualifier.length > 0) {
+        // A prospective right-hand source is not yet a constructor binding. Rust qualifies its actual field names.
+        delete view.joined;
+        const page = await view.binding.core.catalog({ ...this.virtualCatalog(view), table: value.table, qualifier: value.qualifier });
+        view.joined = { table: value.table, qualifier: value.qualifier, page };
+        delete view.metadataFailed;
       } else if (value.type === "catalog" && view.binding.core.limits.visual) {
         const query = { ...this.virtualCatalog(view), ...(typeof value.search === "string" ? { search: value.search } : {}),
           ...(typeof value.table === "string" ? { table: value.table } : {}),
@@ -155,7 +163,7 @@ export class QueryDesigner implements vscode.Disposable {
     const model = view.binding.core.model, statement = model.statements[view.statement];
     if (initial || view.binding.core.limits.packages && view.catalogKey !== `${view.statement}:${model.revision}`) {
       view.catalog = await view.binding.core.catalog({ ...this.virtualCatalog(view), ...(view.search ? { search: view.search } : {}) });
-      view.catalogKey = `${view.statement}:${model.revision}`; view.browsed.clear();
+      view.catalogKey = `${view.statement}:${model.revision}`; view.browsed.clear(); delete view.joined;
       delete view.metadataFailed;
     }
     const sources = statement?.sources ?? [], key = JSON.stringify([view.statement, sources, view.binding.core.limits.packages || sources.some(source => source.derived) ? model.revision : ""]);
@@ -203,7 +211,7 @@ export class QueryDesigner implements vscode.Disposable {
     if(view.location&&view.location.revision!==view.binding.core.model.revision)delete view.location;
     if(view.comments&&view.commentsRevision!==view.binding.core.model.revision)delete view.comments;
     if(view.diff&&view.diffRevision!==view.binding.core.model.revision)delete view.diff;
-    const metadataValues: unknown[] = [view.catalog, view.fields, view.resultFields, view.metadataFailed,
+    const metadataValues: unknown[] = [view.catalog, view.fields, view.resultFields, view.metadataFailed, view.joined,
       ...(view.fields ?? []).flatMap(source => [source.loaded, source.fields, source.found]),
       ...[...view.browsed].flatMap(([key, value]) => [key, value])];
     if (!view.metadataValues || metadataValues.length !== view.metadataValues.length || metadataValues.some((value, index) => value !== view.metadataValues![index])) {
@@ -219,7 +227,7 @@ export class QueryDesigner implements vscode.Disposable {
       ...(previous?.model !== model ? { model } : {}),
       ...(previous?.metadataRevision !== metadataRevision ? { metadata: {
         catalog: view.catalog, details: [...view.browsed], fields: view.fields ?? [],
-        resultFields: view.resultFields ?? [], failed: view.metadataFailed === true,
+        resultFields: view.resultFields ?? [], joined: view.joined, failed: view.metadataFailed === true,
       } } : {}),
       location: view.location ?? null,
       comments: view.comments ? { ...view.comments, offset: view.commentsOffset, selection: view.commentSelection } : null,
@@ -245,7 +253,7 @@ export class QueryDesigner implements vscode.Disposable {
     for (const name of ["unions", "totals", "totalGroups", "overall", "autoTotals", "nested", "editNested", "backParent", "branch", "unionAll", "unionDistinct", "addUnion", "unionMismatch", "parameters", "noParameters", "hierarchy", "onlyHierarchy", "noHierarchy", "periods", "noPeriods", "periodBegin", "periodEnd", "second", "minute", "hour", "day", "week", "tenDays", "month", "quarter", "halfYear", "year", "parameterPeriod", "parameterBeginPeriod", "parameterEndPeriod", "parameterPeriodicity", "parameterComplementMethod", "parameterCondition", "parameterAccountCondition", "parameterExtraDimensions", "parameterCorrespondingAccountCondition", "parameterCorrespondingExtraDimensions", "parameterDebitAccountCondition", "parameterDebitExtraDimensions", "parameterCreditAccountCondition", "parameterCreditExtraDimensions", "parameterOrder", "parameterTop", "parameterMainDimensions", "parameterBaseDimensions", "parameterSlices"] as const) {
       labels[name] = this.text(`constructor${name[0]!.toUpperCase()}${name.slice(1)}` as MessageKey);
     }
-    for (const name of ["leftTable","rightTable","joinKind","ok","query","dismiss","previous","next","indexes","textTools","editText","diff","showInText","findInModel","previousFragment","nextFragment","textLimit","settings","distinct","allowed","top","autoOrder","forUpdate","lockSources","lockAllHint","openDefinition", "scopePath", "alignUnion","previewChanges","acceptChanges","beforeChanges","afterChanges","editPredicate","booleanAll","booleanAny","booleanNot","between","isNull","conditionKind","rangeBegin","rangeEnd","moveHaving","moveWhere","insertField", "fieldTarget", "fieldInsertMode", "fieldInsertAtCursor", "fieldReplaceExpression", "fieldMatches", "copy", "selection", "selectAll", "comments", "addSourceField", "working", "opened", "toggleCatalog", "toggleTable", "sections", "resizePanes", "resizeText", "addSection", "dcs", "dcsSelect", "dcsWhere", "dcsOptionalSource", "dcsParameter", "dcsVirtualFilter", "dcsOpaque", "dcsChildren", "dcsEnabled", "dcsNotice", "totalSection", "addTotalSection", "having", "packages", "temporaryTable", "destination", "setDestination", "addStatement", "destroyTable", "packageIssue", "index", "categoryTemporaryTable"] as const) {
+    for (const name of ["leftTable","rightTable","joinKind","ok","query","dismiss","previous","next","indexes","textTools","editText","diff","showInText","findInModel","previousFragment","nextFragment","textLimit","settings","distinct","allowed","top","autoOrder","forUpdate","lockSources","lockAllHint","openDefinition", "scopePath", "alignUnion","previewChanges","acceptChanges","beforeChanges","afterChanges","editPredicate","booleanAll","booleanAny","booleanNot","between","isNull","conditionKind","rangeBegin","rangeEnd","moveHaving","moveWhere","insertField", "fieldTarget", "fieldInsertMode", "fieldInsertAtCursor", "fieldReplaceExpression", "fieldMatches", "joinAliasForFields", "loadJoinFields", "copy", "selection", "selectAll", "comments", "addSourceField", "working", "opened", "toggleCatalog", "toggleTable", "sections", "resizePanes", "resizeText", "addSection", "dcs", "dcsSelect", "dcsWhere", "dcsOptionalSource", "dcsParameter", "dcsVirtualFilter", "dcsOpaque", "dcsChildren", "dcsEnabled", "dcsNotice", "totalSection", "addTotalSection", "having", "packages", "temporaryTable", "destination", "setDestination", "addStatement", "destroyTable", "packageIssue", "index", "categoryTemporaryTable"] as const) {
       labels[name] = this.text(`constructor${name[0]!.toUpperCase()}${name.slice(1)}` as MessageKey);
     }
     const reasons = Object.fromEntries(["unsupported_statement", "unsupported_construct", "invalid_syntax", "model_limit", "read_only", "required_item", "source_required",
