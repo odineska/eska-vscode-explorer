@@ -828,6 +828,7 @@ export function createDesignerController(api, root, changed) {
 
   /** The backend snapshot remains the sole query model; Solid owns the persistent frame. */
   function pages() {
+    if(statement()?.package?.operation==='destroy')return ['workspace','packages','text'];
     return [...basePages, ...((state.features.modifiers || state.features.dcs) ? ['settings'] : []),
       ...(state.features.unions ? ['unions'] : []), 'order',
       ...(state.features.packages ? ['index'] : []), ...(state.features.totals ? ['totals'] : []),
@@ -847,7 +848,7 @@ export function createDesignerController(api, root, changed) {
     selected = Math.min(state.statement ?? selected, Math.max(0, state.model.statements.length - 1));
     if (selected !== previous) {resultFilter="";workspaceState.library=undefined;workspaceState.graph=false;scopeRangeCache=undefined;page = page==='workspace'?'workspace':layout.page(selected,state.model.scopes?.[statement()?.scope]?.parent != null ? 'tablesFields' : page);}
     if (page === 'dcs') page = 'settings';
-    if (statement()?.package?.operation === 'destroy') page = 'packages';
+    if (statement()?.package?.operation === 'destroy' && !['workspace','packages','text'].includes(page)) page = 'packages';
     if (!pages().includes(page)) page = 'workspace';
     changed({ state, page, selected, pages: pages(), error: errorText, editing: !!editing,
       child: !!state.preview || !!state.diff || !!editing, inlineEditing: !!inlineSection(), scope: statement(),
@@ -875,8 +876,8 @@ export function createDesignerController(api, root, changed) {
     try {
     const container = element('div');
     if (!statement()) container.append(element('p', state.labels.empty));
+    else if (page === 'workspace') container.append(...workspacePanes({element,button,model:state.model,selected,labels:state.labels,reasons:state.reasons,rows,list,sources,database,navigate,activate,features:state.features,available:pages(),state:workspaceState,fieldDropTarget,unavailable,comparisons:comparisonOptions(),edit:row=>begin({kind:"replace",selection:row.selection},row.item.visual,row.item.expression??""),remove:row=>send({kind:"remove",selection:row.selection}),add:kind=>begin({kind:"append",statement:statement(kind).index,clause:kind},blank(kind)),addStatement:()=>send({kind:'addStatement',statement:selected,operation:'select',name:null}),addUnion:()=>send({kind:'addUnion',statement:selected,all:true}),addNested:kind=>begin({kind:'append',statement:selected,clause:kind},kind==='sources'?{kind:'subquerySource',alias:''}:{kind:'subqueryJoin',alias:'',join:'left',left:chosenField,comparison:'equal',right:''})}));
     else if (statement().unavailable && !['settings','text'].includes(page)) container.append(element('p', state.reasons[statement().unavailable] ?? state.labels.empty, 'notice'));
-    else if (page === 'workspace') container.append(...workspacePanes({element,button,model:state.model,selected,labels:state.labels,rows,list,sources,database,navigate,activate,features:state.features,available:pages(),state:workspaceState,fieldDropTarget,unavailable,comparisons:comparisonOptions(),edit:row=>begin({kind:"replace",selection:row.selection},row.item.visual,row.item.expression??""),remove:row=>send({kind:"remove",selection:row.selection}),add:kind=>begin({kind:"append",statement:statement(kind).index,clause:kind},blank(kind)),addStatement:()=>send({kind:'addStatement',statement:selected,operation:'select',name:null}),addUnion:()=>send({kind:'addUnion',statement:selected,all:true}),addNested:kind=>begin({kind:'append',statement:selected,clause:kind},kind==='sources'?{kind:'subquerySource',alias:''}:{kind:'subqueryJoin',alias:'',join:'left',left:chosenField,comparison:'equal',right:''})}));
     else if (page === 'settings') container.append(settings());
     else if (page === 'index') container.append(sourceFields('index'), list('index', state.labels.index));
     else if (page !== 'text') renderPage(container);

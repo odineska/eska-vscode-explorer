@@ -8,7 +8,7 @@ export function workspacePanes(ctx) {
   const packagePanel=element('section',undefined,'workspace-package'), heading=element('div',undefined,'workspace-heading');
   const packageLabel=element('h2',l.workspacePackage);heading.append(packageLabel);
   if(ctx.features.packages&&!model.statements[selected]?.nested){
-    const add=button('+',addStatement,model.statements[selected]?.package?.add?null:'unsupported','workspace-add-statement');
+    const add=button('+',addStatement,!model.writable?'read_only':model.statements[selected]?.package?.add?null:'unsupported','workspace-add-statement');
     add.setAttribute('aria-label',l.addStatement);heading.append(add);
   }
   packagePanel.append(heading);
@@ -17,14 +17,29 @@ export function workspacePanes(ctx) {
     const activeScope=rootOwner.scope,active=owner.index===rootOwner.index||activeScope!==undefined&&owner.scope===activeScope;
     const row=button('',()=>navigate(owner.index),null,'workspace-statement');
     row.dataset.statement=String(owner.index);row.setAttribute('aria-current',String(active));
-    row.append(element('span',String(owner.package?.position!==undefined?owner.package.position+1:owner.index+1).padStart(2,'0'),'workspace-statement-number'));
+    const ordinal=(owner.package?.position??owner.index)+1;
+    row.append(element('span',String(ordinal).padStart(2,'0'),'workspace-statement-number'));
     const text=element('span',undefined,'workspace-statement-text');
-    text.append(element('strong',l.statement+' '+(owner.package?.position!==undefined?owner.package.position+1:owner.index+1)),element('small',owner.package?.destination?l.temporaryTable+': '+owner.package.destination:owner.preview));
+    const dropped=owner.package?.operation==='destroy'?owner.clauses.find(c=>c.kind==='destroy')?.items[0]?.preview:undefined;
+    const subtitle=owner.package?.destination??(dropped?l.workspaceDrop+': '+dropped:owner.preview);
+    const name=element('small',subtitle);name.title=subtitle;
+    if(owner.package?.destination)name.title=l.temporaryTable+': '+subtitle;
+    text.append(element('strong',l.statement+' '+ordinal),name);
     row.append(text);packagePanel.append(row);
-    if(owner.package?.destination){const dep=element('div',owner.package.destination,'workspace-temp-link');dep.title=owner.package.destination;packagePanel.append(dep);}
   }
   if(ctx.features.packages&&!model.statements[selected]?.nested)packagePanel.append(button(l.workspacePackageSettings,()=>activate('packages'),null,'workspace-package-manage'));
   sidebar.append(packagePanel);
+  const center=element('div',undefined,'workspace-editor'),head=element('header',undefined,'workspace-editor-head');
+  const crumb=constructorScopeLabel(model,rootOwner.index,l)+(current.nested?' / '+constructorScopeLabel(model,selected,l):'');head.append(element('div',l.packages+' / '+crumb,'workspace-crumb'));
+  const destroy=current.package?.operation==='destroy';head.append(element('h2',destroy?l.destroyTable:current.package?.destination??l.workspaceResult,'workspace-editor-title'));
+  if(destroy&&!current.unavailable){center.append(head,list("destroy",l.destroyTable));return [sidebar,center];}
+  if(current.unavailable){
+    center.append(head);
+    const notice=element('section',undefined,'workspace-unsupported');
+    notice.append(element('p',ctx.reasons[current.unavailable]??l.empty,'notice'));
+    if(available.includes('text'))notice.append(button(l.text,()=>activate('text'),null,'workspace-unsupported-text'));
+    center.append(notice);return [sidebar,center];
+  }
   const data=element('section',undefined,'workspace-data'),dataHeading=element('div',undefined,'workspace-heading');
   dataHeading.append(element('h2',l.workspaceData));data.append(dataHeading);
   const switcher=element('div',undefined,'workspace-library-switch'),bound=button(l.workspaceBound,()=>show('bound'),null,'workspace-bound'),catalog=button(l.workspaceAllMetadata,()=>show('catalog'),null,'workspace-catalog');
@@ -37,9 +52,6 @@ export function workspacePanes(ctx) {
   }
   show(state.library??(model.statements[selected]?.sources?.length?'bound':'catalog'),false);
   sidebar.append(data);
-  const center=element('div',undefined,'workspace-editor'),head=element('header',undefined,'workspace-editor-head');
-  const crumb=constructorScopeLabel(model,rootOwner.index,l)+(current.nested?' / '+constructorScopeLabel(model,selected,l):'');head.append(element('div',l.packages+' / '+crumb,'workspace-crumb'));
-  head.append(element('h2',current.package?.destination??l.workspaceResult,'workspace-editor-title'));
   const metrics=element('div',undefined,'workspace-metrics');
   for(const [label,kind] of [[l.sources,'sources'],[l.fields,'fields'],[l.joins,'joins'],[l.conditions,'conditions']]) metrics.append(element('span',label+': '+rows(kind).length));
   if(ctx.features.unions&&available.includes('unions')){

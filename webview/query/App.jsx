@@ -17,6 +17,23 @@ export function ConstructorApp(props) {
   const [previewMode,setPreviewMode]=createSignal('text');
   const [textScope,setTextScope]=createSignal('operator');
   const unified=()=>view()?.page==='workspace';
+  const issues=()=>view()?.state.model.issues??[];
+  function showDiagnostics(){setPreviewMode('diagnostics');if(preview&&!preview.open)controller.layout.togglePreview();}
+  function DiagnosticList(){
+    return <div class="workspace-diagnostics" role="list"><Show when={issues().length} fallback={labels().workspaceNoIssues}>
+      <For each={issues()}>{issue=>{
+        const target=()=>view().state.model.scopes?.[issue.scope]?.branches[0];
+        const description=()=>issue.code==='union_field_count'?labels().unionMismatch:`${labels().packageIssue}: ${issue.table}${issue.column?'.'+issue.column:''}`;
+        return <div role="listitem" class="workspace-diagnostic-row">
+          <Show when={target()!==undefined} fallback={<span>{description()}</span>}>
+            <Button quiet class="workspace-diagnostic-link" disabled={locked()||child()} onClick={()=>navigate(target())}>
+              <span>{description()}</span><small>{constructorScopeLabel(view().state.model,target(),labels())}</small>
+            </Button>
+          </Show>
+        </div>;
+      }}</For>
+    </Show></div>;
+  }
   function showParameters(){setPreviewMode('parameters');if(!view().state.parameterView)controller.post({type:'queryParameters'});}
 
   // Existing checked editor widgets are leaf components. A busy publication never destroys their inputs.
@@ -142,7 +159,11 @@ export function ConstructorApp(props) {
       </div></Show>
       <Show when={view().error}><div class="error constructor-error" role="alert">{view().error}<Button quiet onClick={() => controller.clearError()}>{labels().close}</Button></div></Show>
       <Show when={view().state.paused}><p class="error" role="status">{view().state.pausedText}</p></Show>
-      <For each={view().state.model.issues ?? []}>{issue => <p class="error" role="alert">{issue.code === 'union_field_count' ? labels().unionMismatch : `${labels().packageIssue}: ${issue.table}${issue.column ? `.${issue.column}` : ''}`}</p>}</For>
+      <Show when={issues().length}>
+        <Show when={unified()} fallback={<details class="workspace-issues-legacy"><summary>{labels().workspaceDiagnostics} · {issues().length}</summary><DiagnosticList/></details>}>
+          <div class="workspace-issues-summary" role="status"><span>{labels().workspaceIssues}</span><Button quiet class="workspace-issues-open" disabled={locked()||child()} onClick={showDiagnostics}>{labels().workspaceDiagnostics} · {issues().length}</Button></div>
+        </Show>
+      </Show>
       <div class="constructor-main">
       <div class={unified()?"sections classic-workspace unified-workspace":"sections classic-workspace"} id="query-page" role="tabpanel" aria-labelledby={`tab-${view().page}`}
         inert={locked() || child() && !view().inlineEditing} data-statement={view().selected} data-page={view().page}>
@@ -173,7 +194,7 @@ export function ConstructorApp(props) {
             <Button quiet class="query-comments" title={labels().comments} aria-label={labels().comments} disabled={locked()||child()||!view().state.features.linkedText} onClick={()=>controller.post({type:'comments'})}>{iconElement('comment')}</Button>
           </Toolbar>
           <Show when={previewMode()==='parameters'}><ParameterNavigation /></Show>
-          <Show when={previewMode()==='diagnostics'}><div class="workspace-diagnostics"><Show when={!view().state.model.issues?.length} fallback={<For each={view().state.model.issues??[]}>{issue=><p class="error">{issue.code==='union_field_count'?labels().unionMismatch:`${labels().packageIssue}: ${issue.table}${issue.column?'.'+issue.column:''}`}</p>}</For>}>{labels().workspaceNoIssues}</Show></div></Show>
+          <Show when={previewMode()==='diagnostics'}><DiagnosticList/></Show>
         </Show>
         <Show when={unified()}><div class="workspace-text-scope"><Button quiet class="workspace-preview-operator" aria-pressed={String(textScope()==='operator')} onClick={()=>setTextScope('operator')}>{constructorScopeLabel(view().state.model,view().selected,labels())}</Button><Button quiet class="workspace-preview-package" aria-pressed={String(textScope()==='package')} onClick={()=>setTextScope('package')}>{labels().packages}</Button></div></Show>
         <TextNavigation target={() => text} />

@@ -418,3 +418,21 @@ test('an owner edit during reload is preserved and the attempted write stays pen
   assert.equal(f.attempted, true);
   assert.equal(f.subscriptions.size, 0);
 });
+
+test("unsupported statement opens without cataloguing and refreshes its supported neighbour", async () => {
+  const { QueryDesigner } = nativeAdapters({env:{language:"ru"}})("designer");
+  const designer=Object.assign(Object.create(QueryDesigner.prototype),{text:key=>key});
+  const catalogs=[],messages=[];
+  const core={model:{revision:"1",statements:[{unavailable:"unsupported_construct",sources:[]},{sources:[]}]},limits:{visual:true,packages:true},
+    async catalog(query){catalogs.push(query);return {tables:[]};}};
+  const view={binding:{current:true,core,source:{constructorFormatting:false}},busy:false,statement:0,locationSerial:0,browsed:new Map(),
+    panel:{webview:{async postMessage(value){messages.push(value);return true;}}}};
+  await designer.receive(view,{type:"ready",incremental:true});
+  assert.equal(catalogs.length,0);
+  assert.equal(messages[0].metadata.fields.length,0);
+  await designer.receive(view,{type:"select",statement:1});
+  assert.equal(catalogs.length,1);
+  assert.equal(catalogs[0].atStatement,1);
+  await designer.receive(view,{type:"select",statement:0});
+  assert.equal(catalogs.length,1);
+});
