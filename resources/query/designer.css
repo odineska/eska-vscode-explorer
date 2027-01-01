@@ -189,3 +189,6 @@ main#root { display: block; padding: 0; }
 .expression-match-status { align-self:center; font-size:11px; }
 .expression-choices { max-height:min(28vh,250px); display:flex; flex-direction:column; flex-wrap:nowrap; gap:0; }
 .expression-choices button { flex:none; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+/* The catalogue search must stay reachable when hundreds of sources are scrolled. */
+.classic-workspace .database > .search { position: sticky; top: 30px; flex: 0 0 auto; z-index: 2; background: var(--vscode-editor-background); }

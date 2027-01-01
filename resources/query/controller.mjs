@@ -237,7 +237,7 @@ export function createDesignerController(api, root, changed) {
     if (!state.visual) { node.append(element("p", l.metadataUnavailable, "notice")); return node; }
     if (state.metadata.failed) node.append(element("p", l.metadataFailed, "error"));
     const catalog = state.metadata.catalog, groups = new Map();
-    for (const table of [...catalog?.tables ?? [], ...(catalog?.temporaryTables ?? []).map(table => ({ ...table, category: "TemporaryTable", russian: table.name, english: table.name, alias: table.name }))]) {
+    for (const table of [...(catalog?.temporaryTables ?? []).map(table => ({ ...table, category: "TemporaryTable", russian: table.name, english: table.name, alias: table.name })), ...catalog?.tables ?? []]) {
       if (!groups.has(table.category)) groups.set(table.category, []);
       groups.get(table.category).push(table);
     }
@@ -603,8 +603,12 @@ export function createDesignerController(api, root, changed) {
     const values = ["order", "totalField", "totalGroup"].includes(editing?.expression?.kind) ? state.metadata.resultFields : state.metadata.fields.flatMap(source => source.fields);
     for (const field of values) { const option = element("option"); option.value = name(field); fields.append(option); }
     const tables = element("datalist"); tables.id = "query-tables";
-    for (const table of state.metadata.catalog?.tables ?? []) { const option = element("option"); option.value = name(table); tables.append(option); }
-    for (const [, detail] of state.metadata.details) for (const table of detail.tables) { const option = element("option"); option.value = name(table); tables.append(option); }
+    const seen=new Set();
+    function tableOption(value,label){if(seen.has(value))return;seen.add(value);const option=element("option");option.value=value;if(label)option.label=label;tables.append(option);}
+    // Temporary sources are provided by Rust for this precise package statement.
+    for (const table of state.metadata.catalog?.temporaryTables ?? []) tableOption(table.name,state.labels.temporaryTable);
+    for (const table of state.metadata.catalog?.tables ?? []) tableOption(name(table));
+    for (const [, detail] of state.metadata.details) for (const table of detail.tables) tableOption(name(table));
     const joined = element("datalist"); joined.id = "query-join-fields";
     for (const field of qualifiedJoin(editing?.expression)?.fields ?? []) { const option = element("option"); option.value = name(field); joined.append(option); }
     form.append(fields, tables, joined);

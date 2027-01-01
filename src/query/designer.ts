@@ -5,6 +5,7 @@ import { message, type MessageKey } from "../messages.js";
 import type { CatalogPage, CatalogField, CatalogParameter, ConstructorSource, ConstructorAction, ConstructorModel, TextLocation, TextTarget, TextDiff, CommentPage, ConstructorSelection } from "./constructors.js";
 import type { NativeQueryConstructor } from "./native-constructor.js";
 import { QUERY_SCHEME, type QueryTabs } from "./tabs.js";
+import { mergeCatalogPage } from "./catalog-pages.js";
 
 interface View {
   panel: vscode.WebviewPanel; binding: NativeQueryConstructor; busy: boolean; ending: boolean; failedApply: boolean;
@@ -130,8 +131,7 @@ export class QueryDesigner implements vscode.Disposable {
           view.browsed.set(query.table, page);
           if (view.browsed.size > 64) view.browsed.delete(view.browsed.keys().next().value!);
         } else {
-          const tables = query.offset && view.search === query.search ? [...view.catalog?.tables ?? [], ...page.tables] : page.tables;
-          view.catalog = { ...page, tables };
+          view.catalog = mergeCatalogPage(view.catalog, page, query.offset, view.search, query.search);
           if (query.search !== undefined) view.search = query.search; else delete view.search;
           await this.refreshFields(view);
         }
